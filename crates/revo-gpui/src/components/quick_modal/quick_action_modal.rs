@@ -49,6 +49,10 @@ pub struct QuickActionModal {
     pub error: Option<String>,
     field_focus: FocusHandle,
     field_focused: bool,
+    /// Focuses the value field once on first render so the modal is ready to
+    /// type into without a click first. Actions without a text field focus
+    /// only the container.
+    did_initial_focus: bool,
     caret: CaretField,
 }
 
@@ -134,6 +138,7 @@ impl QuickActionModal {
             error: None,
             field_focus: cx.focus_handle(),
             field_focused: false,
+            did_initial_focus: false,
             caret: CaretField::default(),
         }
     }
@@ -346,6 +351,15 @@ impl QuickActionModal {
         field.child(self.caret.bounds_probe())
     }
 
+    /// Whether this action renders an editable value box (as opposed to a
+    /// device list or the browser-interaction explanation).
+    fn has_text_field(&self) -> bool {
+        !matches!(
+            self.action,
+            QuickSourceAction::Interact | QuickSourceAction::SelectDevice
+        )
+    }
+
     fn placeholder(&self) -> &'static str {
         match self.action {
             QuickSourceAction::ChangeColor => "#285CFC",
@@ -367,6 +381,16 @@ impl QuickActionModal {
 
 impl Render for QuickActionModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if !self.did_initial_focus {
+            self.did_initial_focus = true;
+            self.field_focus.focus(window);
+            // Interact/SelectDevice render a list or explanation instead of a
+            // value box; focusing their hidden field state would swallow
+            // keystrokes.
+            if self.has_text_field() {
+                self.field_focused = true;
+            }
+        }
         let config = ModalConfig {
             show_close: false,
             ..ModalConfig::quick(self.title())
@@ -657,5 +681,62 @@ mod tests {
             recent,
             vec!["#666666", "#555555", "#444444", "#333333", "#111111"]
         );
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn text_actions_focus_the_value_field(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|window, cx| {
+            let _ = window;
+            QuickActionModal::new(
+                "src-1".into(),
+                "Text".into(),
+                QuickSourceAction::EditText,
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            entity.update(cx, |modal, _| {
+                assert!(modal.field_focused, "value field accepts keystrokes");
+                assert!(
+                    modal.field_focus.is_focused(window),
+                    "value field owns window focus on open"
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn device_actions_focus_the_container_only(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|window, cx| {
+            let _ = window;
+            QuickActionModal::new(
+                "src-1".into(),
+                "Camera".into(),
+                QuickSourceAction::SelectDevice,
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            entity.update(cx, |modal, _| {
+                assert!(
+                    !modal.field_focused,
+                    "no value box exists, so no keystrokes are captured"
+                );
+                assert!(
+                    modal.field_focus.is_focused(window),
+                    "the modal container still owns focus"
+                );
+            });
+        });
     }
 }

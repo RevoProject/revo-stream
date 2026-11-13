@@ -25,6 +25,9 @@ pub struct PluginsModal {
     pub theme: RevoTheme,
     name_focus: FocusHandle,
     name_focused: bool,
+    /// Focuses the profile-name field once on first render so the modal is
+    /// ready to type into without a click first.
+    did_initial_focus: bool,
     commit_error: Option<String>,
     name_caret: CaretField,
 }
@@ -44,6 +47,7 @@ impl PluginsModal {
             theme,
             name_focus: cx.focus_handle(),
             name_focused: false,
+            did_initial_focus: false,
             commit_error: None,
             name_caret: CaretField::default(),
         }
@@ -277,6 +281,11 @@ impl PluginsModal {
 
 impl Render for PluginsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if !self.did_initial_focus {
+            self.did_initial_focus = true;
+            self.name_focused = true;
+            self.name_focus.focus(window);
+        }
         let mut rail = div().flex().flex_col().gap_1().w(gpui::px(200.));
         rail = rail.child(
             div()
@@ -427,5 +436,33 @@ impl Render for PluginsModal {
             Some(footer),
             None,
         )
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn opening_modal_focuses_the_profile_name_field(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|window, cx| {
+            let _ = window;
+            PluginsModal::new(
+                PluginsDraft::load(Vec::new(), Vec::new(), Vec::new(), None, Vec::new()),
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            entity.update(cx, |modal, _| {
+                assert!(modal.name_focused, "profile name accepts keystrokes");
+                assert!(
+                    modal.name_focus.is_focused(window),
+                    "profile name owns window focus on open"
+                );
+            });
+        });
     }
 }

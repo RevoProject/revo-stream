@@ -89,9 +89,10 @@ risks, and test strategy.
       (see [ADR-007](docs/adr/ADR-007-os-permissions.md))
 - [ ] Verify accessibility, IME, high-DPI, and reduced-motion parity (theme/
       accessibility settings include font scaling, high contrast, focus ring,
-      and reduced motion; the Settings and Source Properties forms now support
-      Tab/Shift+Tab field traversal, but IME and high-DPI behavior still need
-      hardware verification)
+      and reduced motion; form modals focus their first field on open and the
+      Settings and Source Properties forms support Tab/Shift+Tab field
+      traversal, but IME and high-DPI behavior still need hardware
+      verification)
 - [ ] Delete the legacy compatibility paths after parity acceptance
 
 ## Quick start

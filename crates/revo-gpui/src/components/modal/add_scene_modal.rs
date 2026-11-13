@@ -35,6 +35,9 @@ pub struct AddSceneModal {
     pub name: String,
     field_focus: FocusHandle,
     field_focused: bool,
+    /// Focuses the name field once on first render so the modal is ready to
+    /// type into without a click first.
+    did_initial_focus: bool,
     error: Option<String>,
     caret: CaretField,
 }
@@ -55,6 +58,7 @@ impl AddSceneModal {
             name: String::new(),
             field_focus: cx.focus_handle(),
             field_focused: false,
+            did_initial_focus: false,
             error: None,
             caret: CaretField::default(),
         }
@@ -161,6 +165,11 @@ impl AddSceneModal {
 
 impl Render for AddSceneModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if !self.did_initial_focus {
+            self.did_initial_focus = true;
+            self.field_focused = true;
+            self.field_focus.focus(window);
+        }
         let error_note = self.error.clone().unwrap_or_default();
 
         let config = ModalConfig::standard("Add Scene", ModalSize::Small);
@@ -239,5 +248,29 @@ impl Render for AddSceneModal {
             Some(footer),
             Some(close),
         )
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn opening_modal_focuses_the_name_field(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|window, cx| {
+            let _ = window;
+            AddSceneModal::new(Vec::new(), RevoTheme::future(), cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            entity.update(cx, |modal, _| {
+                assert!(modal.field_focused, "name field accepts keystrokes");
+                assert!(
+                    modal.field_focus.is_focused(window),
+                    "name field owns window focus on open"
+                );
+            });
+        });
     }
 }
