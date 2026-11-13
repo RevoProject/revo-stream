@@ -77,8 +77,12 @@ risks, and test strategy.
 - [ ] Decide and implement the browser-dock strategy
       (external browser, CDP surface, embedded engine, or retire it)
 - [ ] Decide and implement the WebRTC/native video-surface scope
-- [ ] Add platform tray, clipboard, and permission handling (native file dialogs
-      are already wired in GPUI settings flows)
+- [x] Add native clipboard coverage: single-line fields support copy/cut/paste
+      and the Debug Console copies a row or all visible rows
+- [ ] Add platform tray integration (settings already expose minimize-to-tray,
+      but GPUI has no tray surface yet)
+- [ ] Add OS permission handling and verification (the legacy Tauri adapter
+      still owns the macOS screen-capture/accessibility helpers)
 - [ ] Verify accessibility, IME, high-DPI, focus traversal, and reduced-motion
       parity (theme/accessibility settings include font scaling, high contrast,
       focus ring, and reduced motion; full IME/focus-traversal parity remains
