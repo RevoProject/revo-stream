@@ -82,9 +82,11 @@ risks, and test strategy.
 - [ ] Add platform tray integration (settings already expose minimize-to-tray,
       but GPUI has no tray surface yet; see
       [ADR-006](docs/adr/ADR-006-tray-integration.md))
-- [ ] Add OS permission handling and verification (the legacy Tauri adapter
-      still owns the macOS screen-capture/accessibility helpers; see
-      [ADR-007](docs/adr/ADR-007-os-permissions.md))
+- [x] Move the macOS privacy helpers into `revo-core` and add the GPUI
+      first-run permission onboarding (Request access, Check again, Skip;
+      dismissal persisted through `ui_profile`)
+- [ ] Verify macOS screen-capture/accessibility onboarding on real hardware
+      (see [ADR-007](docs/adr/ADR-007-os-permissions.md))
 - [ ] Verify accessibility, IME, high-DPI, focus traversal, and reduced-motion
       parity (theme/accessibility settings include font scaling, high contrast,
       focus ring, and reduced motion; full IME/focus-traversal parity remains

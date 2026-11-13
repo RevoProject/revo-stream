@@ -100,6 +100,37 @@ pub fn default_settings() -> AppSettings {
     }
 }
 
+/// Reads one boolean `ui_profile` flag. Missing, non-boolean, and non-object
+/// profiles read as `false`; string values accept `"true"` case-insensitively.
+pub fn ui_profile_flag(settings: &AppSettings, key: &str) -> bool {
+    settings
+        .ui_profile
+        .as_ref()
+        .and_then(|profile| profile.get(key))
+        .map(|value| match value.as_bool() {
+            Some(flag) => flag,
+            None => value
+                .as_str()
+                .map(|text| text.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
+        })
+        .unwrap_or(false)
+}
+
+/// Writes one boolean `ui_profile` flag, preserving every other key. A missing
+/// or non-object profile is replaced with a fresh object.
+pub fn set_ui_profile_flag(settings: &mut AppSettings, key: &str, value: bool) {
+    let profile = settings
+        .ui_profile
+        .get_or_insert_with(|| serde_json::Value::Object(Default::default()));
+    if !profile.is_object() {
+        *profile = serde_json::Value::Object(Default::default());
+    }
+    if let serde_json::Value::Object(map) = profile {
+        map.insert(key.to_owned(), serde_json::Value::Bool(value));
+    }
+}
+
 pub fn normalize_optional_trimmed(value: &mut Option<String>) {
     if let Some(raw) = value {
         let trimmed = raw.trim();
@@ -332,6 +363,63 @@ mod tests {
         assert_eq!(settings.obs_websocket_password, None);
         assert_eq!(settings.ui_profile, None);
         assert_eq!(settings.active_profile.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn ui_profile_flags_read_booleans_and_strings() {
+        let mut settings = default_settings();
+        assert!(!ui_profile_flag(
+            &settings,
+            "permissions_onboarding_dismissed"
+        ));
+
+        settings.ui_profile = Some(json!({
+            "first": true,
+            "second": "TRUE",
+            "third": "false",
+            "fourth": 1,
+        }));
+        assert!(ui_profile_flag(&settings, "first"));
+        assert!(ui_profile_flag(&settings, "second"));
+        assert!(!ui_profile_flag(&settings, "third"));
+        // Only booleans and strings are interpreted, matching the legacy UI.
+        assert!(!ui_profile_flag(&settings, "fourth"));
+        assert!(!ui_profile_flag(&settings, "missing"));
+
+        settings.ui_profile = Some(json!(["not", "an", "object"]));
+        assert!(!ui_profile_flag(&settings, "first"));
+    }
+
+    #[test]
+    fn set_ui_profile_flag_preserves_other_keys_and_replaces_bad_profiles() {
+        let mut settings = default_settings();
+        settings.ui_profile = Some(json!({"interface_style": "classic"}));
+
+        set_ui_profile_flag(&mut settings, "permissions_onboarding_dismissed", true);
+        assert!(ui_profile_flag(
+            &settings,
+            "permissions_onboarding_dismissed"
+        ));
+        assert_eq!(
+            settings.ui_profile,
+            Some(json!({
+                "interface_style": "classic",
+                "permissions_onboarding_dismissed": true,
+            }))
+        );
+
+        set_ui_profile_flag(&mut settings, "permissions_onboarding_dismissed", false);
+        assert!(!ui_profile_flag(
+            &settings,
+            "permissions_onboarding_dismissed"
+        ));
+
+        settings.ui_profile = Some(json!(["not", "an", "object"]));
+        set_ui_profile_flag(&mut settings, "permissions_onboarding_dismissed", true);
+        assert_eq!(
+            settings.ui_profile,
+            Some(json!({"permissions_onboarding_dismissed": true}))
+        );
     }
 
     #[test]

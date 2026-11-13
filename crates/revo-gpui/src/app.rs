@@ -149,6 +149,14 @@ pub struct WorkspaceState {
     /// Persisted settings as most recently reported by the backend snapshot;
     /// seeds the settings draft when the modal opens.
     pub settings: Option<AppSettings>,
+    /// macOS screen-capture/accessibility state for the first-run overlay.
+    /// Always "not macOS" on other platforms, so the overlay stays hidden.
+    pub permissions: revo_core::platform::permissions::PermissionsStatus,
+    /// True while the system screen-capture consent request is in flight.
+    pub permissions_requesting: bool,
+    /// Set after a grant so the overlay confirms the change and asks for a
+    /// restart (macOS does not apply screen-recording access retroactively).
+    pub permissions_just_granted: bool,
     /// A lifecycle action held behind the confirmation dialog (plan §12).
     pub pending_confirm: Option<PendingConfirm>,
     /// The engine-published Settings option catalog (plan §6–8), kept on
@@ -189,6 +197,9 @@ impl Default for WorkspaceState {
             requested_window: None,
             requested_menu: None,
             settings: None,
+            permissions: revo_core::platform::permissions::PermissionsStatus::default(),
+            permissions_requesting: false,
+            permissions_just_granted: false,
             pending_confirm: None,
             select_options: None,
             plugins: Vec::new(),
@@ -243,16 +254,7 @@ impl WorkspaceState {
     pub fn ui_flag(&self, key: &str) -> bool {
         self.settings
             .as_ref()
-            .and_then(|s| s.ui_profile.as_ref())
-            .and_then(|p| p.get(key))
-            .map(|value| match value.as_bool() {
-                Some(flag) => flag,
-                None => value
-                    .as_str()
-                    .map(|text| text.eq_ignore_ascii_case("true"))
-                    .unwrap_or(false),
-            })
-            .unwrap_or(false)
+            .is_some_and(|settings| revo_core::settings::ui_profile_flag(settings, key))
     }
 
     /// Plan §12: a lifecycle event gated by its Settings > General toggle
@@ -1084,6 +1086,9 @@ impl Workspace {
             }),
         ];
 
+        let mut state = WorkspaceState::default();
+        state.permissions = revo_core::platform::permissions::status();
+
         let mut workspace = Self {
             header,
             scenes,
@@ -1114,7 +1119,7 @@ impl Workspace {
             divider_drag_start: None,
             advanced_drafts,
             aux_windows: AuxWindows::default(),
-            state: WorkspaceState::default(),
+            state,
             backend,
             theme,
             #[cfg(feature = "obs-backend")]
@@ -3915,6 +3920,366 @@ impl Workspace {
             )
             .into_any_element()
     }
+
+    /// One filled/neutral action button used by the permission overlay.
+    fn permission_action(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        primary: bool,
+        cx: &Context<'_, Self>,
+        on_click: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut Window, &mut gpui::Context<'_, Workspace>)
+            + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let background = if primary {
+            self.theme.accent
+        } else {
+            self.theme.surface_active
+        };
+        let text = if primary {
+            self.theme.text_strong
+        } else {
+            self.theme.text
+        };
+        let hover = if primary {
+            self.theme.accent_hover
+        } else {
+            self.theme.surface
+        };
+        div()
+            .id(SharedString::from(id))
+            .cursor_pointer()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(background)
+            .text_color(text)
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(on_click))
+            .child(label)
+    }
+
+    /// One permission row: title/description on the left, status badge and
+    /// optional action on the right.
+    fn permission_row(
+        &self,
+        title: &'static str,
+        desc: &'static str,
+        granted: Option<bool>,
+        action: Option<gpui::AnyElement>,
+    ) -> gpui::Div {
+        let mut actions = div().flex().flex_row().items_center().gap_2().flex_none();
+        if let Some(granted) = granted {
+            let (label, color) = if granted {
+                ("Granted", self.theme.success)
+            } else {
+                ("Required", self.theme.warning)
+            };
+            actions = actions.child(
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color)
+                    .text_color(color)
+                    .text_size(px(10.))
+                    .child(label),
+            );
+        }
+        if let Some(action) = action {
+            actions = actions.child(action);
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .pt_3()
+            .border_t_1()
+            .border_color(self.theme.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(12.8))
+                            .font_weight(gpui::FontWeight(600.))
+                            .text_color(self.theme.text_strong)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.2))
+                            .text_color(self.theme.text_muted)
+                            .child(desc),
+                    ),
+            )
+            .child(actions)
+    }
+
+    /// Posts the macOS Screen Recording consent dialog without blocking the
+    /// GPUI foreground executor, then folds the result back into the overlay.
+    fn request_screen_capture_permission(&mut self, cx: &mut Context<'_, Self>) {
+        if self.state.permissions_requesting {
+            return;
+        }
+        self.state.permissions_requesting = true;
+        cx.notify();
+        cx.spawn(async move |workspace, cx| {
+            let status = cx
+                .background_executor()
+                .spawn(async { revo_core::platform::permissions::request_screen_capture() })
+                .await;
+            let _ = workspace.update(cx, |this, cx| {
+                let previously_granted = this.state.permissions.screen_capture;
+                this.state.permissions = status;
+                this.state.permissions_requesting = false;
+                if !previously_granted && status.screen_capture {
+                    this.state.permissions_just_granted = true;
+                    this.state.status =
+                        "Screen Recording access granted; restart RevoStream to apply it".into();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_privacy_pane(
+        &mut self,
+        pane: revo_core::platform::permissions::PrivacyPane,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match revo_core::platform::permissions::open_privacy_pane(pane) {
+            Ok(()) => {
+                self.state.status = format!("Opened {} privacy settings", pane.as_str());
+            }
+            Err(error) => {
+                self.state.status = error;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Re-reads TCC state after the user returns from System Settings.
+    fn recheck_permissions(&mut self, cx: &mut Context<'_, Self>) {
+        let previously_granted = self.state.permissions.screen_capture;
+        let status = revo_core::platform::permissions::status();
+        self.state.permissions = status;
+        if !previously_granted && status.screen_capture {
+            self.state.permissions_just_granted = true;
+            self.state.status =
+                "Screen Recording access granted; restart RevoStream to apply it".into();
+        } else if status.screen_capture {
+            self.state.status = "Screen Recording access is granted".into();
+        } else {
+            self.state.status = "Screen Recording access is still required".into();
+        }
+        cx.notify();
+    }
+
+    /// Persists the dismissal through the settings pipeline so the overlay
+    /// does not return on the next launch.
+    fn dismiss_permissions_onboarding(&mut self, cx: &mut Context<'_, Self>) {
+        let mut settings = self
+            .state
+            .settings
+            .clone()
+            .unwrap_or_else(revo_core::settings::default_settings);
+        revo_core::settings::set_ui_profile_flag(
+            &mut settings,
+            revo_core::platform::permissions::ONBOARDING_DISMISSED_FLAG,
+            true,
+        );
+        self.state.settings = Some(settings.clone());
+        if let Err(error) = self
+            .backend
+            .try_dispatch(BackendCommand::SaveSettings { settings })
+        {
+            self.state.status = format!("Backend error: {error}");
+        } else {
+            self.state.status = "macOS permission onboarding dismissed".into();
+            self.refresh_snapshot(cx);
+        }
+        cx.notify();
+    }
+
+    /// First-run macOS permission overlay. The card never blocks preview
+    /// startup and can be dismissed without granting access.
+    fn permissions_overlay(&self, cx: &mut Context<'_, Self>) -> Option<gpui::AnyElement> {
+        use revo_core::platform::permissions::{PrivacyPane, ONBOARDING_DISMISSED_FLAG};
+
+        let status = self.state.permissions;
+        let dismissed = self.state.ui_flag(ONBOARDING_DISMISSED_FLAG);
+        if !status.onboarding_visible(dismissed, self.state.permissions_just_granted) {
+            return None;
+        }
+
+        let screen_action = (!status.screen_capture).then(|| {
+            let label = if self.state.permissions_requesting {
+                "Requesting..."
+            } else {
+                "Grant access"
+            };
+            self.permission_action(
+                "permissions-grant-screen",
+                label,
+                true,
+                cx,
+                |this, _, _, cx| this.request_screen_capture_permission(cx),
+            )
+            .into_any_element()
+        });
+        let microphone_action = self
+            .permission_action(
+                "permissions-open-microphone",
+                "Open System Settings",
+                false,
+                cx,
+                |this, _, _, cx| this.open_privacy_pane(PrivacyPane::Microphone, cx),
+            )
+            .into_any_element();
+        let camera_action = self
+            .permission_action(
+                "permissions-open-camera",
+                "Open System Settings",
+                false,
+                cx,
+                |this, _, _, cx| this.open_privacy_pane(PrivacyPane::Camera, cx),
+            )
+            .into_any_element();
+        let accessibility_action = (!status.accessibility).then(|| {
+            self.permission_action(
+                "permissions-open-accessibility",
+                "Open System Settings",
+                false,
+                cx,
+                |this, _, _, cx| this.open_privacy_pane(PrivacyPane::Accessibility, cx),
+            )
+            .into_any_element()
+        });
+
+        let note = if self.state.permissions_just_granted && status.screen_capture {
+            div()
+                .text_size(px(11.2))
+                .text_color(self.theme.success)
+                .child("Access granted. Restart RevoStream so the change takes effect.")
+        } else {
+            div()
+                .text_size(px(11.2))
+                .text_color(self.theme.text_muted)
+                .child(
+                    "After granting a permission, macOS may require restarting RevoStream \
+                     before it takes effect.",
+                )
+        };
+        let dismiss_label = if self.state.permissions_just_granted && status.screen_capture {
+            "Done"
+        } else {
+            "Skip for now"
+        };
+
+        let card = div()
+            .id("permissions-onboarding-card")
+            .w(px(560.))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .bg(self.theme.surface)
+            .border_1()
+            .border_color(self.theme.border_strong)
+            .rounded_lg()
+            .p_5()
+            .text_color(self.theme.text)
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(self.theme.text_strong)
+                    .child("macOS permissions"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(self.theme.text_secondary)
+                    .child(
+                        "RevoStream needs a one-time system permission to capture your \
+                         screen. Grant access below, then restart RevoStream if the preview \
+                         stays black.",
+                    ),
+            )
+            .child(self.permission_row(
+                "Screen Recording",
+                "Required for Display/Screen and Window capture sources.",
+                Some(status.screen_capture),
+                screen_action,
+            ))
+            .child(self.permission_row(
+                "Microphone",
+                "macOS asks automatically the first time you add a microphone source.",
+                None,
+                Some(microphone_action),
+            ))
+            .child(self.permission_row(
+                "Camera",
+                "macOS asks automatically the first time you add a camera source.",
+                None,
+                Some(camera_action),
+            ))
+            .child(self.permission_row(
+                "Global hotkeys",
+                "Optional - Accessibility access enables system-wide shortcuts.",
+                Some(status.accessibility),
+                accessibility_action,
+            ))
+            .child(note)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .pt_2()
+                    .child(self.permission_action(
+                        "permissions-recheck",
+                        "Check again",
+                        false,
+                        cx,
+                        |this, _, _, cx| this.recheck_permissions(cx),
+                    ))
+                    .child(self.permission_action(
+                        "permissions-skip",
+                        dismiss_label,
+                        false,
+                        cx,
+                        |this, _, _, cx| this.dismiss_permissions_onboarding(cx),
+                    )),
+            );
+
+        Some(
+            div()
+                .id("permissions-onboarding-backdrop")
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .left_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .bg(self.theme.overlay)
+                .occlude()
+                .child(card)
+                .into_any_element(),
+        )
+    }
 }
 
 /// Scene thumbnails refresh one panel preview per 16 preview ticks
@@ -4444,6 +4809,12 @@ impl Render for Workspace {
                     .occlude()
                     .child(self.dropdown_picker.clone()),
             );
+        }
+
+        // First-run macOS permission onboarding is the final, topmost layer:
+        // it explains a missing TCC grant and never blocks preview startup.
+        if let Some(overlay) = self.permissions_overlay(cx) {
+            root = root.child(overlay);
         }
 
         root

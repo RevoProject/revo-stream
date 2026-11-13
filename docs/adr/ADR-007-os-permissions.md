@@ -1,7 +1,7 @@
-# ADR-007: OS permission handling (proposed)
+# ADR-007: OS permission handling
 
 ## Status
-Proposed
+Accepted (hardware verification pending)
 
 ## Context
 The legacy Tauri adapter exposes macOS privacy helpers from
@@ -59,3 +59,13 @@ recording and accessibility states and links to the relevant panes.
   recording permission; capture failures still need a clear status path.
 - Hardware verification on macOS is required before the onboarding is
   considered complete.
+
+## Implementation
+- `revo-core::platform::permissions` owns the preflight/request/open-pane
+  contract. `revo-backend::permissions` delegates to it so the legacy Tauri
+  adapter keeps its string-pane API over one implementation.
+- The GPUI overlay reads `PermissionsStatus` at startup, posts the consent
+  request on the background executor, and persists dismissal as
+  `permissions_onboarding_dismissed` in `ui_profile`.
+- Non-macOS builds report `macos: false`; their status helpers never show the
+  overlay and privacy-pane requests fail explicitly.

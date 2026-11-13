@@ -41,7 +41,9 @@
   (fit/stretch scale, centering, resolution parsing) shared by adapter source
   operations and the GPUI planner. `revo-core::plugins` owns plugin
   naming and enabled-module normalization. Settings file I/O and plugin window
-  capability policy remain in `revo-backend`. `revo-core` also provides a
+  capability policy remain in `revo-backend`. `revo-core::platform::permissions`
+  owns the macOS TCC preflight/request/open-pane contract; the legacy
+  `revo-backend` helper delegates to it. `revo-core` also provides a
   bounded, typed `BackendService` worker thread with request/reply operations,
   snapshots, nonblocking GPUI dispatch, and lifecycle tests.
 - `crates/revo-gpui/` is the primary application: Header, preview/program,
@@ -55,7 +57,10 @@
   `revo-engine` process. Preview frames arrive as raw RGBA in a bounded
   newest-wins slot and upload as `gpui::RenderImage` textures. The
   settings modal persists through `SaveSettings` with a typed draft state
-  machine (dirty tracking, URL/resolution validation, option cycling).
+  machine (dirty tracking, URL/resolution validation, option cycling). A
+  first-run macOS permission overlay consumes `revo-core::platform::permissions`,
+  requests screen-capture access off the UI executor, and persists dismissal in
+  `ui_profile`; non-macOS builds never show it.
 - The GPUI packaging layout is what the release workflow builds:
   `scripts/linux/package-gpui.sh` stages the UI binary, the `revo-engine`
   binary, launcher, desktop entry, icons and OBS runtime (`prepare-runtime.sh`
