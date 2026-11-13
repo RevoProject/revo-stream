@@ -15,3 +15,5 @@ Short notes about architectural decisions.
 - ADR-003: GPUI as the target UI
 - [ADR-004: Browser-dock strategy (proposed)](ADR-004-browser-dock-strategy.md)
 - [ADR-005: WebRTC/native video-surface scope (proposed)](ADR-005-webrtc-video-surface-scope.md)
+- [ADR-006: System tray integration (proposed)](ADR-006-tray-integration.md)
+- [ADR-007: OS permission handling (proposed)](ADR-007-os-permissions.md)
