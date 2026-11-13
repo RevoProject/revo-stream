@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use serde_json::Value as JsonValue;
 
+use crate::components::text_field::append_pasted_text;
 use crate::services::AnyBackend;
 use crate::theme::RevoTheme;
 
@@ -311,6 +312,15 @@ impl LogRow {
     }
 }
 
+/// Newline-joined copy text for the rows currently visible after the level
+/// filter and search (the same list the window renders).
+pub fn rows_copy_text(rows: &[LogRow]) -> String {
+    rows.iter()
+        .map(LogRow::copy_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Append with the Svelte `slice(-1000)` retention cap.
 pub fn append_entry(entries: &mut Vec<LogEntry>, entry: LogEntry) {
     entries.push(entry);
@@ -449,6 +459,16 @@ impl DebugConsoleWindow {
     pub fn toggle_auto_scroll(&mut self, cx: &mut Context<'_, Self>) {
         self.auto_scroll = !self.auto_scroll;
         cx.notify();
+    }
+
+    /// Copy text for the rows currently visible after the level filter and
+    /// search.
+    pub fn visible_copy_text(&self) -> String {
+        rows_copy_text(&visible_rows(
+            &self.entries,
+            self.active_filter,
+            &self.search_query,
+        ))
     }
 
     /// Local clear plus engine-registry clear over IPC on the obs path
@@ -646,6 +666,23 @@ impl Render for DebugConsoleWindow {
                             )
                             .child(
                                 div()
+                                    .id("debug-console-copy-all")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(theme.surface_active)
+                                    .text_color(theme.text)
+                                    .child("Copy all")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let text = this.visible_copy_text();
+                                        if !text.is_empty() {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                        }
+                                    })),
+                            )
+                            .child(
+                                div()
                                     .id("debug-console-clear")
                                     .cursor_pointer()
                                     .px_2()
@@ -692,6 +729,21 @@ impl Render for DebugConsoleWindow {
                                 return;
                             }
                             let keystroke = &event.keystroke;
+                            let clipboard_chord = (keystroke.modifiers.control
+                                || keystroke.modifiers.platform)
+                                && !keystroke.modifiers.alt;
+                            if clipboard_chord && keystroke.key.eq_ignore_ascii_case("v") {
+                                if let Some(text) =
+                                    cx.read_from_clipboard().and_then(|item| item.text())
+                                {
+                                    if let Some(next) =
+                                        append_pasted_text(&this.search_query, &text)
+                                    {
+                                        this.set_search_query(next, cx);
+                                    }
+                                }
+                                return;
+                            }
                             if let Some(next) = apply_search_keystroke(
                                 &this.search_query,
                                 &keystroke.key,
@@ -852,7 +904,10 @@ mod tests {
     #[test]
     fn log_row_copy_text_includes_time_level_message_and_detail() {
         let row = LogRow {
-            entry: entry("libobs:error:log", Some(serde_json::json!({"message":"boom"}))),
+            entry: entry(
+                "libobs:error:log",
+                Some(serde_json::json!({"message":"boom"})),
+            ),
             parsed: ParsedLog {
                 level: LogLevel::Error,
                 message: "boom".into(),
@@ -869,6 +924,23 @@ mod tests {
             },
         };
         assert_eq!(row_no_detail.copy_text(), "[22:13:20] action start");
+    }
+
+    #[test]
+    fn rows_copy_text_joins_the_visible_rows() {
+        let entries = vec![
+            entry("start", None),
+            entry(
+                "libobs:error:log",
+                Some(serde_json::json!({"message":"boom"})),
+            ),
+        ];
+        let rows = visible_rows(&entries, LevelFilter::All, "");
+        let text = rows_copy_text(&rows);
+        assert_eq!(text, "[22:13:20] action start\n[22:13:20] error boom");
+
+        let errors = visible_rows(&entries, LevelFilter::Error, "");
+        assert_eq!(rows_copy_text(&errors), "[22:13:20] error boom");
     }
 
     #[test]

@@ -213,7 +213,7 @@ impl Render for AddSceneModal {
 
         let on_key = cx.listener(|this, event: &KeyDownEvent, _, cx| {
             if this.field_focused {
-                if let Some(next) = this.caret.keystroke(event, &this.name) {
+                if let Some(next) = this.caret.keystroke(event, &this.name, cx) {
                     this.name = next;
                     this.error = None;
                 }

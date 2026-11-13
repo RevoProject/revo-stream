@@ -5,6 +5,29 @@
 //! printable text appends, backspace pops, escape clears, and modifier combos
 //! or navigation keys leave the value untouched.
 
+/// Normalizes pasted text for a single-line field: line breaks and tabs
+/// become spaces and remaining control characters are dropped.
+pub fn sanitize_single_line(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .chars()
+        .filter_map(|ch| match ch {
+            '\r' | '\n' | '\t' => Some(' '),
+            ch if ch.is_control() => None,
+            ch => Some(ch),
+        })
+        .collect()
+}
+
+/// Appends sanitized clipboard text to an append-only line field.
+pub fn append_pasted_text(text: &str, clipboard: &str) -> Option<String> {
+    let pasted = sanitize_single_line(clipboard);
+    if pasted.is_empty() {
+        None
+    } else {
+        Some(format!("{text}{pasted}"))
+    }
+}
+
 /// Applies one keystroke to a single-line text value, returning the new value
 /// when it changed.
 pub fn apply_line_keystroke(
@@ -72,5 +95,16 @@ mod tests {
             apply_line_keystroke("keep", "enter", None, false, false, false),
             None
         );
+    }
+
+    #[test]
+    fn pasted_text_is_flattened_and_appended() {
+        assert_eq!(sanitize_single_line("a\r\nb\tc"), "a b c");
+        assert_eq!(
+            append_pasted_text("obs", " log\nline"),
+            Some("obs log line".into())
+        );
+        assert_eq!(append_pasted_text("obs", "\n\t"), Some("obs  ".into()));
+        assert_eq!(append_pasted_text("obs", ""), None);
     }
 }

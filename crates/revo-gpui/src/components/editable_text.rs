@@ -7,8 +7,10 @@
 //! caret index. Rendering stays with the hosting modal; only the geometry
 //! helper needs a live `Window`.
 
-use gpui::{prelude::*, px, KeyDownEvent, Pixels, Window};
+use gpui::{prelude::*, px, App, ClipboardItem, KeyDownEvent, Pixels, Window};
 use std::{cell::RefCell, rc::Rc};
+
+use super::text_field::sanitize_single_line;
 
 /// One editing session for a single-line field: value plus caret and an
 /// optional selection anchor (all positions are `char` indices so the model
@@ -35,6 +37,20 @@ impl EditModifiers {
     pub fn blocks_print(&self) -> bool {
         self.control || self.alt || self.platform
     }
+
+    /// The copy/cut/paste chord: Ctrl on Windows/Linux, Cmd on macOS.
+    pub fn clipboard_chord(&self) -> bool {
+        (self.control || self.platform) && !self.alt
+    }
+}
+
+/// What a clipboard-aware keystroke changed: the host persists a new value
+/// when `changed` is set and writes `clipboard` to the system clipboard when
+/// present (copy/cut).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditOutcome {
+    pub changed: bool,
+    pub clipboard: Option<String>,
 }
 
 impl CaretSession {
@@ -162,6 +178,75 @@ impl CaretSession {
         }
     }
 
+    /// The selected text, when a selection exists (Ctrl/Cmd+C source).
+    pub fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.selection_chars()?;
+        Some(self.value.chars().skip(start).take(end - start).collect())
+    }
+
+    /// Removes and returns the current selection (Ctrl/Cmd+X source).
+    fn take_selection(&mut self) -> Option<String> {
+        let (start, end) = self.selection_chars()?;
+        let text: String = self.value.chars().skip(start).take(end - start).collect();
+        self.replace_range(start, end, "");
+        Some(text)
+    }
+
+    /// Inserts clipboard text at the caret, replacing any selection. Line
+    /// breaks and tabs collapse to spaces because these are single-line
+    /// fields; other control characters are dropped.
+    pub fn paste_text(&mut self, text: &str) -> bool {
+        let text = sanitize_single_line(text);
+        if text.is_empty() {
+            return false;
+        }
+        let (start, end) = self.selection_chars().unwrap_or((self.cursor, self.cursor));
+        self.replace_range(start, end, &text);
+        true
+    }
+
+    /// Clipboard-aware keystroke handling. Ctrl/Cmd+C copies the selection,
+    /// Ctrl/Cmd+X cuts it, and Ctrl/Cmd+V reads through `read_clipboard` and
+    /// pastes at the caret. Every other key falls through to
+    /// [`Self::apply_keystroke`].
+    pub fn apply_keystroke_with_clipboard(
+        &mut self,
+        key: &str,
+        key_char: Option<&str>,
+        mods: EditModifiers,
+        read_clipboard: impl FnOnce() -> Option<String>,
+    ) -> EditOutcome {
+        if mods.clipboard_chord() {
+            if key.eq_ignore_ascii_case("c") {
+                return EditOutcome {
+                    changed: false,
+                    clipboard: self.selected_text(),
+                };
+            }
+            if key.eq_ignore_ascii_case("x") {
+                let clipboard = self.take_selection();
+                return EditOutcome {
+                    changed: clipboard.is_some(),
+                    clipboard,
+                };
+            }
+            if key.eq_ignore_ascii_case("v") {
+                let changed = match read_clipboard() {
+                    Some(text) => self.paste_text(&text),
+                    None => false,
+                };
+                return EditOutcome {
+                    changed,
+                    clipboard: None,
+                };
+            }
+        }
+        EditOutcome {
+            changed: self.apply_keystroke(key, key_char, mods),
+            clipboard: None,
+        }
+    }
+
     /// Applies one keystroke; returns `true` when the value changed (the host
     /// persists it into the draft). Navigation and selection return `false`.
     pub fn apply_keystroke(
@@ -235,7 +320,7 @@ impl CaretSession {
                 self.cursor = self.len();
                 false
             }
-            "a" if mods.control && !mods.alt && !mods.platform => {
+            "a" if mods.clipboard_chord() => {
                 self.anchor = Some(0);
                 self.cursor = self.len();
                 false
@@ -445,8 +530,9 @@ impl CaretField {
     }
 
     /// Applies a key event to the session; returns the new value when the
-    /// text changed so the host can persist it into its draft.
-    pub fn keystroke(&mut self, event: &KeyDownEvent, current: &str) -> Option<String> {
+    /// text changed so the host can persist it into its draft. Copy/cut/paste
+    /// chords read and write the system clipboard through `cx`.
+    pub fn keystroke(&mut self, event: &KeyDownEvent, current: &str, cx: &App) -> Option<String> {
         self.session.sync_value(current.to_owned());
         let keystroke = &event.keystroke;
         let mods = EditModifiers {
@@ -455,13 +541,16 @@ impl CaretField {
             platform: keystroke.modifiers.platform,
             shift: keystroke.modifiers.shift,
         };
-        if self
-            .session
-            .apply_keystroke(&keystroke.key, keystroke.key_char.as_deref(), mods)
-        {
-            return Some(self.session.value.clone());
+        let outcome = self.session.apply_keystroke_with_clipboard(
+            &keystroke.key,
+            keystroke.key_char.as_deref(),
+            mods,
+            || cx.read_from_clipboard().and_then(|item| item.text()),
+        );
+        if let Some(text) = outcome.clipboard {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        None
+        outcome.changed.then(|| self.session.value.clone())
     }
 
     fn index_at_x(&self, window: &Window, x: Pixels, font_size_px: f32, pad_left: f32) -> usize {
@@ -469,12 +558,7 @@ impl CaretField {
             return self.session.len();
         };
         let local = f32::from(x - bounds.origin.x) - pad_left;
-        caret_index_at_x(
-            window,
-            &self.session.value,
-            local.max(0.),
-            font_size_px,
-        )
+        caret_index_at_x(window, &self.session.value, local.max(0.), font_size_px)
     }
 
     /// Focus click: place the caret under the pointer using the recorded
@@ -595,13 +679,17 @@ pub fn word_bounds(value: &str, index: usize) -> (usize, usize) {
     if i == chars.len() && i > 0 {
         i -= 1;
     }
-    let word_char = |c: char| c.is_alphanumeric() || c == '_' ;
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
     if !word_char(chars[i]) {
         // Select the separator run or single char.
         let mut start = i;
         let mut end = i + 1;
-        while start > 0 && !word_char(chars[start - 1]) && !chars[start - 1].is_whitespace() { start -= 1; }
-        while end < chars.len() && !word_char(chars[end]) && !chars[end].is_whitespace() { end += 1; }
+        while start > 0 && !word_char(chars[start - 1]) && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        while end < chars.len() && !word_char(chars[end]) && !chars[end].is_whitespace() {
+            end += 1;
+        }
         return (start, end);
     }
     let mut start = i;
@@ -778,5 +866,99 @@ mod tests {
         s.sync_value("ab".into());
         assert_eq!(s.cursor, 2);
         assert_eq!(s.value, "ab");
+    }
+
+    fn chord(key: &str) -> (String, String, EditModifiers) {
+        (
+            key.to_string(),
+            key.to_string(),
+            EditModifiers {
+                control: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn copy_returns_selected_text_without_changing_the_value() {
+        let mut s = session("alpha beta");
+        s.anchor = Some(0);
+        s.cursor = 5;
+        let (key, key_char, mods) = chord("c");
+        let outcome =
+            s.apply_keystroke_with_clipboard(&key, Some(key_char.as_str()), mods, || None);
+        assert!(!outcome.changed);
+        assert_eq!(outcome.clipboard.as_deref(), Some("alpha"));
+        assert_eq!(s.value, "alpha beta");
+    }
+
+    #[test]
+    fn cut_removes_selection_and_returns_it() {
+        let mut s = session("alpha beta");
+        s.anchor = Some(5);
+        s.cursor = 10;
+        let (key, key_char, mods) = chord("x");
+        let outcome =
+            s.apply_keystroke_with_clipboard(&key, Some(key_char.as_str()), mods, || None);
+        assert!(outcome.changed);
+        assert_eq!(outcome.clipboard.as_deref(), Some(" beta"));
+        assert_eq!(s.value, "alpha");
+        assert_eq!(s.cursor, 5);
+        assert_eq!(s.anchor, None);
+    }
+
+    #[test]
+    fn paste_replaces_selection_and_flattens_line_breaks() {
+        let mut s = session("ab");
+        s.anchor = Some(0);
+        s.cursor = 1;
+        let (key, key_char, mods) = chord("v");
+        let outcome = s.apply_keystroke_with_clipboard(&key, Some(key_char.as_str()), mods, || {
+            Some("X\nY\tZ".to_string())
+        });
+        assert!(outcome.changed);
+        assert_eq!(outcome.clipboard, None);
+        assert_eq!(s.value, "X Y Zb");
+        assert_eq!(s.cursor, 5);
+    }
+
+    #[test]
+    fn paste_without_clipboard_text_is_a_noop() {
+        let mut s = session("keep");
+        let (key, key_char, mods) = chord("v");
+        let outcome =
+            s.apply_keystroke_with_clipboard(&key, Some(key_char.as_str()), mods, || None);
+        assert!(!outcome.changed);
+        assert_eq!(s.value, "keep");
+    }
+
+    #[test]
+    fn platform_chords_drive_copy_and_select_all() {
+        let mut s = session("abc");
+        s.anchor = Some(0);
+        s.cursor = 2;
+        let (key, key_char, mods) = (
+            "c".to_string(),
+            "c".to_string(),
+            EditModifiers {
+                platform: true,
+                ..Default::default()
+            },
+        );
+        let outcome =
+            s.apply_keystroke_with_clipboard(&key, Some(key_char.as_str()), mods, || None);
+        assert_eq!(outcome.clipboard.as_deref(), Some("ab"));
+
+        s.set_caret(1, false);
+        s.apply_keystroke_with_clipboard(
+            "a",
+            Some("a"),
+            EditModifiers {
+                platform: true,
+                ..Default::default()
+            },
+            || None,
+        );
+        assert_eq!(s.selection_chars(), Some((0, 3)));
     }
 }

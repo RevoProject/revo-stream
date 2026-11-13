@@ -93,9 +93,13 @@ impl ScenesPanel {
     /// Applies one keystroke to the studio duration field; returns `true` when
     /// the text changed. The host owns the keystroke-to-field plumbing (focus
     /// and caret display), so this only mirrors the value.
-    pub fn apply_studio_duration_keystroke(&mut self, event: &gpui::KeyDownEvent) -> bool {
+    pub fn apply_studio_duration_keystroke(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        cx: &gpui::App,
+    ) -> bool {
         let current = self.studio_duration_ms.clone();
-        let Some(next) = self.studio_duration_field.keystroke(event, &current) else {
+        let Some(next) = self.studio_duration_field.keystroke(event, &current, cx) else {
             return false;
         };
         self.studio_duration_ms = next;
@@ -511,7 +515,7 @@ impl Render for ScenesPanel {
                 if !this.studio_duration_focused {
                     return;
                 }
-                if this.apply_studio_duration_keystroke(event) {
+                if this.apply_studio_duration_keystroke(event, cx) {
                     cx.notify();
                 }
             }))

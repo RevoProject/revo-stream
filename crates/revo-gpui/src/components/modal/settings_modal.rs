@@ -7,9 +7,9 @@
 //! persists through the existing Save pipeline.
 
 use gpui::{
-    div, prelude::*, px, Bounds, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Render, SharedString,
-    Window,
+    div, prelude::*, px, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Render,
+    SharedString, Window,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -2148,7 +2148,16 @@ impl Render for SettingsModal {
                     .remove(&id)
                     .unwrap_or_else(|| CaretSession::new(draft_value.clone()));
                 session.sync_value(draft_value);
-                if session.apply_keystroke(&keystroke.key, keystroke.key_char.as_deref(), mods) {
+                let outcome = session.apply_keystroke_with_clipboard(
+                    &keystroke.key,
+                    keystroke.key_char.as_deref(),
+                    mods,
+                    || cx.read_from_clipboard().and_then(|item| item.text()),
+                );
+                if let Some(text) = outcome.clipboard {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                if outcome.changed {
                     this.draft.set_field_text(field, session.value.clone());
                 }
                 this.sessions.insert(id, session);

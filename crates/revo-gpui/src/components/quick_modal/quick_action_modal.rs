@@ -358,7 +358,7 @@ impl QuickActionModal {
         if !self.field_focused {
             return;
         }
-        if let Some(next) = self.caret.keystroke(event, &self.value) {
+        if let Some(next) = self.caret.keystroke(event, &self.value, cx) {
             self.value = next;
         }
         cx.notify();

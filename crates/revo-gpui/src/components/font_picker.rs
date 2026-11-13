@@ -284,7 +284,7 @@ impl Render for FontPickerPopup {
                 if !this.filter_focused {
                     return;
                 }
-                if let Some(next) = this.caret.keystroke(event, &this.filter) {
+                if let Some(next) = this.caret.keystroke(event, &this.filter, cx) {
                     this.filter = next;
                 }
                 cx.notify();

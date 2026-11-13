@@ -397,7 +397,7 @@ impl Render for PluginsModal {
             if this.name_focused {
                 if let Some(next) = this
                     .name_caret
-                    .keystroke(event, &this.draft.new_profile_name)
+                    .keystroke(event, &this.draft.new_profile_name, cx)
                 {
                     this.draft.new_profile_name = next;
                     this.commit_error = None;

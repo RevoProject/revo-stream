@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    div, prelude::*, px, Context, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Render,
-    SharedString, Window,
+    div, prelude::*, px, ClipboardItem, Context, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, Render, SharedString, Window,
 };
 
 use crate::{
@@ -525,6 +525,7 @@ impl TransitionsPanel {
         slot: &FieldSlot,
         digits_only: bool,
         keystroke: &gpui::Keystroke,
+        cx: &gpui::App,
     ) -> Option<String> {
         let current = self.slot_text(slot);
         let key_char = keystroke
@@ -539,11 +540,16 @@ impl TransitionsPanel {
             platform: keystroke.modifiers.platform,
             shift: keystroke.modifiers.shift,
         };
-        if caret
-            .session
-            .apply_keystroke(&keystroke.key, key_char, mods)
-            && caret.session.value != current
-        {
+        let outcome =
+            caret
+                .session
+                .apply_keystroke_with_clipboard(&keystroke.key, key_char, mods, || {
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                });
+        if let Some(text) = outcome.clipboard {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        if outcome.changed && caret.session.value != current {
             return Some(caret.session.value.clone());
         }
         None
@@ -551,12 +557,12 @@ impl TransitionsPanel {
 
     /// Routes one keystroke into the focused draft field; digits-only for
     /// the duration field. Returns true when the value changed.
-    pub fn apply_field_keystroke(&mut self, keystroke: &gpui::Keystroke) -> bool {
+    pub fn apply_field_keystroke(&mut self, keystroke: &gpui::Keystroke, cx: &gpui::App) -> bool {
         let Some(slot) = self.focused_field.clone() else {
             return false;
         };
         let digits_only = matches!(slot, FieldSlot::SelectedDuration);
-        match self.caret_keystroke(&slot, digits_only, keystroke) {
+        match self.caret_keystroke(&slot, digits_only, keystroke, cx) {
             Some(next) => {
                 self.set_slot_text(&slot, next);
                 true
@@ -567,14 +573,19 @@ impl TransitionsPanel {
 
     /// Routes one keystroke into the selected transition's focused param;
     /// numeric keys are digits-only.
-    fn route_param_keystroke(&mut self, key: &str, keystroke: &gpui::Keystroke) -> bool {
+    fn route_param_keystroke(
+        &mut self,
+        key: &str,
+        keystroke: &gpui::Keystroke,
+        cx: &gpui::App,
+    ) -> bool {
         let Some(id) = self.selected_id.clone() else {
             return false;
         };
         let _ = id;
         let slot = FieldSlot::SelectedParam(key.to_string());
         let digits_only = Self::slot_digits_only(&slot, key);
-        match self.caret_keystroke(&slot, digits_only, keystroke) {
+        match self.caret_keystroke(&slot, digits_only, keystroke, cx) {
             Some(next) => {
                 self.set_slot_text(&slot, next);
                 true
@@ -1429,12 +1440,12 @@ impl Render for TransitionsPanel {
         let focus = self.focus_handle_or_create(cx);
         let on_key = cx.listener(|this, event: &KeyDownEvent, _, cx| {
             if let Some(key) = this.focused_param.clone() {
-                if this.route_param_keystroke(&key, &event.keystroke) {
+                if this.route_param_keystroke(&key, &event.keystroke, cx) {
                     cx.notify();
                     return;
                 }
             }
-            if this.apply_field_keystroke(&event.keystroke) {
+            if this.apply_field_keystroke(&event.keystroke, cx) {
                 cx.notify();
             }
         });

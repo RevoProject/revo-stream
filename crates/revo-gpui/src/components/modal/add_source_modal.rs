@@ -640,7 +640,7 @@ impl Render for AddSourceModal {
                     .unwrap_or_default();
                 let changed = {
                     let caret = this.option_carets.entry(option_key.clone()).or_default();
-                    caret.keystroke(event, &current)
+                    caret.keystroke(event, &current, cx)
                 };
                 if let Some(next) = changed {
                     this.option_values.insert(option_key, next);
@@ -649,7 +649,7 @@ impl Render for AddSourceModal {
                 }
             }
             if this.field_focused {
-                if let Some(next) = this.name_caret.keystroke(event, &this.name) {
+                if let Some(next) = this.name_caret.keystroke(event, &this.name, cx) {
                     this.name = next;
                 }
                 cx.notify();
