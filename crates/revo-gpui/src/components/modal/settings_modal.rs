@@ -128,6 +128,12 @@ pub struct SettingsModal {
     pub obs_status: String,
     field_focus: FocusHandle,
     focused_field: Option<TextField>,
+    /// Text fields in the order the active section rendered them; Tab and
+    /// Shift+Tab walk this list so the order always matches what is visible.
+    field_order: Vec<TextField>,
+    /// Focuses the form once on first render so keyboard users can start
+    /// tabbing without clicking a field first.
+    did_initial_focus: bool,
     /// Whether the stream key is revealed (Svelte shows it for 5 s; the
     /// native shell keeps an explicit toggle).
     key_visible: bool,
@@ -175,6 +181,8 @@ impl SettingsModal {
             obs_status,
             field_focus: cx.focus_handle(),
             focused_field: None,
+            field_order: Vec::new(),
+            did_initial_focus: false,
             key_visible: false,
             select_options: None,
             sessions: HashMap::new(),
@@ -205,6 +213,7 @@ impl SettingsModal {
         field: TextField,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.field_order.push(field);
         let focused = self.focused_field == Some(field);
         let id = self.field_id(field);
         if focused {
@@ -400,6 +409,35 @@ impl SettingsModal {
             TextField::ImportExportPath => "import-export-path".into(),
             TextField::ProfileKey(key) => format!("profile-{key}"),
         }
+    }
+
+    /// Moves text-field focus one step forward (Tab) or backward (Shift+Tab)
+    /// through the fields of the active section. The visible order comes from
+    /// `field_order`, which `section_body` rebuilds every render.
+    fn cycle_field_focus(&mut self, backwards: bool) {
+        let current = self.focused_field.and_then(|field| {
+            self.field_order
+                .iter()
+                .position(|candidate| *candidate == field)
+        });
+        let Some(index) =
+            crate::components::focus_nav::cycle_index(self.field_order.len(), current, backwards)
+        else {
+            self.focused_field = None;
+            return;
+        };
+        let field = self.field_order[index];
+        self.focused_field = Some(field);
+        // Seed a caret session from the draft so the first keystroke after
+        // tabbing edits the live value instead of an empty buffer.
+        let id = self.field_id(field);
+        let value = self.draft.field_text(field);
+        let mut session = self
+            .sessions
+            .remove(&id)
+            .unwrap_or_else(|| CaretSession::new(value.clone()));
+        session.sync_value(value);
+        self.sessions.insert(id, session);
     }
 
     fn toggle_row(
@@ -991,9 +1029,13 @@ impl SettingsModal {
     }
     fn section_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let settings = self.draft.settings().clone();
+        self.field_order.clear();
         let mut body = div().flex().flex_col().gap_2();
         match self.draft.active_section {
             SettingsSection::General => {
+                // Not rendered through `field_row`: the path box has a
+                // browse button beside it, but it still joins the Tab order.
+                self.field_order.push(TextField::ImportExportPath);
                 body = body
                     .child(self.group_label("Import / Export"))
                     .child(
@@ -1944,6 +1986,12 @@ fn boxed_key(key: String) -> &'static str {
 
 impl Render for SettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // First render takes focus so keyboard users can Tab into the form
+        // immediately; later renders leave focus where the user put it.
+        if !self.did_initial_focus {
+            self.did_initial_focus = true;
+            self.field_focus.focus(window);
+        }
         // Vertical section rail (Svelte parity: icons above the labels, list
         // runs top to bottom).
         let mut rail = div()
@@ -2133,8 +2181,17 @@ impl Render for SettingsModal {
         // Caret-aware editing (plan §5.1): the session owns insertion and
         // selection; the draft mirrors every value change.
         let on_key = cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            let keystroke = &event.keystroke;
+            if keystroke.key == "tab"
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform
+            {
+                this.cycle_field_focus(keystroke.modifiers.shift);
+                cx.notify();
+                return;
+            }
             if let Some(field) = this.focused_field {
-                let keystroke = &event.keystroke;
                 let mods = EditModifiers {
                     control: keystroke.modifiers.control,
                     alt: keystroke.modifiers.alt,
@@ -2372,6 +2429,55 @@ mod tests {
                 "axbc",
                 "navigation then insert must edit inside the value, not append"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn settings_modal_tab_cycles_text_fields(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|window, cx| {
+            let _ = window;
+            SettingsModal::new(
+                revo_core::settings::default_settings(),
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        // Broadcast is the densest two-field section; switching sections
+        // rebuilds the visible Tab order on the next frame.
+        entity.update(cx, |modal, cx| {
+            modal.draft.select_section(SettingsSection::Broadcast);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // First render focuses the form, so Tab enters at the first field.
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(
+                modal.field_order,
+                vec![TextField::StreamUrl, TextField::StreamKey],
+                "only the fields of the active section join the Tab order"
+            );
+            assert_eq!(modal.focused_field, Some(TextField::StreamUrl));
+        });
+
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(modal.focused_field, Some(TextField::StreamKey));
+        });
+
+        // Shift+Tab walks backward and wraps from the first field to the last.
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(modal.focused_field, Some(TextField::StreamUrl));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(modal.focused_field, Some(TextField::StreamKey));
         });
     }
 

@@ -267,6 +267,12 @@ pub struct SourcePropertiesModal {
     pub error: Option<String>,
     pub notice: Option<String>,
     focused_field: Option<usize>,
+    /// Editable slots in render order; Tab/Shift+Tab walk this list so the
+    /// order always matches the active tab's visible fields.
+    field_order: Vec<usize>,
+    /// Focuses the form once on first render so keyboard users can start
+    /// tabbing without clicking a field first.
+    did_initial_focus: bool,
     main_focus: FocusHandle,
     /// Caret/selection session per focused slot index (plan §14.0).
     sessions: HashMap<usize, CaretSession>,
@@ -385,6 +391,8 @@ impl SourcePropertiesModal {
             error: None,
             notice: None,
             focused_field: None,
+            field_order: Vec::new(),
+            did_initial_focus: false,
             main_focus: cx.focus_handle(),
             sessions: HashMap::new(),
             field_bounds: HashMap::new(),
@@ -719,6 +727,7 @@ impl SourcePropertiesModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        self.field_order.push(on_click_field);
         let text_field_box = div()
             .id(id)
             .cursor_text()
@@ -988,13 +997,22 @@ impl SourcePropertiesModal {
     }
 
     fn on_field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.key == "tab"
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.platform
+        {
+            self.cycle_field_focus(keystroke.modifiers.shift);
+            cx.notify();
+            return;
+        }
         let Some(index) = self.focused_field else {
             return;
         };
         let Some(value) = self.slot_text(index) else {
             return;
         };
-        let keystroke = &event.keystroke;
         let mods = EditModifiers {
             control: keystroke.modifiers.control,
             alt: keystroke.modifiers.alt,
@@ -1012,6 +1030,35 @@ impl SourcePropertiesModal {
         }
         self.sessions.insert(index, session);
         cx.notify();
+    }
+
+    /// Moves text-field focus one step forward (Tab) or backward (Shift+Tab)
+    /// through the editable slots of the active tab. `field_order` is rebuilt
+    /// every render, so the order always matches what is on screen.
+    fn cycle_field_focus(&mut self, backwards: bool) {
+        let current = self.focused_field.and_then(|field| {
+            self.field_order
+                .iter()
+                .position(|candidate| *candidate == field)
+        });
+        let Some(index) =
+            crate::components::focus_nav::cycle_index(self.field_order.len(), current, backwards)
+        else {
+            self.focused_field = None;
+            return;
+        };
+        let field = self.field_order[index];
+        self.focused_field = Some(field);
+        // Seed the caret session from the slot so the first keystroke after
+        // tabbing edits the live value instead of an empty buffer.
+        if let Some(value) = self.slot_text(field) {
+            let mut session = self
+                .sessions
+                .remove(&field)
+                .unwrap_or_else(|| CaretSession::new(value.clone()));
+            session.sync_value(value);
+            self.sessions.insert(field, session);
+        }
     }
 
     fn transform_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -1242,6 +1289,7 @@ impl SourcePropertiesModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.field_order.push(field_index);
         let focused = self.focused_field == Some(field_index);
         let box_ = div()
             .id(SharedString::from(format!(
@@ -1704,7 +1752,8 @@ impl SourcePropertiesModal {
                                 }),
                             ),
                     )
-                    .child(
+                    .child({
+                        self.field_order.push(FILTER_NAME_SLOT);
                         div()
                             .id("source-filter-add-name")
                             .cursor_pointer()
@@ -1739,8 +1788,8 @@ impl SourcePropertiesModal {
                                 self.new_filter_name.clone(),
                                 Some("Filter name…"),
                             ))
-                            .child(self.bounds_probe(FILTER_NAME_SLOT)),
-                    )
+                            .child(self.bounds_probe(FILTER_NAME_SLOT))
+                    })
                     .child(
                         div()
                             .id("source-filter-add")
@@ -2034,6 +2083,7 @@ impl SourcePropertiesModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        self.field_order.push(NAME_FIELD_SLOT);
         let focused = self.focused_field == Some(NAME_FIELD_SLOT);
         let box_ = div()
             .id("source-editor-name")
@@ -2075,6 +2125,11 @@ impl SourcePropertiesModal {
 
 impl Render for SourcePropertiesModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.field_order.clear();
+        if !self.did_initial_focus {
+            self.did_initial_focus = true;
+            self.main_focus.focus(window);
+        }
         let error_note = self.error.clone().unwrap_or_default();
         let notice = self.notice.clone().unwrap_or_default();
 
@@ -2520,6 +2575,53 @@ mod source_caret_tests {
         entity.update(cx, |modal, cx| {
             modal.apply_full(cx);
             assert!(modal.error.is_none(), "unexpected error {:?}", modal.error);
+        });
+    }
+
+    #[gpui::test]
+    fn tab_cycles_transform_fields(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|window, cx| {
+            let _ = window;
+            SourcePropertiesModal::new(
+                "src-1".into(),
+                "Camera".into(),
+                "display_capture".into(),
+                Some(placed()),
+                Some("1920x1080".into()),
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        // First render focuses the form, so Tab enters at Position X.
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(
+                modal.field_order,
+                vec![0, 1, 2, 3, 4],
+                "the transform tab exposes its five numeric slots in order"
+            );
+            assert_eq!(modal.focused_field, Some(0));
+        });
+
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(modal.focused_field, Some(1));
+        });
+
+        // Shift+Tab walks backward and wraps from the first slot to the last.
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(modal.focused_field, Some(0));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(modal.focused_field, Some(4));
         });
     }
 

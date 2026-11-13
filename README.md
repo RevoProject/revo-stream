@@ -87,10 +87,11 @@ risks, and test strategy.
       dismissal persisted through `ui_profile`)
 - [ ] Verify macOS screen-capture/accessibility onboarding on real hardware
       (see [ADR-007](docs/adr/ADR-007-os-permissions.md))
-- [ ] Verify accessibility, IME, high-DPI, focus traversal, and reduced-motion
-      parity (theme/accessibility settings include font scaling, high contrast,
-      focus ring, and reduced motion; full IME/focus-traversal parity remains
-      unverified)
+- [ ] Verify accessibility, IME, high-DPI, and reduced-motion parity (theme/
+      accessibility settings include font scaling, high contrast, focus ring,
+      and reduced motion; the Settings and Source Properties forms now support
+      Tab/Shift+Tab field traversal, but IME and high-DPI behavior still need
+      hardware verification)
 - [ ] Delete the legacy compatibility paths after parity acceptance
 
 ## Quick start

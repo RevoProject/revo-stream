@@ -60,7 +60,8 @@
   machine (dirty tracking, URL/resolution validation, option cycling). A
   first-run macOS permission overlay consumes `revo-core::platform::permissions`,
   requests screen-capture access off the UI executor, and persists dismissal in
-  `ui_profile`; non-macOS builds never show it.
+  `ui_profile`; non-macOS builds never show it. Settings and Source Properties
+  take focus on open and walk their visible text fields with Tab/Shift+Tab.
 - The GPUI packaging layout is what the release workflow builds:
   `scripts/linux/package-gpui.sh` stages the UI binary, the `revo-engine`
   binary, launcher, desktop entry, icons and OBS runtime (`prepare-runtime.sh`
