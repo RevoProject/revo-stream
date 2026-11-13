@@ -7,8 +7,8 @@
 //! skip the pull loop.
 
 use gpui::{
-    div, prelude::*, px, Context, FocusHandle, IntoElement, Render, ScrollHandle, SharedString,
-    Task, Window,
+    div, prelude::*, px, ClipboardItem, Context, FocusHandle, IntoElement, Render, ScrollHandle,
+    SharedString, Task, Window,
 };
 #[cfg(feature = "obs-backend")]
 use std::time::Duration;
@@ -295,6 +295,22 @@ pub fn visible_rows(entries: &[LogEntry], filter: LevelFilter, search_query: &st
         .collect()
 }
 
+impl LogRow {
+    fn copy_text(&self) -> String {
+        let mut text = format!(
+            "[{}] {} {}",
+            format_time_of_day(self.entry.timestamp_ms),
+            self.parsed.level.label(),
+            self.parsed.message
+        );
+        if let Some(detail) = &self.parsed.detail {
+            text.push('\n');
+            text.push_str(detail);
+        }
+        text
+    }
+}
+
 /// Append with the Svelte `slice(-1000)` retention cap.
 pub fn append_entry(entries: &mut Vec<LogEntry>, entry: LogEntry) {
     entries.push(entry);
@@ -509,7 +525,7 @@ impl Render for DebugConsoleWindow {
                     .child("No actions yet. Press F10 in main window and use app actions."),
             );
         } else {
-            for row in rows {
+            for (idx, row) in rows.into_iter().enumerate() {
                 let level_color = match row.parsed.level {
                     LogLevel::Debug => theme.text_muted,
                     LogLevel::Info => theme.text_secondary,
@@ -526,7 +542,8 @@ impl Render for DebugConsoleWindow {
                     .border_color(theme.border_subtle)
                     .rounded_md()
                     .bg(theme.surface_elevated)
-                    .child(
+                    .child({
+                        let copy_text = row.copy_text();
                         div()
                             .flex()
                             .flex_row()
@@ -543,11 +560,34 @@ impl Render for DebugConsoleWindow {
                             )
                             .child(
                                 div()
+                                    .flex_1()
                                     .text_color(theme.text)
                                     .text_size(px(12.))
                                     .child(SharedString::from(row.parsed.message.clone())),
-                            ),
-                    );
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "debug-copy-{idx}-{}",
+                                        row.entry.timestamp_ms
+                                    )))
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(theme.border_subtle)
+                                    .text_color(theme.text_secondary)
+                                    .text_size(px(10.))
+                                    .hover(|style| style.bg(theme.surface_active).text_color(theme.text))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_text.clone(),
+                                        ));
+                                    }))
+                                    .child("Copy"),
+                            )
+                    });
                 if let Some(detail) = row.parsed.detail {
                     row_view = row_view.child(
                         div()
@@ -807,6 +847,28 @@ mod tests {
         assert_eq!(format_time_of_day(0), "00:00:00");
         assert_eq!(format_time_of_day(1_700_000_000_000), "22:13:20");
         assert_eq!(format_time_of_day(86_400_123), "00:00:00");
+    }
+
+    #[test]
+    fn log_row_copy_text_includes_time_level_message_and_detail() {
+        let row = LogRow {
+            entry: entry("libobs:error:log", Some(serde_json::json!({"message":"boom"}))),
+            parsed: ParsedLog {
+                level: LogLevel::Error,
+                message: "boom".into(),
+                detail: Some("d".into()),
+            },
+        };
+        assert_eq!(row.copy_text(), "[22:13:20] error boom\nd");
+        let row_no_detail = LogRow {
+            entry: entry("start", None),
+            parsed: ParsedLog {
+                level: LogLevel::Action,
+                message: "start".into(),
+                detail: None,
+            },
+        };
+        assert_eq!(row_no_detail.copy_text(), "[22:13:20] action start");
     }
 
     #[test]
