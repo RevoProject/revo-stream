@@ -1378,3 +1378,22 @@ revo-gpui 186/186 (mock).
 
 Weryfikacja: `cargo test --manifest-path crates/revo-gpui/Cargo.toml` →
 210/210; `cargo check --features obs-backend` → ok; `git diff --check` → ok.
+
+## 2026-11-14 — §13.3 klawiatura w dropdownach ustawień
+
+- [x] `DropdownState` przechowuje podświetlenie klawiatury (`active`) niezależne
+      od zapisanej wartości oraz `ScrollHandle` listy opcji.
+- [x] Otwarcie popupu ustawia fokus formularza i podświetla aktualnie zapisaną
+      opcję; strzałki `Up`/`Down` przenoszą podświetlenie z zawijaniem,
+      `Home`/`End` skaczą na krańce, a lista przewija się do aktywnego wiersza.
+- [x] `Enter` zapisuje podświetloną wartość i zamyka popup; `Escape` zamyka bez
+      zmiany; `Tab` zamyka popup i przepuszcza normalną nawigację pól.
+      Zmodyfikowane skróty (Ctrl/Alt/Super) nie są przechwytywane.
+- [x] Wybrana (zapisana) opcja ma znacznik `✓`, a wiersz podświetlony
+      klawiaturą używa powierzchni zaznaczenia, więc podgląd innej opcji nie
+      zmienia stanu draftu.
+- [x] Testy: zawijanie `active`, `Down`+`Enter` zapisuje nową wartość i brudzi
+      draft, `Escape` zamyka bez zmiany i bez dirty.
+
+Weryfikacja: `cargo test --manifest-path crates/revo-gpui/Cargo.toml` →
+213/213; `cargo check --features obs-backend` → ok.

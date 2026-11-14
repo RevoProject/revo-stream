@@ -9,7 +9,7 @@
 use gpui::{
     div, prelude::*, px, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
-    Render, SharedString, Subscription, Window,
+    Render, ScrollHandle, SharedString, Subscription, Window,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -119,6 +119,32 @@ struct DropdownState {
     x: f32,
     y: f32,
     options: Vec<(String, String)>,
+    /// Keyboard highlight (plan §13.3); separate from the stored value so
+    /// Escape leaves the selection untouched.
+    active: usize,
+    /// Scroll handle for the option list so arrow keys keep the highlighted
+    /// row visible.
+    scroll: ScrollHandle,
+}
+
+impl DropdownState {
+    /// Moves the keyboard highlight by `delta` rows, wrapping at both ends the
+    /// same way Tab traverses the form.
+    fn move_active(&mut self, delta: isize) {
+        if self.options.is_empty() {
+            self.active = 0;
+            return;
+        }
+        let len = self.options.len() as isize;
+        self.active = (self.active as isize + delta).rem_euclid(len) as usize;
+        self.scroll.scroll_to_item(self.active);
+    }
+
+    fn active_value(&self) -> Option<String> {
+        self.options
+            .get(self.active)
+            .map(|(value, _)| value.clone())
+    }
 }
 
 pub struct SettingsModal {
@@ -614,12 +640,24 @@ impl SettingsModal {
                     ))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            // Keys go to the form focus handle; take it on
+                            // open so Escape/arrows reach the popup handler.
+                            this.field_focus.focus(window);
+                            let current = this.target_value(target);
+                            let active = options
+                                .iter()
+                                .position(|(value, _)| *value == current)
+                                .unwrap_or(0);
+                            let mut scroll = ScrollHandle::new();
+                            scroll.scroll_to_item(active);
                             this.open_dropdown = Some(DropdownState {
                                 target,
                                 x: f32::from(event.position.x),
                                 y: f32::from(event.position.y),
                                 options: options.clone(),
+                                active,
+                                scroll,
                             });
                             cx.notify();
                         }),
@@ -638,6 +676,66 @@ impl SettingsModal {
         match target {
             DropdownTarget::Profile(key) => self.draft.set_profile_value(key, value),
             DropdownTarget::Text(field) => self.draft.set_field_text(field, value),
+        }
+    }
+
+    /// Routes one key-down to the open select popup (plan §13.3). Returns
+    /// `true` when the popup consumed the key; Tab closes the popup but falls
+    /// through to normal form traversal.
+    fn handle_dropdown_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.open_dropdown.is_none() {
+            return false;
+        }
+        // Leave modified chords to the rest of the form.
+        if keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform {
+            return false;
+        }
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.open_dropdown = None;
+                cx.notify();
+                true
+            }
+            "tab" => {
+                // Closing is enough; the caller then performs the usual
+                // Tab/Shift+Tab field traversal.
+                self.open_dropdown = None;
+                cx.notify();
+                false
+            }
+            "up" | "down" | "home" | "end" => {
+                let Some(state) = self.open_dropdown.as_mut() else {
+                    return false;
+                };
+                match keystroke.key.as_str() {
+                    "up" => state.move_active(-1),
+                    "down" => state.move_active(1),
+                    "home" => {
+                        state.active = 0;
+                        state.scroll.scroll_to_item(0);
+                    }
+                    _ => {
+                        let last = state.options.len().saturating_sub(1);
+                        state.active = last;
+                        state.scroll.scroll_to_item(last);
+                    }
+                }
+                cx.notify();
+                true
+            }
+            "enter" => {
+                let picked = self
+                    .open_dropdown
+                    .as_ref()
+                    .and_then(|state| state.active_value().map(|value| (state.target, value)));
+                self.open_dropdown = None;
+                if let Some((target, value)) = picked {
+                    self.write_target(target, value);
+                }
+                cx.notify();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -719,6 +817,7 @@ impl SettingsModal {
             .max_h(px(260.))
             .overflow_y_scroll()
             .scrollbar_width(px(8.))
+            .track_scroll(&state.scroll)
             .bg(self.theme.surface_elevated)
             .border_1()
             .border_color(self.theme.border_strong)
@@ -731,6 +830,7 @@ impl SettingsModal {
             );
         for (index, (value, label)) in state.options.iter().enumerate() {
             let selected_row = *value == selected;
+            let active_row = index == state.active;
             let click_value = value.clone();
             let click_target = state.target;
             popup = popup.child(
@@ -745,18 +845,30 @@ impl SettingsModal {
                     .items_center()
                     .justify_between()
                     .rounded_sm()
-                    .bg(if selected_row {
+                    // The keyboard highlight uses the same accent surface as
+                    // the saved value; the check mark still distinguishes the
+                    // current choice while arrows preview another row.
+                    .bg(if active_row {
                         self.theme.surface_selected
                     } else {
                         self.theme.surface_elevated
                     })
-                    .text_color(if selected_row {
+                    .hover(|style| style.bg(self.theme.surface_active))
+                    .text_color(if active_row || selected_row {
                         self.theme.text_strong
                     } else {
                         self.theme.text
                     })
                     .text_size(px(13.))
                     .child(SharedString::from(label.clone()))
+                    .when(selected_row, |row| {
+                        row.child(
+                            div()
+                                .text_color(self.theme.text_muted)
+                                .text_size(px(11.))
+                                .child("✓"),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.write_target(click_target, click_value.clone());
                         this.open_dropdown = None;
@@ -2309,6 +2421,10 @@ impl Render for SettingsModal {
             if this.shortcut_modal.is_some() {
                 return;
             }
+            // An open select popup takes arrows/Enter/Escape before the form.
+            if this.handle_dropdown_key(&event.keystroke, cx) {
+                return;
+            }
             let keystroke = &event.keystroke;
             if keystroke.key == "tab"
                 && !keystroke.modifiers.control
@@ -2705,6 +2821,114 @@ mod tests {
                 "Ctrl+Shift+S"
             );
             assert!(modal.draft.is_dirty(), "accepted shortcut awaits Save");
+        });
+    }
+
+    fn font_size_dropdown(active: usize) -> DropdownState {
+        DropdownState {
+            target: DropdownTarget::Profile("a11y_font_size"),
+            x: 0.,
+            y: 0.,
+            options: FONT_SIZES
+                .iter()
+                .map(|value| (value.to_string(), value.to_string()))
+                .collect(),
+            active,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    #[test]
+    fn dropdown_active_wraps_at_both_ends() {
+        let mut state = font_size_dropdown(0);
+        state.move_active(-1);
+        assert_eq!(state.active, FONT_SIZES.len() - 1);
+        state.move_active(1);
+        assert_eq!(state.active, 0);
+        assert_eq!(state.active_value().as_deref(), Some("Small"));
+    }
+
+    #[gpui::test]
+    fn dropdown_arrows_and_enter_pick_a_value(cx: &mut TestAppContext) {
+        // Plan §13.3: arrows move the highlight from the stored value, Enter
+        // writes it, and the popup closes.
+        let (entity, cx) = cx.add_window_view(|window, cx| {
+            let _ = window;
+            SettingsModal::new(
+                revo_core::settings::default_settings(),
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            entity.update(cx, |modal, cx| {
+                modal
+                    .draft
+                    .set_profile_value("a11y_font_size", "Default".into());
+                // Rebase so "not dirty" means the popup changed nothing.
+                let _ = modal.draft.commit();
+                // "Default" is the second option; Down previews "Large".
+                modal.open_dropdown = Some(font_size_dropdown(1));
+                modal.field_focus.focus(window);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(modal.open_dropdown.as_ref().map(|s| s.active), Some(2));
+            assert_eq!(
+                modal.draft.profile_value("a11y_font_size"),
+                "Default",
+                "moving the highlight must not write the draft"
+            );
+        });
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert!(modal.open_dropdown.is_none(), "Enter closes the popup");
+            assert_eq!(modal.draft.profile_value("a11y_font_size"), "Large");
+            assert!(modal.draft.is_dirty(), "the picked value awaits Save");
+        });
+    }
+
+    #[gpui::test]
+    fn dropdown_escape_closes_without_changing_the_value(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|window, cx| {
+            let _ = window;
+            SettingsModal::new(
+                revo_core::settings::default_settings(),
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            entity.update(cx, |modal, cx| {
+                modal
+                    .draft
+                    .set_profile_value("a11y_font_size", "Default".into());
+                // Rebase so dirty tracking ignores the test setup write.
+                let _ = modal.draft.commit();
+                modal.open_dropdown = Some(font_size_dropdown(1));
+                modal.field_focus.focus(window);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("up up escape");
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert!(modal.open_dropdown.is_none(), "Escape closes the popup");
+            assert_eq!(
+                modal.draft.profile_value("a11y_font_size"),
+                "Default",
+                "Escape keeps the stored selection"
+            );
+            assert!(!modal.draft.is_dirty());
         });
     }
 }
