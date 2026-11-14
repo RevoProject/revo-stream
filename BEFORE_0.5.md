@@ -1352,3 +1352,29 @@ revo-gpui 181/181 (mock) i 189/189 (`--features obs-backend`).
 
 Weryfikacja: `bash scripts/core/verify.sh` → all core checks passed;
 revo-gpui 186/186 (mock).
+
+## 2026-11-14 — §9 dialog nagrywania skrótów
+
+- [x] Nowy `components/modal/shortcut_capture_modal.rs`: lista 14 akcji
+      (`SHORTCUTS`), stan przechwytywania, kanoniczny format
+      `Ctrl+Alt+Shift+Super+Key`, walidacja (sama litera bez modyfikatora
+      odrzucona; F1–F24 dozwolone bez modyfikatora) oraz wykrywanie kolizji
+      przez porównanie kanonicznych wartości `ui_profile`.
+- [x] Dialog: fokus na panelu po otwarciu, podgląd kombinacji, `Escape` =
+      Cancel, niezmodifikowany `Enter` = Accept, przyciski Cancel/Accept,
+      „× Clear", ostrzeżenie o kolizji nie blokuje Accept, błędne przechwycenie
+      blokuje Accept do czasu poprawienia lub wyczyszczenia.
+- [x] Settings > Shortcuts: każdy wiersz pokazuje aktualną kombinację i ma
+      `…` (otwiera dialog) oraz `×` (czyści wpis). Wartości nie są już
+      edytowane jako zwykły tekst, więc nie trafiają do kolejności Tab.
+- [x] Dialog jest zagnieżdżoną encją w Settings i renderuje się nad kartą;
+      jego własny fokus/backdrop nie przepuszcza klawiszy ani kliknięć do
+      formularza. Accept zapisuje tylko do `SettingsDraft` — dopiero Save
+      settings persystuje przez `SaveSettings`. Globalne wykonywanie skrótów
+      pozostaje poza 0.5.
+- [x] Testy: format/kanonizacja/walidacja/kolizje, fokus i przejścia
+      Capture/Accept/Cancel/Clear, oraz integracja `SettingsDraft` + dirty po
+      Accept.
+
+Weryfikacja: `cargo test --manifest-path crates/revo-gpui/Cargo.toml` →
+210/210; `cargo check --features obs-backend` → ok; `git diff --check` → ok.

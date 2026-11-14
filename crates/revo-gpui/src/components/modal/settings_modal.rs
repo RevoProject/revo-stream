@@ -7,9 +7,9 @@
 //! persists through the existing Save pipeline.
 
 use gpui::{
-    div, prelude::*, px, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Render,
-    SharedString, Window,
+    div, prelude::*, px, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
+    Render, SharedString, Subscription, Window,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +21,9 @@ use crate::{
     },
     components::modal::settings_state::{
         OutputTab, SettingsDraft, SettingsEvent, SettingsSection, TextField,
+    },
+    components::modal::shortcut_capture_modal::{
+        ShortcutCaptureEvent, ShortcutCaptureModal, SHORTCUTS,
     },
     components::modal_shell::{modal_shell_with_body, ModalConfig, ModalSize},
     theme::RevoTheme,
@@ -144,6 +147,9 @@ pub struct SettingsModal {
     sessions: HashMap<String, CaretSession>,
     /// Per-field bounds probes used for click-to-caret mapping.
     field_bounds: HashMap<String, Rc<RefCell<Option<Bounds<Pixels>>>>>,
+    /// Nested shortcut-capture dialog (plan §9); rendered above this card.
+    shortcut_modal: Option<Entity<ShortcutCaptureModal>>,
+    shortcut_subscription: Option<Subscription>,
 }
 
 /// Font size and left padding the settings value boxes render at; caret
@@ -187,6 +193,8 @@ impl SettingsModal {
             select_options: None,
             sessions: HashMap::new(),
             field_bounds: HashMap::new(),
+            shortcut_modal: None,
+            shortcut_subscription: None,
         }
     }
 
@@ -929,6 +937,137 @@ impl SettingsModal {
     ) -> gpui::Div {
         let value = self.draft.profile_value(key);
         self.field_row(window, label, &value, TextField::ProfileKey(key), cx)
+    }
+
+    /// Opens the nested key-capture dialog for one shortcut row (plan §9).
+    /// Accept writes the pending combination into the draft; the normal
+    /// Settings Save then persists it through `SaveSettings`.
+    fn open_shortcut_capture(&mut self, action_key: &'static str, cx: &mut Context<Self>) {
+        let existing = SHORTCUTS
+            .iter()
+            .map(|(label, key)| (*label, *key, self.draft.profile_value(key)))
+            .collect();
+        let theme = self.theme;
+        self.open_dropdown = None;
+        // Replacing the handle detaches the previous dialog's subscription.
+        self.shortcut_subscription = None;
+        let entity = cx.new(|cx| ShortcutCaptureModal::new(action_key, theme, existing, cx));
+        self.shortcut_subscription =
+            Some(cx.subscribe(&entity, |this, _, event, cx| match event {
+                ShortcutCaptureEvent::Accepted { key, combo } => {
+                    let cleared = combo.is_empty();
+                    this.draft.set_profile_value(key, combo.clone());
+                    this.draft.notice = Some(if cleared {
+                        "Shortcut cleared — Save to persist.".into()
+                    } else {
+                        format!("Shortcut {combo} captured — Save to persist.")
+                    });
+                    this.shortcut_modal = None;
+                    cx.notify();
+                }
+                ShortcutCaptureEvent::Cancelled => {
+                    this.shortcut_modal = None;
+                    cx.notify();
+                }
+            }));
+        self.shortcut_modal = Some(entity);
+        cx.notify();
+    }
+
+    /// One shortcut row: action label, current combination, capture (`…`) and
+    /// clear (`×`) controls. The combination is not directly editable; it can
+    /// only come from the capture dialog.
+    fn shortcut_row(
+        &mut self,
+        label: &'static str,
+        key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let value = self.draft.profile_value(key);
+        let is_set = !value.trim().is_empty();
+        let display = if is_set {
+            SharedString::from(value)
+        } else {
+            SharedString::from("Not set")
+        };
+        div()
+            .flex()
+            .flex_row()
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .min_h(px(34.))
+            .child(
+                div()
+                    .text_color(self.theme.text)
+                    .text_size(px(14.))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("shortcut-value-{key}")))
+                            .cursor_pointer()
+                            .min_w(px(126.))
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(self.theme.border_strong)
+                            .bg(self.theme.surface_elevated)
+                            .text_color(if is_set {
+                                self.theme.text
+                            } else {
+                                self.theme.text_muted
+                            })
+                            .text_size(px(12.))
+                            .child(display)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_shortcut_capture(key, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("shortcut-capture-{key}")))
+                            .cursor_pointer()
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(self.theme.border)
+                            .bg(self.theme.surface_active)
+                            .text_color(self.theme.text)
+                            .text_size(px(12.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_shortcut_capture(key, cx);
+                            }))
+                            .child("…"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("shortcut-clear-{key}")))
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_color(if is_set {
+                                self.theme.text_muted
+                            } else {
+                                self.theme.border_strong
+                            })
+                            .text_size(px(13.))
+                            .child("×")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.draft.set_profile_value(key, String::new());
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     /// Section heading inside the content area.
@@ -1723,28 +1862,13 @@ impl SettingsModal {
                         .text_color(self.theme.text_muted)
                         .text_size(px(10.))
                         .child(
-                            "Optional — type combinations like Ctrl+Shift+S. Keyboard capture "
+                            "Choose a row or … to capture a key combination. × clears it; "
                                 .to_string()
-                                + "comes with the bindings engine.",
+                                + "combinations are saved with the profile.",
                         ),
                 );
-                for (label, key) in [
-                    ("Start streaming", "shortcut_start_stream"),
-                    ("Stop streaming", "shortcut_stop_stream"),
-                    ("Start recording", "shortcut_start_record"),
-                    ("Stop recording", "shortcut_stop_record"),
-                    ("Pause recording", "shortcut_pause_record"),
-                    ("Resume recording", "shortcut_resume_record"),
-                    ("Show all sources", "shortcut_show_sources"),
-                    ("Hide all sources", "shortcut_hide_sources"),
-                    ("Show source transform window", "shortcut_show_transform"),
-                    ("Hide source transform window", "shortcut_hide_transform"),
-                    ("Next scene", "shortcut_next_scene"),
-                    ("Previous scene", "shortcut_prev_scene"),
-                    ("Show all scene items", "shortcut_show_scene_items"),
-                    ("Hide all scene items", "shortcut_hide_scene_items"),
-                ] {
-                    body = body.child(self.profile_field_row(window, label, key, cx));
+                for (label, key) in SHORTCUTS {
+                    body = body.child(self.shortcut_row(label, key, cx));
                 }
             }
             SettingsSection::Accessibility => {
@@ -2181,6 +2305,10 @@ impl Render for SettingsModal {
         // Caret-aware editing (plan §5.1): the session owns insertion and
         // selection; the draft mirrors every value change.
         let on_key = cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            // The nested shortcut dialog owns the keyboard while it is open.
+            if this.shortcut_modal.is_some() {
+                return;
+            }
             let keystroke = &event.keystroke;
             if keystroke.key == "tab"
                 && !keystroke.modifiers.control
@@ -2241,10 +2369,23 @@ impl Render for SettingsModal {
             Some(footer),
             None,
         );
-        match self.dropdown_popup(cx) {
-            Some(popup) => div().relative().size_full().child(shell).child(popup),
-            None => shell,
+        let mut root = div().relative().size_full().child(shell);
+        if let Some(popup) = self.dropdown_popup(cx) {
+            root = root.child(popup);
         }
+        // The capture dialog sits above the settings card and owns its own
+        // focus/backdrop, so it cannot leak keys or clicks to the form below.
+        if let Some(modal) = self.shortcut_modal.clone() {
+            root = root.child(
+                div()
+                    .id("settings-shortcut-capture-layer")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .child(modal),
+            );
+        }
+        root
     }
 }
 
@@ -2510,6 +2651,60 @@ mod tests {
                 "zcd",
                 "typing over a selection must replace the selected range"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn shortcut_capture_writes_into_the_settings_draft(cx: &mut TestAppContext) {
+        // Plan §9: the capture dialog is nested in Settings and its Accept
+        // lands in the draft, so the normal Save pipeline persists it.
+        let (entity, cx) = cx.add_window_view(|window, cx| {
+            let _ = window;
+            SettingsModal::new(
+                revo_core::settings::default_settings(),
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        cx.update(|_, cx| {
+            entity.update(cx, |modal, cx| {
+                modal.draft.select_section(SettingsSection::Shortcuts);
+                modal.open_shortcut_capture("shortcut_start_stream", cx);
+                assert!(modal.shortcut_modal.is_some(), "capture dialog opened");
+            });
+        });
+        cx.run_until_parked();
+
+        let capture = entity.update(cx, |modal, _| {
+            modal.shortcut_modal.clone().expect("capture dialog entity")
+        });
+        capture.update(cx, |modal, cx| {
+            assert_eq!(
+                modal.apply_keystroke(&gpui::Keystroke {
+                    modifiers: gpui::Modifiers {
+                        control: true,
+                        shift: true,
+                        ..Default::default()
+                    },
+                    key: "s".into(),
+                    key_char: Some("s".into()),
+                }),
+                crate::components::modal::shortcut_capture_modal::CaptureStep::Captured
+            );
+            assert!(modal.accept(cx));
+        });
+        cx.run_until_parked();
+
+        entity.update(cx, |modal, _| {
+            assert!(
+                modal.shortcut_modal.is_none(),
+                "accept closes the capture dialog"
+            );
+            assert_eq!(
+                modal.draft.profile_value("shortcut_start_stream"),
+                "Ctrl+Shift+S"
+            );
+            assert!(modal.draft.is_dirty(), "accepted shortcut awaits Save");
         });
     }
 }
