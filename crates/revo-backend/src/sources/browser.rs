@@ -592,6 +592,10 @@ unsafe extern "C" fn properties(data: *mut c_void) -> *mut obs::obs_properties_t
 }
 
 /// Call after OBS startup, on each initialization. Unavailable backends are not registered.
+///
+/// When a native obs-browser module (or another provider) has already
+/// registered `browser_source`, registration is skipped so the native backend
+/// can coexist with the custom snapshot implementation.
 pub fn register() -> Result<(), String> {
     if !is_enabled() {
         return Err("built-in browser is disabled in Experimental Future settings".into());
@@ -604,6 +608,9 @@ pub fn register() -> Result<(), String> {
         let mut id = std::ptr::null();
         while obs::obs_enum_input_types(index, &mut id) {
             if !id.is_null() && CStr::from_ptr(id).to_bytes() == b"browser_source" {
+                eprintln!(
+                    "[browser] browser_source already registered; keeping existing backend for coexistence"
+                );
                 return Ok(());
             }
             index += 1;

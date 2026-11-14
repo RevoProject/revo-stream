@@ -82,5 +82,10 @@ than shipping a partial embedded path.
   parity.
 
 ## Implementation
-Not implemented. See [OBS_CEF_FEASIBILITY.md](../../OBS_CEF_FEASIBILITY.md) for
-the current runtime blockers and staging gaps.
+Not implemented. Coexistence groundwork landed in the backend: custom
+`browser_source` registration defers to an existing provider, source listing
+exposes `browser_source` when the custom snapshot backend is disabled, and
+create/update/status handling is scoped to custom-enabled sources so native
+obs-browser instances are not treated as custom snapshot workers. Full
+implementation remains gated on the prototype and the blockers in
+[OBS_CEF_FEASIBILITY.md](../../OBS_CEF_FEASIBILITY.md).

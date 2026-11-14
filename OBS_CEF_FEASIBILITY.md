@@ -66,12 +66,16 @@ of CEF DLLs, subprocesses, `.pak`/`.bin` resources, locales and plugin data.
 ## Runtime blockers
 
 1. The custom backend and native obs-browser both use `browser_source`.
-2. If native obs-browser registers first, custom registration exits early.
-3. Source creation currently expects the custom worker status map and rejects
-   a native source as `Failed to start browser snapshot worker`.
-4. Runtime module loading explicitly blocks `obs-browser`, `libcef`,
+   Groundwork: custom registration now skips registration when `browser_source`
+   already exists, source listing no longer hides `browser_source` solely because
+   the custom snapshot backend is disabled, and create/update/status checks are
+   scoped to custom-enabled sources so a native obs-browser instance is not
+   rejected as `Failed to start browser snapshot worker`. Full coexistence
+   still requires distinct backend selection/ownership, compatible settings,
+   and validated module loading.
+2. Runtime module loading explicitly blocks `obs-browser`, `libcef`,
    `libEGL`, `libGLESv2` and `libvk_swiftshader`.
-5. The current interaction UI sends CDP commands to an external Chromium
+3. The current interaction UI sends CDP commands to an external Chromium
    process; native OBS sources do not expose that CDP session.
 
 The pinned libobs bindings do expose generic source interaction APIs:

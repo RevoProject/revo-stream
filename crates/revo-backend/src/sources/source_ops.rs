@@ -34,9 +34,12 @@ pub fn list_external_source_types(
                         continue;
                     }
                     if id == "browser_source"
-                        && (!crate::sources::browser::is_enabled()
-                            || crate::sources::browser::chromium_binary().is_none())
+                        && crate::sources::browser::is_enabled()
+                        && crate::sources::browser::chromium_binary().is_none()
                     {
+                        // Custom snapshot browser requested but unavailable;
+                        // when disabled, allow a native obs-browser module to
+                        // expose the same source id for coexistence.
                         idx += 1;
                         continue;
                     }
@@ -812,11 +815,9 @@ pub fn create_source_in_scene(
             requested_type
         ));
     }
-    if create_type == "browser_source" {
-        if !crate::sources::browser::is_enabled() {
-            return Err(
-                "Built-in Browser is disabled in Settings > Other > Experimental Future".into(),
-            );
+    if create_type == "browser_source" && crate::sources::browser::is_enabled() {
+        if crate::sources::browser::chromium_binary().is_none() {
+            return Err("Browser snapshots unavailable: install Chromium, Brave or Chrome".into());
         }
         if !input_type_exists("browser_source") {
             return Err("Browser snapshots unavailable: no registered browser backend".into());
@@ -852,7 +853,10 @@ pub fn create_source_in_scene(
         if source.is_null() {
             return Err(format!("failed to create source '{}'", requested_type));
         }
-        if create_type == "browser_source" && crate::sources::browser::status(source).is_none() {
+        if create_type == "browser_source"
+            && crate::sources::browser::is_enabled()
+            && crate::sources::browser::status(source).is_none()
+        {
             revo_lib::obs::obs_source_release(source);
             return Err("Failed to start browser snapshot worker".into());
         }
@@ -1268,11 +1272,7 @@ pub fn update_source(
         } else {
             update.source_type.as_str()
         };
-        if actual_type == "browser_source" {
-            if !crate::sources::browser::is_enabled() {
-                revo_lib::obs::obs_data_release(settings);
-                return Err("Built-in Browser is disabled in Experimental Future settings".into());
-            }
+        if actual_type == "browser_source" && crate::sources::browser::is_enabled() {
             if let Some(url) = update.params.get("url") {
                 if let Err(error) = crate::sources::browser::validate_url(url) {
                     revo_lib::obs::obs_data_release(settings);
