@@ -198,8 +198,8 @@ the GPUI parity gate.
 | Clipboard API | GPUI clipboard APIs. |
 | `FileReader` | Native file reads after a dialog returns a path. |
 | `<img>`/canvas screenshots | GPUI image elements or a custom element consuming image bytes/raw RGBA. |
-| `<video>` WebRTC/stinger playback | A native video surface/decoder integration; prototype this before claiming parity. GPUI alone is not a media player. |
-| `<iframe>`/external website dock | Product decision: external browser, screenshot/CDP surface, native feature, or a proven embedded browser engine. |
+| `<video>` WebRTC/stinger playback | Retired at cutover (ADR-005): libobs preview is the only native video surface; libobs still handles media sources and stinger transitions. |
+| `<iframe>`/external website dock | Embedded native browser engine hosted by the GPUI app (ADR-004, prototype-gated); CDP screenshots remain the interim Browser Interaction transport. |
 | User-agent platform detection | Rust `cfg` plus runtime platform APIs. |
 | Remote Google Fonts | Bundle licensed font files and load them through the application; do not depend on network font imports. |
 
@@ -445,7 +445,7 @@ the main page into one large `Render` implementation:
 | `/interact` | `BrowserInteractionView` consuming decoded frames and forwarding GPUI input events to CDP. |
 | `/preview` | `PreviewWindow` observing the shared `PreviewModel`. |
 | `/debug-console` | `DebugConsoleWindow` observing `DebugState`. |
-| `/webview` | Remove or replace according to the browser-dock decision. |
+| `/webview` | Remove the legacy webview route; the GPUI app hosts the embedded browser engine selected in ADR-004. |
 
 Reusable views should receive entity handles or compact view-model values.
 They should emit typed actions/callbacks and should not call libobs directly.
@@ -681,8 +681,10 @@ by chosen dialog/tray crates.
 2. Add a parity checklist for every main panel, modal, auxiliary window,
    shortcut, import/export flow, and platform permission flow.
 3. Pin the intended GPUI/Zed revision.
-4. Decide the browser dock and WebRTC/video-surface scope. Prototype these
-   separately because they have no automatic GPUI equivalent.
+4. Decisions recorded: the browser dock uses an embedded native browser engine
+   (ADR-004, prototype-gated) and video scope is libobs-preview-only (ADR-005).
+   Prototype the browser engine before implementing it because GPUI has no
+   automatic equivalent.
 5. Checkpoint: existing Tauri application and tests still build in the
    supported development environment.
 
@@ -755,9 +757,11 @@ by chosen dialog/tray crates.
 
 ### Phase 7: Browser/video and platform integration
 
-1. Implement the approved browser-dock strategy; delete unsupported fallback
-   paths instead of retaining misleading CEF naming.
-2. Implement or explicitly retire the WebRTC/native video preview path.
+1. Implement the approved embedded browser-dock strategy (ADR-004) after the
+   feasibility prototype passes; delete unsupported fallback paths instead of
+   retaining misleading CEF naming.
+2. The WebRTC/native video preview path is retired (ADR-005); keep the
+   raw-RGBA libobs preview as the only native video surface.
 3. Add tray behavior, native dialogs, external opening, clipboard, and
    macOS/Windows/Linux permission/platform handling.
 4. Establish GPUI package layouts, rpaths, OBS resources/plugins, signing, and
@@ -795,10 +799,6 @@ by chosen dialog/tray crates.
 
 ### Open product/technical questions
 
-- Should the Browser Dock open externally, use the existing screenshot/CDP
-  surface, embed a real browser engine, or be removed?
-- Is interactive WebRTC preview required at GPUI cutover, or can the libobs
-  preview be the only initial native preview?
 - Must arbitrary existing `.revotheme` CSS remain import-compatible? GPUI can
   support a token format or constrained converter, but cannot apply arbitrary
   CSS directly.

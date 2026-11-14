@@ -74,9 +74,12 @@ risks, and test strategy.
 - [x] Replace base64 PNG preview frames with a raw-RGBA/native image path
 - [ ] Verify the macOS libobs hooks on real hardware
 - [ ] Validate installed artifacts on clean Linux, Windows, and macOS machines
-- [ ] Decide and implement the browser-dock strategy
-      (external browser, CDP surface, embedded engine, or retire it)
-- [ ] Decide and implement the WebRTC/native video-surface scope
+- [x] Decide the browser-dock strategy: embedded native browser engine
+      (prototype-gated; see [ADR-004](docs/adr/ADR-004-browser-dock-strategy.md))
+- [ ] Implement the embedded browser dock and validate the engine prototype
+- [x] Decide the WebRTC/native video-surface scope: libobs preview only
+      (interactive WebRTC preview retired; see
+      [ADR-005](docs/adr/ADR-005-webrtc-video-surface-scope.md))
 - [x] Add native clipboard coverage: single-line fields support copy/cut/paste
       and the Debug Console copies a row or all visible rows
 - [ ] Add platform tray integration (settings already expose minimize-to-tray,

@@ -89,10 +89,11 @@
   screencast, not libobs). The Tauri parity adapter keeps returning data URIs
   and reuses the same capture/validation/publish phases.
 - Remaining cutover blockers: remove the Tauri/Svelte compatibility path,
-  verify the macOS
-  libobs hooks on hardware, validate installed artifacts, and decide the
-  browser-dock, WebRTC/native-video, and tray strategy. The Linux release job
-  still `cargo check`s the Tauri adapter as the parity reference.
+  verify the macOS libobs hooks on hardware, validate installed artifacts,
+  implement the accepted embedded browser-dock strategy (ADR-004), and decide
+  the tray strategy. The WebRTC/native video surface is retired at cutover
+  (ADR-005: libobs preview only). The Linux release job still `cargo check`s
+  the Tauri adapter as the parity reference.
 - The migrated Svelte component families (`Home`, `Modal`, `QuickModal`,
   `Modules`) and all auxiliary routes are removed. `src/routes/+page.svelte`
   is a placeholder notice; the legacy Tauri adapter has no interactive UI.
@@ -134,9 +135,11 @@ are absent from the final architecture.
 - Keep high-frequency preview and audio delivery bounded to the newest value.
   Never block the GPUI foreground executor with libobs work, image encoding,
   filesystem traversal, dialogs, CDP waits, or process waits.
-- Treat browser embedding, native video/WebRTC presentation, tray integration,
-  dialogs, and packaging as explicit platform decisions. GPUI does not replace
-  these Tauri/webview capabilities automatically.
+- Treat browser embedding and tray integration as explicit platform decisions:
+  ADR-004 selects an embedded browser engine (prototype-gated), ADR-005 keeps
+  the libobs preview as the only native video surface, and dialogs and
+  packaging remain explicit platform decisions. GPUI does not replace these
+  Tauri/webview capabilities automatically.
 - Make one logical change per Conventional Commit. Keep cleanup,
   documentation, backend extraction, and UI implementation in separate
   commits.
