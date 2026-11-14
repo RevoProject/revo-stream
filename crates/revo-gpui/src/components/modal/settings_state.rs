@@ -88,6 +88,15 @@ pub enum SettingsEvent {
 pub const PREVIEW_QUALITIES: [&str; 3] = ["low", "medium", "high"];
 pub const ENCODER_PREFERENCES: [&str; 4] = ["hardware", "nvenc", "nvenclegacy", "software"];
 
+/// One validation failure tagged with the Settings section that owns the
+/// offending field, so the footer can report a count and jump to it (plan
+/// §13.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidationIssue {
+    pub section: SettingsSection,
+    pub message: String,
+}
+
 #[derive(Debug)]
 pub struct SettingsDraft {
     settings: AppSettings,
@@ -95,6 +104,9 @@ pub struct SettingsDraft {
     pub active_section: SettingsSection,
     pub output_tab: OutputTab,
     pub field_error: Option<String>,
+    /// Section that owns `field_error`; `None` when the error predates a
+    /// known field or has been cleared.
+    field_error_section: Option<SettingsSection>,
     /// Transient modal notice (import/export status, restart hints); not
     /// persisted.
     pub notice: Option<String>,
@@ -110,6 +122,7 @@ impl SettingsDraft {
             active_section: SettingsSection::General,
             output_tab: OutputTab::Streaming,
             field_error: None,
+            field_error_section: None,
             notice: None,
             import_export_path: String::new(),
         }
@@ -186,6 +199,7 @@ impl SettingsDraft {
 
     pub fn set_field_text(&mut self, field: TextField, value: String) {
         self.field_error = None;
+        self.field_error_section = None;
         match field {
             // Scheme checks happen at commit time; validating per keystroke
             // would reject every partial value while typing.
@@ -195,6 +209,7 @@ impl SettingsDraft {
                 let trimmed = value.trim().to_string();
                 if trimmed.is_empty() {
                     self.field_error = Some("record path is required".into());
+                    self.field_error_section = Some(SettingsSection::Output);
                 } else {
                     self.settings.record_path = trimmed;
                 }
@@ -217,6 +232,7 @@ impl SettingsDraft {
                 let trimmed = value.trim().to_string();
                 if trimmed.is_empty() {
                     self.field_error = Some("active profile is required".into());
+                    self.field_error_section = Some(SettingsSection::Other);
                 } else {
                     self.settings.active_profile = Some(trimmed);
                 }
@@ -263,6 +279,7 @@ impl SettingsDraft {
             map.insert(key.to_owned(), serde_json::Value::String(value));
         }
         self.field_error = None;
+        self.field_error_section = None;
     }
 
     /// Flips a `ui_profile`-backed boolean ("true"/"false").
@@ -324,6 +341,7 @@ impl SettingsDraft {
         write: impl Fn(&mut AppSettings, bool),
     ) {
         self.field_error = None;
+        self.field_error_section = None;
         let current = read(&self.settings).unwrap_or(false);
         write(&mut self.settings, !current);
     }
@@ -364,19 +382,38 @@ impl SettingsDraft {
         );
     }
 
-    /// Confirms the draft: returns the settings to persist and rebases the
-    /// dirty baseline onto them.
-    pub fn commit(&mut self) -> Result<AppSettings, String> {
+    /// Every current validation failure, with the section that owns it. The
+    /// footer shows the count and jumps to the first one (plan §13.1).
+    pub fn validation_errors(&self) -> Vec<ValidationIssue> {
+        let mut issues = Vec::new();
         if let Some(message) = &self.field_error {
-            return Err(message.clone());
+            issues.push(ValidationIssue {
+                section: self.field_error_section.unwrap_or(SettingsSection::General),
+                message: message.clone(),
+            });
         }
         if let Err(message) = validate_url(&self.settings.stream_url) {
-            return Err(message);
+            issues.push(ValidationIssue {
+                section: SettingsSection::Broadcast,
+                message,
+            });
         }
         if let Some(resolution) = &self.settings.scene_resolution {
             if parse_resolution(resolution).is_none() {
-                return Err("resolution must be WIDTHxHEIGHT, e.g. 1920x1080".into());
+                issues.push(ValidationIssue {
+                    section: SettingsSection::Video,
+                    message: "resolution must be WIDTHxHEIGHT, e.g. 1920x1080".into(),
+                });
             }
+        }
+        issues
+    }
+
+    /// Confirms the draft: returns the settings to persist and rebases the
+    /// dirty baseline onto them.
+    pub fn commit(&mut self) -> Result<AppSettings, String> {
+        if let Some(issue) = self.validation_errors().into_iter().next() {
+            return Err(issue.message);
         }
         let settings = self.settings.clone();
         self.saved = settings.clone();
@@ -387,12 +424,14 @@ impl SettingsDraft {
     pub fn cancel(&mut self) {
         self.settings = self.saved.clone();
         self.field_error = None;
+        self.field_error_section = None;
     }
 
     /// Restores every field to the framework-neutral defaults.
     pub fn reset_defaults(&mut self) {
         self.settings = revo_core::settings::default_settings();
         self.field_error = None;
+        self.field_error_section = None;
     }
 }
 
@@ -549,5 +588,30 @@ mod tests {
         state.reset_defaults();
         assert_eq!(state.settings.record_path, default_settings().record_path);
         assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn validation_issues_name_their_section_and_commit_returns_the_first() {
+        let mut state = draft();
+        state.set_field_text(TextField::StreamUrl, "rtmp://example/live".into());
+        state.set_field_text(TextField::SceneResolution, "1920".into());
+
+        let issues = state.validation_errors();
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].section, SettingsSection::Broadcast);
+        assert!(issues[0].message.contains("http://"));
+        assert_eq!(issues[1].section, SettingsSection::Video);
+        assert!(issues[1].message.contains("WIDTHxHEIGHT"));
+        assert_eq!(state.commit().unwrap_err(), issues[0].message);
+
+        // A field-level error reports its owning section and takes priority.
+        state.set_field_text(TextField::RecordPath, "   ".into());
+        let issues = state.validation_errors();
+        assert_eq!(issues[0].section, SettingsSection::Output);
+        assert_eq!(issues[0].message, "record path is required");
+
+        // Clearing the field error leaves the remaining issues intact.
+        state.set_field_text(TextField::RecordPath, "/tmp/out.mp4".into());
+        assert_eq!(state.validation_errors().len(), 2);
     }
 }

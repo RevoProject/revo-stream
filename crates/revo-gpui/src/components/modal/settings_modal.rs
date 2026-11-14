@@ -43,6 +43,15 @@ const SECTION_LABELS: [(SettingsSection, &str, &str); 9] = [
     (SettingsSection::Other, "Other", "file-text"),
 ];
 
+/// Rail label for one section, also used by the validation summary.
+fn section_label(section: SettingsSection) -> &'static str {
+    SECTION_LABELS
+        .iter()
+        .find(|(candidate, _, _)| *candidate == section)
+        .map(|(_, label, _)| *label)
+        .unwrap_or("Settings")
+}
+
 /// Streaming encoder profiles (Svelte parity).
 const H264_PROFILES: [&str; 3] = ["baseline", "main", "high"];
 /// Rate control options (CBR/VBR/CQP).
@@ -2333,15 +2342,41 @@ impl Render for SettingsModal {
         } else {
             SharedString::from("Saved")
         };
-        let error_note = self
-            .draft
-            .field_error
-            .clone()
-            .map(SharedString::from)
-            .unwrap_or_else(|| SharedString::from(""));
+        let validation = self.draft.validation_errors();
+        let error_count = validation.len();
+        let first_issue = validation.first().cloned();
+        let error_note = match &first_issue {
+            Some(issue) => format!(
+                "{} error{} — {}: {}",
+                error_count,
+                if error_count == 1 { "" } else { "s" },
+                section_label(issue.section),
+                issue.message
+            ),
+            None => String::new(),
+        };
 
         let config = ModalConfig::standard("Settings", ModalSize::Workspace);
         let theme = self.theme;
+        // Clicking the validation summary jumps to the section that owns the
+        // first error (plan §13.1).
+        let error_line = div()
+            .id("settings-validation-error")
+            .text_color(theme.danger)
+            .child(SharedString::from(error_note));
+        let error_line = match first_issue {
+            Some(issue) => {
+                let section = issue.section;
+                error_line
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.draft.select_section(section);
+                        this.focused_field = None;
+                        cx.notify();
+                    }))
+            }
+            None => error_line,
+        };
         let footer = div()
             .flex()
             .flex_row()
@@ -2361,7 +2396,7 @@ impl Render for SettingsModal {
                             })
                             .child(dirty_note),
                     )
-                    .child(div().text_color(theme.danger).child(error_note)),
+                    .child(error_line),
             )
             .child(
                 div()

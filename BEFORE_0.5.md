@@ -1397,3 +1397,21 @@ Weryfikacja: `cargo test --manifest-path crates/revo-gpui/Cargo.toml` →
 
 Weryfikacja: `cargo test --manifest-path crates/revo-gpui/Cargo.toml` →
 213/213; `cargo check --features obs-backend` → ok.
+
+## 2026-11-14 — §13.1 zbiorcza walidacja draftu w stopce
+
+- [x] `SettingsDraft::validation_errors()` zwraca listę `ValidationIssue`
+      (`section` + `message`) w kolejności: błąd pola, URL streamu, rozdzielczość
+      sceny; `commit()` zwraca komunikat pierwszego z nich, więc Save i stopka
+      raportują to samo.
+- [x] Błędy pól (`RecordPath`, `ActiveProfile`) pamiętają sekcję właściciela
+      (`field_error_section`), a każda zmiana pola/toggle/reset/cancel czyści
+      zarówno komunikat, jak i przypisaną sekcję.
+- [x] Stopka pokazuje „N error(s) — <Section>: <message>"; klik w podsumowanie
+      przełącza draft na sekcję pierwszego błędu i czyści fokus pola.
+- [x] Test: dwa równoległe błędy (Broadcast URL + Video resolution) raportują
+      właściwe sekcje, `commit()` zwraca pierwszy komunikat, błąd pola ma
+      priorytet i znika po poprawieniu bez utraty pozostałych.
+
+Weryfikacja: `cargo test --manifest-path crates/revo-gpui/Cargo.toml` →
+214/214; `cargo check --features obs-backend` → ok; `git diff --check` → ok.
