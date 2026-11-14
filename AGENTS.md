@@ -2,8 +2,8 @@
 
 ## Current State
 
-- Application version: `0.5.0-pre1` (documentation target; `package.json` and
-  the four Rust manifests must be bumped to match).
+- Application version: `0.5.0-pre1` (`package.json`, `src-tauri/tauri.conf.json`,
+  and the four Rust manifests are in sync).
 - Migration branch: `feature/gpui-rewrite`.
 - `revo-lib` is pinned to the revision
   `66325a65d1e0a0db9a0f3eedc585af554f2440e3` in both `crates/revo-backend` and
