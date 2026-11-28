@@ -185,6 +185,8 @@ pub struct SettingsModal {
     /// Nested shortcut-capture dialog (plan §9); rendered above this card.
     shortcut_modal: Option<Entity<ShortcutCaptureModal>>,
     shortcut_subscription: Option<Subscription>,
+    /// Dismissal asks before losing a dirty draft (plan §13.2).
+    discard_confirm: bool,
 }
 
 /// Font size and left padding the settings value boxes render at; caret
@@ -230,6 +232,7 @@ impl SettingsModal {
             field_bounds: HashMap::new(),
             shortcut_modal: None,
             shortcut_subscription: None,
+            discard_confirm: false,
         }
     }
 
@@ -2222,6 +2225,17 @@ impl SettingsModal {
             Err(_) => cx.notify(),
         }
     }
+
+    /// Shared Cancel/Escape path (plan §13.2): a dirty draft asks before its
+    /// edits are dropped, a clean one closes immediately.
+    fn request_cancel(&mut self, cx: &mut Context<Self>) {
+        if self.draft.is_dirty() {
+            self.discard_confirm = true;
+            cx.notify();
+        } else {
+            cx.emit(SettingsEvent::Cancelled);
+        }
+    }
 }
 
 /// Heap-leaked stable element id for `profile`-backed rows.
@@ -2252,6 +2266,9 @@ impl Render for SettingsModal {
             .flex_none();
         for (section, label, icon) in SECTION_LABELS {
             let active = self.draft.active_section == section;
+            // Unsaved edits paint a dot next to the section that owns them
+            // (plan §13.2).
+            let dirty = self.draft.section_dirty(section);
             rail = rail.child(
                 div()
                     .id(SharedString::from(format!("settings-section-{label}")))
@@ -2282,6 +2299,16 @@ impl Render for SettingsModal {
                         13.,
                     ))
                     .child(SharedString::from(label))
+                    .when(dirty, |row| {
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "settings-section-dirty-{label}"
+                                )))
+                                .text_color(self.theme.warning)
+                                .child("•"),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.draft.select_section(section);
                         this.focused_field = None;
@@ -2466,6 +2493,21 @@ impl Render for SettingsModal {
                 return;
             }
             let keystroke = &event.keystroke;
+            // Escape asks before discarding unsaved edits; while the prompt is
+            // open it means "keep editing" (plan §13.2).
+            if keystroke.key == "escape"
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform
+            {
+                if this.discard_confirm {
+                    this.discard_confirm = false;
+                    cx.notify();
+                } else {
+                    this.request_cancel(cx);
+                }
+                return;
+            }
             if keystroke.key == "tab"
                 && !keystroke.modifiers.control
                 && !keystroke.modifiers.alt

@@ -89,6 +89,45 @@ pub enum SettingsEvent {
 pub const PREVIEW_QUALITIES: [&str; 3] = ["low", "medium", "high"];
 pub const ENCODER_PREFERENCES: [&str; 4] = ["hardware", "nvenc", "nvenclegacy", "software"];
 
+/// Rail order, used by [`SettingsDraft::dirty_sections`].
+const SECTION_ORDER: [SettingsSection; 9] = [
+    SettingsSection::General,
+    SettingsSection::Look,
+    SettingsSection::Broadcast,
+    SettingsSection::Output,
+    SettingsSection::Audio,
+    SettingsSection::Video,
+    SettingsSection::Shortcuts,
+    SettingsSection::Accessibility,
+    SettingsSection::Other,
+];
+
+/// Rail section that owns a `ui_profile` key (plan §13.2). Unknown keys fall
+/// back to Other so a newly added row still shows an unsaved marker.
+fn profile_key_section(key: &str) -> SettingsSection {
+    match key {
+        "interface_style" => SettingsSection::Look,
+        "language" | "demo_mode" => SettingsSection::Other,
+        _ if key.starts_with("a11y_") => SettingsSection::Accessibility,
+        _ if key.starts_with("shortcut_") => SettingsSection::Shortcuts,
+        _ if key.starts_with("streaming_")
+            || key.starts_with("record_")
+            || key.starts_with("audio_channel_") =>
+        {
+            SettingsSection::Output
+        }
+        _ if key.starts_with("audio_") => SettingsSection::Audio,
+        _ if key.starts_with("video_") => SettingsSection::Video,
+        _ if key.starts_with("confirm_")
+            || key == "auto_record_on_stream"
+            || key == "planner_undo_limit" =>
+        {
+            SettingsSection::General
+        }
+        _ => SettingsSection::Other,
+    }
+}
+
 /// One validation failure tagged with the Settings section that owns the
 /// offending field, so the footer can report a count and jump to it (plan
 /// §13.1).
@@ -153,6 +192,103 @@ impl SettingsDraft {
 
     pub fn is_dirty(&self) -> bool {
         self.settings != self.saved
+    }
+
+    /// Sections whose drafted values differ from the saved baseline, in rail
+    /// order (plan §13.2). An unmapped persisted change still reports Other so
+    /// "unsaved" never goes unmarked.
+    pub fn dirty_sections(&self) -> Vec<SettingsSection> {
+        if !self.is_dirty() {
+            return Vec::new();
+        }
+        let mut dirty: Vec<SettingsSection> = SECTION_ORDER
+            .into_iter()
+            .filter(|section| self.section_changed(*section))
+            .collect();
+        if dirty.is_empty() {
+            dirty.push(SettingsSection::Other);
+        }
+        dirty
+    }
+
+    pub fn section_dirty(&self, section: SettingsSection) -> bool {
+        self.is_dirty() && self.section_changed(section)
+    }
+
+    fn section_changed(&self, section: SettingsSection) -> bool {
+        let direct = match section {
+            SettingsSection::General => {
+                self.settings.minimize_to_tray != self.saved.minimize_to_tray
+            }
+            SettingsSection::Look => false,
+            SettingsSection::Broadcast => {
+                self.settings.stream_url != self.saved.stream_url
+                    || self.settings.stream_key != self.saved.stream_key
+            }
+            SettingsSection::Output => self.settings.record_path != self.saved.record_path,
+            SettingsSection::Audio => false,
+            SettingsSection::Video => self.settings.scene_resolution != self.saved.scene_resolution,
+            SettingsSection::Shortcuts => false,
+            SettingsSection::Accessibility => false,
+            SettingsSection::Other => self.other_settings_changed(),
+        };
+        direct
+            || self
+                .changed_profile_keys()
+                .iter()
+                .any(|key| profile_key_section(key) == section)
+    }
+
+    /// Top-level `AppSettings` fields rendered in the Other section.
+    fn other_settings_changed(&self) -> bool {
+        [
+            self.settings.root_dir != self.saved.root_dir,
+            self.settings.preview_quality != self.saved.preview_quality,
+            self.settings.encoder_preference != self.saved.encoder_preference,
+            self.settings.whep_url != self.saved.whep_url,
+            self.settings.whip_url != self.saved.whip_url,
+            self.settings.auto_retry_preview != self.saved.auto_retry_preview,
+            self.settings.autorescale_inputs != self.saved.autorescale_inputs,
+            self.settings.built_in_browser_enabled != self.saved.built_in_browser_enabled,
+            self.settings.obs_plugins_path != self.saved.obs_plugins_path,
+            self.settings.obs_vst_enabled != self.saved.obs_vst_enabled,
+            self.settings.obs_websocket_enabled != self.saved.obs_websocket_enabled,
+            self.settings.obs_websocket_password != self.saved.obs_websocket_password,
+            self.settings.active_profile != self.saved.active_profile,
+        ]
+        .into_iter()
+        .any(|changed| changed)
+    }
+
+    /// `ui_profile` keys whose stored value differs from the saved baseline.
+    fn changed_profile_keys(&self) -> Vec<String> {
+        let current = self
+            .settings
+            .ui_profile
+            .as_ref()
+            .and_then(|value| value.as_object());
+        let saved = self
+            .saved
+            .ui_profile
+            .as_ref()
+            .and_then(|value| value.as_object());
+        let mut keys: Vec<&str> = current
+            .into_iter()
+            .flat_map(|map| map.keys().map(String::as_str))
+            .collect();
+        if let Some(map) = saved {
+            for key in map.keys() {
+                if !keys.iter().any(|candidate| *candidate == key.as_str()) {
+                    keys.push(key);
+                }
+            }
+        }
+        keys.into_iter()
+            .filter(|key| {
+                current.and_then(|map| map.get(*key)) != saved.and_then(|map| map.get(*key))
+            })
+            .map(str::to_owned)
+            .collect()
     }
 
     pub fn select_section(&mut self, section: SettingsSection) {
@@ -678,5 +814,89 @@ mod tests {
         // Clearing the field error leaves the remaining issues intact.
         state.set_field_text(TextField::RecordPath, "/tmp/out.mp4".into());
         assert_eq!(state.validation_errors().len(), 2);
+    }
+
+    #[test]
+    fn dirty_sections_follow_the_field_owner() {
+        let mut state = draft();
+        assert!(state.dirty_sections().is_empty());
+        assert!(!state.section_dirty(SettingsSection::Broadcast));
+
+        state.set_field_text(TextField::StreamUrl, "https://example.test/live".into());
+        assert_eq!(state.dirty_sections(), vec![SettingsSection::Broadcast]);
+
+        state.set_profile_value("a11y_font_size", "Large".into());
+        state.set_profile_value("interface_style", "future".into());
+        state.set_field_text(TextField::RecordPath, "/tmp/out.mp4".into());
+        let sections = state.dirty_sections();
+        assert!(sections.contains(&SettingsSection::Broadcast));
+        assert!(sections.contains(&SettingsSection::Accessibility));
+        assert!(sections.contains(&SettingsSection::Look));
+        assert!(sections.contains(&SettingsSection::Output));
+        assert!(!sections.contains(&SettingsSection::Audio));
+    }
+
+    #[test]
+    fn profile_keys_group_into_their_rail_sections() {
+        assert_eq!(
+            profile_key_section("streaming_bitrate"),
+            SettingsSection::Output
+        );
+        assert_eq!(
+            profile_key_section("audio_channel_1_name"),
+            SettingsSection::Output,
+            "channel rows live in Output > Audio, not the Audio section"
+        );
+        assert_eq!(
+            profile_key_section("record_format"),
+            SettingsSection::Output
+        );
+        assert_eq!(
+            profile_key_section("video_fps_type"),
+            SettingsSection::Video
+        );
+        assert_eq!(
+            profile_key_section("audio_sample_rate"),
+            SettingsSection::Audio
+        );
+        assert_eq!(
+            profile_key_section("confirm_delete"),
+            SettingsSection::General
+        );
+        assert_eq!(
+            profile_key_section("shortcut_start_stream"),
+            SettingsSection::Shortcuts
+        );
+        assert_eq!(
+            profile_key_section("interface_style"),
+            SettingsSection::Look
+        );
+        assert_eq!(profile_key_section("language"), SettingsSection::Other);
+        assert_eq!(profile_key_section("brand_new_row"), SettingsSection::Other);
+    }
+
+    #[test]
+    fn unmapped_changes_still_mark_other_as_dirty() {
+        let mut state = draft();
+        // Retired WebRTC fields are still persisted but never rendered; they
+        // must still surface as an unsaved change somewhere.
+        state.settings.whep_url = Some("https://example.test/whep".into());
+        assert_eq!(state.dirty_sections(), vec![SettingsSection::Other]);
+        assert!(state.section_dirty(SettingsSection::Other));
+    }
+
+    #[test]
+    fn dirty_sections_clear_after_commit_and_cancel() {
+        let mut state = draft();
+        state.set_profile_value("video_downscale_filter", "lanczos".into());
+        assert!(state.section_dirty(SettingsSection::Video));
+
+        let _ = state.commit();
+        assert!(state.dirty_sections().is_empty());
+
+        state.set_field_text(TextField::ActiveProfile, "studio".into());
+        assert!(state.section_dirty(SettingsSection::Other));
+        state.cancel();
+        assert!(state.dirty_sections().is_empty());
     }
 }
