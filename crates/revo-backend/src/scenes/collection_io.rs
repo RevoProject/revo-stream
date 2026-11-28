@@ -241,7 +241,7 @@ fn apply_imported_item_state(
             revo_lib::obs::obs_sceneitem_set_locked(item, locked);
         }
         if let Some(locked) = src.get("volume_locked").and_then(|v| v.as_bool()) {
-            crate::sources::source_ops::set_volume_locked(source, locked);
+            crate::sources::source_flags::set_volume_locked(source, locked);
         }
         if let Some(volume) = src.get("volume").and_then(|v| v.as_f64()) {
             revo_lib::obs::obs_source_set_volume(source, volume as f32);
@@ -346,7 +346,7 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
 					"muted": revo_lib::obs::obs_source_muted(source),
 					"visible": revo_lib::obs::obs_sceneitem_visible(item),
 					"locked": revo_lib::obs::obs_sceneitem_locked(item),
-					"volume_locked": crate::sources::source_ops::volume_locked(source),
+					"volume_locked": crate::sources::source_flags::volume_locked(source),
 					"transform": {
 						"pos": {"x": pos.__bindgen_anon_1.__bindgen_anon_1.x, "y": pos.__bindgen_anon_1.__bindgen_anon_1.y},
 						"scale": {"x": scale.__bindgen_anon_1.__bindgen_anon_1.x, "y": scale.__bindgen_anon_1.__bindgen_anon_1.y},

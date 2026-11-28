@@ -4,6 +4,7 @@ pub mod cdp;
 pub mod device_catalog;
 pub mod fonts;
 pub mod helpers;
+pub mod source_flags;
 pub mod source_ops;
 pub mod video_devices;
 pub mod window_picker;

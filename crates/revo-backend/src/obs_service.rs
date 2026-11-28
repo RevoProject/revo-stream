@@ -25,7 +25,7 @@ use crate::runtime::lifecycle::ObsPlatform;
 use crate::runtime::preview::{CapturedScreenshot, ScreenshotCapture};
 use crate::runtime::{recording, streaming};
 use crate::scenes::scene_ops;
-use crate::sources::source_ops;
+use crate::sources::{source_flags, source_ops};
 use crate::ObsRuntime;
 
 pub const PREVIEW_CAPTURE_INTERVAL_MS: u64 = 150;
@@ -486,8 +486,8 @@ impl BackendRuntime for ObsBackendRuntime {
             .and_then(|value| transform_value_to_placed_sources(&value).ok())
             .unwrap_or_default();
 
-        let flags = source_ops::source_flags(runtime, &sources);
-        let having = |wanted: fn(&source_ops::SourceFlags) -> bool| -> Vec<String> {
+        let flags = source_flags::source_flags(runtime, &sources);
+        let having = |wanted: fn(&source_flags::SourceFlags) -> bool| -> Vec<String> {
             flags
                 .iter()
                 .filter(|flags| wanted(flags))
@@ -694,7 +694,7 @@ impl ObsBackendRuntime {
                     .map(|()| format!("visibility: {id} -> {}", !visible))
             }
             BackendCommand::ToggleSourceLock(id) => {
-                let locked = source_ops::with_scene_item(&self.runtime, &id, |item, _| {
+                let locked = source_flags::with_scene_item(&self.runtime, &id, |item, _| {
                     // SAFETY: the item is alive for this call.
                     unsafe {
                         let locked = !revo_lib::obs::obs_sceneitem_locked(item);
@@ -743,9 +743,9 @@ impl ObsBackendRuntime {
             )
             .map(|message| format!("source muted: {id} -> {muted} ({message})")),
             BackendCommand::SetSourceVolumeLocked { id, locked } => {
-                source_ops::with_scene_item(&self.runtime, &id, |_, source| {
+                source_flags::with_scene_item(&self.runtime, &id, |_, source| {
                     // SAFETY: the source is alive for this call.
-                    unsafe { source_ops::set_volume_locked(source, locked) }
+                    unsafe { source_flags::set_volume_locked(source, locked) }
                 })?;
                 Ok(format!("source volume lock: {id} -> {locked}"))
             }
