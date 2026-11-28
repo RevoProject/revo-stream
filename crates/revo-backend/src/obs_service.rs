@@ -1069,13 +1069,23 @@ fn apply_transform_command(
 fn get_i32(json: &serde_json::Value, key: &str) -> i32 {
     json.get(key)
         .and_then(|value| value.as_str())
-        .and_then(|raw| raw.trim().parse::<i32>().ok())
+        // Positions are fractional; parsing them as integers would yield 0.
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .map(|value| value.round() as i32)
         .or_else(|| {
             json.get(key)
                 .and_then(|value| value.as_i64())
                 .map(|value| value as i32)
         })
         .unwrap_or(0)
+}
+
+fn cropped_size(value: &serde_json::Value, scale: &str, start: &str, end: &str) -> i32 {
+    let scale = value[scale]
+        .as_str()
+        .and_then(|raw| raw.parse::<f64>().ok())
+        .unwrap_or(1.0);
+    (f64::from(get_i32(value, start) + get_i32(value, end)) * scale).round() as i32
 }
 
 fn transform_value_to_placed_sources(json: &serde_json::Value) -> Result<Vec<PlacedSource>, ()> {
@@ -1097,6 +1107,12 @@ fn transform_value_to_placed_sources(json: &serde_json::Value) -> Result<Vec<Pla
             width,
             height,
             rotation,
+            base: (get_i32(value, "base_width"), get_i32(value, "base_height")),
+            anchor: (get_i32(value, "anchor_x"), get_i32(value, "anchor_y")),
+            cropped: (
+                cropped_size(value, "scale_x", "crop_left", "crop_right"),
+                cropped_size(value, "scale_y", "crop_top", "crop_bottom"),
+            ),
         });
     }
     Ok(out)
@@ -1152,8 +1168,11 @@ mod tests {
     fn transform_value_converts_into_placed_scene_items() {
         let json = serde_json::json!({
             "accent": {
-                "pos_x": "60",
-                "pos_y": "30",
+                "pos_x": "60.4",
+                "pos_y": "29.5",
+                "anchor_x": "1",
+                "crop_left": "40",
+                "crop_right": "20",
                 "scale_x": "0.5",
                 "rot": "0",
                 "base_width": "640",
@@ -1178,6 +1197,9 @@ mod tests {
                 width: 320,
                 height: 180,
                 rotation: 0,
+                base: (640, 0),
+                cropped: (30, 0),
+                anchor: (1, 0),
             }]
         );
     }

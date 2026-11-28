@@ -146,3 +146,244 @@ mod tests {
         assert_eq!(parse_resolution("x"), None);
     }
 }
+
+/// Smallest side of an item the planner produces.
+pub const MIN_ITEM_SIZE: f32 = 16.0;
+
+/// A scene item on the canvas: `x`/`y` is the corner it rotates about (its
+/// top-left one, as in libobs), angles are clockwise degrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ItemRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub rotation: f32,
+}
+
+/// Which sides a resize handle moves: -1 left/top, 0 neither, 1 right/bottom.
+pub type Handle = (i8, i8);
+
+pub const HANDLES: [Handle; 8] = [
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+];
+
+fn rotate(x: f32, y: f32, degrees: f32) -> (f32, f32) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    (x * cos - y * sin, x * sin + y * cos)
+}
+
+/// Brings an angle into `0..360`.
+pub fn normalize_angle(angle: f32) -> f32 {
+    let turned = angle.rem_euclid(360.0);
+    if turned >= 360.0 {
+        0.0
+    } else {
+        turned
+    }
+}
+
+impl ItemRect {
+    /// Canvas position of a point given as fractions of the item's size.
+    pub fn point(&self, across: f32, down: f32) -> (f32, f32) {
+        let (x, y) = rotate(across * self.width, down * self.height, self.rotation);
+        (self.x + x, self.y + y)
+    }
+
+    /// Corners, clockwise from the top-left one.
+    pub fn corners(&self) -> [(f32, f32); 4] {
+        [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].map(|(x, y)| self.point(x, y))
+    }
+
+    pub fn center(&self) -> (f32, f32) {
+        self.point(0.5, 0.5)
+    }
+
+    pub fn handle_position(&self, (across, down): Handle) -> (f32, f32) {
+        self.point(
+            (f32::from(across) + 1.0) / 2.0,
+            (f32::from(down) + 1.0) / 2.0,
+        )
+    }
+
+    /// Left, top, right, and bottom of what the item covers once rotated.
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        let corners = self.corners();
+        let fold = |pick: fn(&(f32, f32)) -> f32| {
+            corners
+                .iter()
+                .map(pick)
+                .fold((f32::MAX, f32::MIN), |(low, high), value| {
+                    (low.min(value), high.max(value))
+                })
+        };
+        let (left, right) = fold(|corner| corner.0);
+        let (top, bottom) = fold(|corner| corner.1);
+        (left, top, right, bottom)
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        let (x, y) = rotate(x - self.x, y - self.y, -self.rotation);
+        (0.0..=self.width).contains(&x) && (0.0..=self.height).contains(&y)
+    }
+
+    pub fn moved(mut self, dx: f32, dy: f32) -> Self {
+        self.x += dx;
+        self.y += dy;
+        self
+    }
+
+    /// Moves the item so that its center lands there.
+    pub fn centered_at(self, (x, y): (f32, f32)) -> Self {
+        let (center_x, center_y) = self.center();
+        self.moved(x - center_x, y - center_y)
+    }
+
+    /// Turns the item about its center.
+    pub fn rotated_to(mut self, degrees: f32) -> Self {
+        let center = self.center();
+        self.rotation = normalize_angle(degrees);
+        self.centered_at(center)
+    }
+
+    /// Changes the size so that the side or corner opposite the handle stays
+    /// where it is.
+    pub fn with_size(mut self, handle: Handle, width: f32, height: f32) -> Self {
+        let opposite = (-handle.0, -handle.1);
+        let anchor = self.handle_position(opposite);
+        self.width = width.max(MIN_ITEM_SIZE);
+        self.height = height.max(MIN_ITEM_SIZE);
+        let moved = self.handle_position(opposite);
+        self.moved(anchor.0 - moved.0, anchor.1 - moved.1)
+    }
+
+    /// Drags a handle by a canvas distance. Corners can keep the proportions.
+    pub fn resized(self, handle: Handle, dx: f32, dy: f32, keep_aspect: bool) -> Self {
+        let (dx, dy) = rotate(dx, dy, -self.rotation);
+        let mut width = self.width + f32::from(handle.0) * dx;
+        let mut height = self.height + f32::from(handle.1) * dy;
+        if keep_aspect && handle.0 != 0 && handle.1 != 0 && self.width > 0. && self.height > 0. {
+            let smallest = (MIN_ITEM_SIZE / self.width).max(MIN_ITEM_SIZE / self.height);
+            let scale = (width / self.width).max(height / self.height).max(smallest);
+            width = self.width * scale;
+            height = self.height * scale;
+        }
+        self.with_size(handle, width, height)
+    }
+
+    /// Largest size with the same proportions that fits the canvas, centered
+    /// and upright.
+    pub fn fitted(mut self, canvas: (u32, u32)) -> Self {
+        if self.width <= 0. || self.height <= 0. {
+            return self;
+        }
+        let canvas = (canvas.0 as f32, canvas.1 as f32);
+        let scale = (canvas.0 / self.width).min(canvas.1 / self.height);
+        self.width *= scale;
+        self.height *= scale;
+        self.rotation = 0.0;
+        self.centered_at((canvas.0 / 2., canvas.1 / 2.))
+    }
+}
+
+/// Distance to the nearest target within the threshold, and that target.
+pub fn snap(edges: &[f32], targets: &[f32], threshold: f32) -> Option<(f32, f32)> {
+    edges
+        .iter()
+        .flat_map(|edge| targets.iter().map(move |target| (target - edge, *target)))
+        .filter(|(distance, _)| distance.abs() <= threshold)
+        .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+}
+
+#[cfg(test)]
+mod item_tests {
+    use super::*;
+
+    fn item() -> ItemRect {
+        ItemRect {
+            x: 100.,
+            y: 50.,
+            width: 400.,
+            height: 200.,
+            rotation: 0.,
+        }
+    }
+
+    fn close(a: (f32, f32), b: (f32, f32)) -> bool {
+        (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01
+    }
+
+    #[test]
+    fn resizing_keeps_the_opposite_side_in_place_at_any_angle() {
+        for rotation in [0., 30., 90., 200., 345.] {
+            let before = item().rotated_to(rotation);
+            for handle in HANDLES {
+                let after = before.resized(handle, 37., -21., false);
+                let opposite = (-handle.0, -handle.1);
+                assert!(
+                    close(
+                        before.handle_position(opposite),
+                        after.handle_position(opposite)
+                    ),
+                    "{handle:?} at {rotation}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn corners_keep_the_proportions_and_nothing_collapses() {
+        let grown = item().resized((1, 1), 100., 0., true);
+        assert_eq!((grown.width, grown.height), (500., 250.));
+        let tiny = item().resized((1, 1), -9000., -9000., true);
+        assert!((tiny.width / tiny.height - 2.).abs() < 0.01);
+        assert!(tiny.height >= MIN_ITEM_SIZE);
+        let flat = item().resized((0, 1), 0., -9000., true);
+        assert_eq!((flat.width, flat.height), (400., MIN_ITEM_SIZE));
+    }
+
+    #[test]
+    fn turning_keeps_the_center_and_swaps_the_bounds() {
+        let turned = item().rotated_to(450.);
+        assert_eq!(turned.rotation, 90.);
+        assert!(close(turned.center(), item().center()));
+        let (left, top, right, bottom) = turned.bounds();
+        assert!(close((right - left, bottom - top), (200., 400.)));
+    }
+
+    #[test]
+    fn hit_tests_follow_the_rotation() {
+        assert!(item().contains(490., 240.));
+        let turned = item().rotated_to(90.);
+        assert!(!turned.contains(490., 240.));
+        assert!(turned.contains(300., 340.));
+    }
+
+    #[test]
+    fn fitting_fills_one_direction_and_centers() {
+        let fitted = item().rotated_to(20.).fitted((1920, 1080));
+        assert!(close((fitted.width, fitted.height), (1920., 960.)));
+        assert!(close((fitted.x, fitted.y), (0., 60.)));
+    }
+
+    #[test]
+    fn snapping_takes_the_nearest_target_in_reach() {
+        assert_eq!(snap(&[95., 300.], &[0., 100., 302.], 8.), Some((2., 302.)));
+        assert_eq!(snap(&[50.], &[0., 100.], 8.), None);
+        assert_eq!(snap(&[], &[0.], 8.), None);
+    }
+
+    #[test]
+    fn angles_stay_in_one_turn() {
+        assert_eq!(normalize_angle(-90.), 270.);
+        assert_eq!(normalize_angle(720.), 0.);
+        assert_eq!(normalize_angle(-1e-9), 0.);
+    }
+}

@@ -1069,6 +1069,12 @@ pub fn get_sceneitem_transforms(runtime: &crate::ObsRuntime) -> Result<serde_jso
             } else {
                 revo_lib::obs::obs_source_get_height(source)
             };
+            let alignment = revo_lib::obs::obs_sceneitem_get_alignment(item);
+            let anchor = |start: u32, end: u32| match (alignment & start, alignment & end) {
+                (0, 0) => "1",
+                (0, _) => "2",
+                _ => "0",
+            };
             let scale_x = scale.__bindgen_anon_1.__bindgen_anon_1.x;
             let scale_y = scale.__bindgen_anon_1.__bindgen_anon_1.y;
             out.insert(
@@ -1079,6 +1085,8 @@ pub fn get_sceneitem_transforms(runtime: &crate::ObsRuntime) -> Result<serde_jso
                     "scale_x": scale_x.to_string(),
                     "scale_y": scale_y.to_string(),
                     "rot": rot.to_string(),
+                    "anchor_x": anchor(revo_lib::obs::OBS_ALIGN_LEFT, revo_lib::obs::OBS_ALIGN_RIGHT),
+                    "anchor_y": anchor(revo_lib::obs::OBS_ALIGN_TOP, revo_lib::obs::OBS_ALIGN_BOTTOM),
                     "crop_left": crop.left.to_string(),
                     "crop_right": crop.right.to_string(),
                     "crop_top": crop.top.to_string(),

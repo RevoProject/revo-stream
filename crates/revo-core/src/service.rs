@@ -161,7 +161,7 @@ pub enum BackendCommand {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacedSource {
     pub id: String,
     pub x: i32,
@@ -169,6 +169,16 @@ pub struct PlacedSource {
     pub width: i32,
     pub height: i32,
     pub rotation: i32,
+    /// Size of the source itself, before scaling.
+    #[serde(default)]
+    pub base: (i32, i32),
+    /// How much of `width` and `height` cropping hides.
+    #[serde(default)]
+    pub cropped: (i32, i32),
+    /// Which point of the item `x` and `y` are, in halves of its size: (0, 0)
+    /// is its top-left corner, (1, 1) its center.
+    #[serde(default)]
+    pub anchor: (i32, i32),
 }
 
 /// Per-source state lifted out of the real backend for snapshot consumers

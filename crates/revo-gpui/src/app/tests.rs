@@ -488,6 +488,7 @@ fn snapshot_panel_items_preserve_backend_order_and_flags() {
             width: 3,
             height: 4,
             rotation: 0,
+            ..Default::default()
         }],
         ..BackendSnapshot::default()
     };
@@ -540,6 +541,7 @@ fn snapshot_panel_items_preserve_backend_order_and_flags() {
             width: 3,
             height: 4,
             rotation: 0,
+            ..Default::default()
         }]
     );
 }

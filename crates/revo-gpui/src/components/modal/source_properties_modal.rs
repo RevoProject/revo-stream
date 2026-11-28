@@ -2499,6 +2499,7 @@ mod source_caret_tests {
             width: 1920,
             height: 1080,
             rotation: 0,
+            ..Default::default()
         }
     }
 

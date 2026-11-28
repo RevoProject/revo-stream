@@ -233,6 +233,11 @@ fn apply_imported_item_state(
         } else if let Some(visible) = src.get("visible").and_then(|v| v.as_bool()) {
             revo_lib::obs::obs_sceneitem_set_visible(item, visible);
         }
+        // OBS calls it "align".
+        let alignment = src.pointer("/transform/alignment").or(src.get("align"));
+        if let Some(alignment) = alignment.and_then(|v| v.as_u64()) {
+            revo_lib::obs::obs_sceneitem_set_alignment(item, (alignment & 0xF) as u32);
+        }
         let source = revo_lib::obs::obs_sceneitem_get_source(item);
         if source.is_null() {
             return;
@@ -338,23 +343,24 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
                     serde_json::Value::Null
                 };
                 sources_json.push(serde_json::json!({
-					"name": name,
-					"id": source_type,
-					"settings": params,
-					"filters": filters_json,
-					"volume": revo_lib::obs::obs_source_get_volume(source),
-					"muted": revo_lib::obs::obs_source_muted(source),
-					"visible": revo_lib::obs::obs_sceneitem_visible(item),
-					"locked": revo_lib::obs::obs_sceneitem_locked(item),
-					"volume_locked": crate::sources::source_flags::volume_locked(source),
-					"transform": {
-						"pos": {"x": pos.__bindgen_anon_1.__bindgen_anon_1.x, "y": pos.__bindgen_anon_1.__bindgen_anon_1.y},
-						"scale": {"x": scale.__bindgen_anon_1.__bindgen_anon_1.x, "y": scale.__bindgen_anon_1.__bindgen_anon_1.y},
-						"size": size,
-						"rot": revo_lib::obs::obs_sceneitem_get_rot(item),
-						"crop": item_crop
-					}
-				}));
+                    "name": name,
+                    "id": source_type,
+                    "settings": params,
+                    "filters": filters_json,
+                    "volume": revo_lib::obs::obs_source_get_volume(source),
+                    "muted": revo_lib::obs::obs_source_muted(source),
+                    "visible": revo_lib::obs::obs_sceneitem_visible(item),
+                    "locked": revo_lib::obs::obs_sceneitem_locked(item),
+                    "volume_locked": crate::sources::source_flags::volume_locked(source),
+                    "transform": {
+                        "pos": {"x": pos.__bindgen_anon_1.__bindgen_anon_1.x, "y": pos.__bindgen_anon_1.__bindgen_anon_1.y},
+                        "scale": {"x": scale.__bindgen_anon_1.__bindgen_anon_1.x, "y": scale.__bindgen_anon_1.__bindgen_anon_1.y},
+                        "size": size,
+                        "rot": revo_lib::obs::obs_sceneitem_get_rot(item),
+                        "alignment": revo_lib::obs::obs_sceneitem_get_alignment(item),
+                        "crop": item_crop
+                    }
+                }));
             }
         }
         scenes_json.push(serde_json::json!({

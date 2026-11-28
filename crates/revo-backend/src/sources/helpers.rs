@@ -644,7 +644,11 @@ pub fn apply_scene_item_transform_with_base(
 
 pub fn parse_color_abgr(value: &str) -> Option<u32> {
     let hex = value.trim().trim_start_matches('#');
-    if hex.len() != 6 {
+    if !value.contains('#') && (7..=10).contains(&hex.len()) {
+        // Collections store the number itself, alpha included.
+        return hex.parse().ok();
+    }
+    if hex.len() != 6 || !hex.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()? as u32;
@@ -1078,6 +1082,22 @@ pub fn apply_source_params(
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::parse_color_abgr;
+
+    #[test]
+    fn stored_numbers_and_typed_colors_are_both_understood() {
+        assert_eq!(parse_color_abgr("#1e90ff"), Some(0xFFFF_901E));
+        assert_eq!(parse_color_abgr("1e90ff"), Some(0xFFFF_901E));
+        assert_eq!(parse_color_abgr("4280193279"), Some(0xFF1E_90FF));
+        assert_eq!(parse_color_abgr("2149486847"), Some(2_149_486_847));
+        for bad in ["", "#12345", "9999999999", "żółć", "#1234567"] {
+            assert_eq!(parse_color_abgr(bad), None, "{bad}");
         }
     }
 }

@@ -371,6 +371,7 @@ impl BackendRuntime for MockBackendRuntime {
                     width,
                     height,
                     rotation,
+                    ..Default::default()
                 };
                 if let Some(entry) = self
                     .snapshot
