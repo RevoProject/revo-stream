@@ -599,7 +599,9 @@ impl Render for DebugConsoleWindow {
                                     .border_color(theme.border_subtle)
                                     .text_color(theme.text_secondary)
                                     .text_size(px(10.))
-                                    .hover(|style| style.bg(theme.surface_active).text_color(theme.text))
+                                    .hover(|style| {
+                                        style.bg(theme.surface_active).text_color(theme.text)
+                                    })
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             copy_text.clone(),

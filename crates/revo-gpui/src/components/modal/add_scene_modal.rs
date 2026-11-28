@@ -118,15 +118,23 @@ impl AddSceneModal {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                if !event.pressed_button.is_some_and(|b| b == MouseButton::Left) {
-                    return;
-                }
-                if this.field_focused {
-                    this.caret.drag_to(window, event.position.x, &this.name, FIELD_FONT_PX, FIELD_PAD_PX);
-                    cx.notify();
-                }
-            }))
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                    if !event.pressed_button.is_some_and(|b| b == MouseButton::Left) {
+                        return;
+                    }
+                    if this.field_focused {
+                        this.caret.drag_to(
+                            window,
+                            event.position.x,
+                            &this.name,
+                            FIELD_FONT_PX,
+                            FIELD_PAD_PX,
+                        );
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

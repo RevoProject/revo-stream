@@ -333,7 +333,10 @@ impl SettingsModal {
                     } else {
                         match clicks {
                             2 => {
-                                let (s, e) = crate::components::editable_text::word_bounds(&session.value, index);
+                                let (s, e) = crate::components::editable_text::word_bounds(
+                                    &session.value,
+                                    index,
+                                );
                                 session.anchor = Some(s);
                                 session.cursor = e;
                             }
@@ -351,29 +354,33 @@ impl SettingsModal {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
-                if !event.pressed_button.is_some_and(|b| b == MouseButton::Left) {
-                    return;
-                }
-                if this.focused_field != Some(field) {
-                    return;
-                }
-                let id = this.field_id(field);
-                let bounds = this.field_bounds.get(&id).and_then(|c| *c.borrow());
-                let Some(bounds) = bounds else { return };
-                let local_x = f32::from(event.position.x) - f32::from(bounds.origin.x) - FIELD_PAD_PX;
-                let mut session = match this.sessions.remove(&id) {
-                    Some(s) => s,
-                    None => return,
-                };
-                let index = caret_index_at_x(window, &session.value, local_x.max(0.), FIELD_FONT_PX);
-                if session.anchor.is_none() {
-                    session.anchor = Some(session.cursor);
-                }
-                session.cursor = index;
-                this.sessions.insert(id, session);
-                cx.notify();
-            }))
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                    if !event.pressed_button.is_some_and(|b| b == MouseButton::Left) {
+                        return;
+                    }
+                    if this.focused_field != Some(field) {
+                        return;
+                    }
+                    let id = this.field_id(field);
+                    let bounds = this.field_bounds.get(&id).and_then(|c| *c.borrow());
+                    let Some(bounds) = bounds else { return };
+                    let local_x =
+                        f32::from(event.position.x) - f32::from(bounds.origin.x) - FIELD_PAD_PX;
+                    let mut session = match this.sessions.remove(&id) {
+                        Some(s) => s,
+                        None => return,
+                    };
+                    let index =
+                        caret_index_at_x(window, &session.value, local_x.max(0.), FIELD_FONT_PX);
+                    if session.anchor.is_none() {
+                        session.anchor = Some(session.cursor);
+                    }
+                    session.cursor = index;
+                    this.sessions.insert(id, session);
+                    cx.notify();
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {

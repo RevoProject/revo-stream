@@ -178,7 +178,13 @@ pub fn modal_card(
         }));
     }
     let footer = footer.unwrap_or_else(|| {
-        let mut footer = div().flex().flex_row().justify_end().gap_2().p_3().flex_none();
+        let mut footer = div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap_2()
+            .p_3()
+            .flex_none();
         if let Some(label) = config.cancel_label.clone() {
             footer = footer.child(
                 div()

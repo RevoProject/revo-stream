@@ -182,19 +182,23 @@ impl PluginsModal {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                if !event.pressed_button.is_some_and(|b| b == MouseButton::Left) || !this.name_focused {
-                    return;
-                }
-                this.name_caret.drag_to(
-                    window,
-                    event.position.x,
-                    &this.draft.new_profile_name,
-                    FIELD_FONT_PX,
-                    FIELD_PAD_PX,
-                );
-                cx.notify();
-            }))
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                    if !event.pressed_button.is_some_and(|b| b == MouseButton::Left)
+                        || !this.name_focused
+                    {
+                        return;
+                    }
+                    this.name_caret.drag_to(
+                        window,
+                        event.position.x,
+                        &this.draft.new_profile_name,
+                        FIELD_FONT_PX,
+                        FIELD_PAD_PX,
+                    );
+                    cx.notify();
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -404,9 +408,9 @@ impl Render for PluginsModal {
 
         let on_key = cx.listener(|this, event: &KeyDownEvent, _, cx| {
             if this.name_focused {
-                if let Some(next) = this
-                    .name_caret
-                    .keystroke(event, &this.draft.new_profile_name, cx)
+                if let Some(next) =
+                    this.name_caret
+                        .keystroke(event, &this.draft.new_profile_name, cx)
                 {
                     this.draft.new_profile_name = next;
                     this.commit_error = None;
