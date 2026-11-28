@@ -11,12 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
 
-#[cfg(feature = "obs-backend")]
-use gpui::ImageFormat;
 use gpui::{
-    canvas, div, prelude::*, px, Context, FocusHandle, Image as GpuiImage, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
-    ScrollDelta, ScrollWheelEvent, SharedString, Task, Window,
+    canvas, div, prelude::*, px, Context, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, RenderImage, ScrollDelta,
+    ScrollWheelEvent, SharedString, Task, Window,
 };
 
 #[cfg(feature = "obs-backend")]
@@ -402,8 +400,8 @@ pub fn header_summary(
 pub struct InteractWindow {
     pub source_id: Option<String>,
     pub viewport: (u32, u32),
-    pub frame_uri: Option<String>,
-    pub frame_image: Option<Arc<GpuiImage>>,
+    pub frame_image: Option<Arc<RenderImage>>,
+    retirement: crate::components::frame_retirement::FrameRetirement,
     pub phase: InteractSessionPhase,
     pub status: String,
     pub keys_held: Vec<String>,
@@ -427,8 +425,8 @@ impl InteractWindow {
         let mut window = Self {
             source_id: source_id.clone(),
             viewport: INTERACT_VIEWPORT,
-            frame_uri: None,
             frame_image: None,
+            retirement: Default::default(),
             phase: InteractSessionPhase::Starting,
             status: "Starting interaction session...".into(),
             keys_held: Vec::new(),
@@ -505,7 +503,10 @@ impl InteractWindow {
             let source_id = source_id.clone();
             let frame = cx
                 .background_executor()
-                .spawn(async move { interact_frame_png(&backend, &source_id) })
+                .spawn(async move {
+                    interact_frame_png(&backend, &source_id)
+                        .map(|data_uri| crate::services::decode_png_data_uri(&data_uri))
+                })
                 .await;
             let alive = window
                 .update(cx, |window, cx| window.apply_frame(frame, cx))
@@ -518,15 +519,15 @@ impl InteractWindow {
 
     /// Applies one frame-poll round (failure swaps the phase, like the
     /// Svelte loop which stops on thrown errors).
-    pub fn apply_frame(&mut self, frame: Result<String, BackendError>, cx: &mut Context<'_, Self>) {
+    pub fn apply_frame(
+        &mut self,
+        frame: Result<Option<Arc<RenderImage>>, BackendError>,
+        cx: &mut Context<'_, Self>,
+    ) {
         match frame {
-            Ok(data_uri) => {
-                self.frame_uri = Some(data_uri.clone());
-                #[cfg(feature = "obs-backend")]
-                {
-                    self.frame_image = crate::services::decode_png_data_uri(&data_uri)
-                        .map(|bytes| Arc::new(GpuiImage::from_bytes(ImageFormat::Png, bytes)));
-                }
+            Ok(image) => {
+                // An undecodable frame keeps the previous picture.
+                self.frame_image = image.or(self.frame_image.take());
                 self.status = "Receiving browser frames (120ms loop)".into();
             }
             Err(error) => {
@@ -641,7 +642,8 @@ impl Drop for InteractWindow {
 }
 
 impl Render for InteractWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.retirement.rendered(&self.frame_image, window);
         let theme = self.theme;
         let summary = header_summary(
             &status_line(&self.phase, &self.status),

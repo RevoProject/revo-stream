@@ -14,7 +14,7 @@ use gpui::RenderImage;
 
 use crate::services::AnyBackend;
 #[cfg(feature = "obs-backend")]
-use crate::services::{capture_preview_frame, preview_frame_image};
+use crate::services::{capture_preview_frame, capture_scene_frame, preview_frame_image};
 
 use crate::{
     actions::{
@@ -728,6 +728,11 @@ pub struct Workspace {
     /// Studio-mode Preview column frame (the preview scene, not program).
     #[cfg(feature = "obs-backend")]
     studio_preview_frame: Option<std::sync::Arc<RenderImage>>,
+    #[cfg(feature = "obs-backend")]
+    frame_retirement: crate::components::frame_retirement::FrameRetirement,
+    /// Display scale measured on the last render.
+    #[cfg(feature = "obs-backend")]
+    preview_scale: f32,
     /// Measured preview container bounds for the aspect-correct frames.
     #[cfg(feature = "obs-backend")]
     preview_container_sizes: PreviewContainerSizes,
@@ -939,6 +944,7 @@ impl Workspace {
             studio_mode: false,
             rename_draft: None,
             thumbnails: Default::default(),
+            retirement: Default::default(),
             thumbnail_cursor: 0,
             studio_duration_ms: "300".into(),
             studio_duration_field: crate::components::editable_text::CaretField::default(),
@@ -1141,6 +1147,10 @@ impl Workspace {
             preview_frame: None,
             #[cfg(feature = "obs-backend")]
             studio_preview_frame: None,
+            #[cfg(feature = "obs-backend")]
+            frame_retirement: Default::default(),
+            #[cfg(feature = "obs-backend")]
+            preview_scale: 1.0,
             #[cfg(feature = "obs-backend")]
             preview_container_sizes: PreviewContainerSizes {
                 program: std::rc::Rc::new(std::cell::Cell::new(None)),
@@ -1617,6 +1627,27 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Pixels the program preview (and the equally sized studio column) can
+    /// show at the configured quality.
+    #[cfg(feature = "obs-backend")]
+    fn preview_request_size(&self, studio: bool) -> (u32, u32) {
+        let sizes = &self.preview_container_sizes;
+        let container = if studio {
+            &sizes.studio_program
+        } else {
+            &sizes.program
+        };
+        let shown = container.get().map_or((960., 540.), |size| {
+            (f32::from(size.width), f32::from(size.height))
+        });
+        let quality = self
+            .state
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.preview_quality.as_deref());
+        crate::services::preview_request_size(shown, self.preview_scale, quality)
+    }
+
     #[cfg(feature = "obs-backend")]
     /// Bounded preview loop: every 150 ms captures the live scene output on
     /// the backend worker (blocking `service.call` is backgrounded by the
@@ -1634,12 +1665,16 @@ impl Workspace {
                 .await;
             // Studio mode adds a second capture: the preview scene alongside
             // the program composite.
-            let (backend, preview_scene) = match workspace.update(cx, |workspace, cx| {
+            let (backend, preview_scene, size) = match workspace.update(cx, |workspace, cx| {
                 let (studio, scene) = {
                     let panel = workspace.scenes.read(cx);
                     (panel.studio_mode, panel.preview_scene.clone())
                 };
-                (workspace.backend.clone(), if studio { scene } else { None })
+                (
+                    workspace.backend.clone(),
+                    if studio { scene } else { None },
+                    workspace.preview_request_size(studio),
+                )
             }) {
                 Ok(value) => value,
                 Err(_) => return,
@@ -1647,7 +1682,7 @@ impl Workspace {
             let backend_for_program = backend.clone();
             let program = cx
                 .background_executor()
-                .spawn(async move { capture_preview_frame(&backend_for_program, None) })
+                .spawn(async move { capture_scene_frame(&backend_for_program, size) })
                 .await;
             let program = program.ok().and_then(preview_frame_image);
             let studio_preview = match &preview_scene {
@@ -1656,7 +1691,7 @@ impl Workspace {
                     let backend = backend.clone();
                     let frame = cx
                         .background_executor()
-                        .spawn(async move { capture_preview_frame(&backend, Some(&scene)) })
+                        .spawn(async move { capture_preview_frame(&backend, Some(&scene), size) })
                         .await;
                     frame.ok().and_then(preview_frame_image)
                 }
@@ -1695,7 +1730,7 @@ impl Workspace {
                 let png = cx
                     .background_executor()
                     .spawn(async move {
-                        crate::services::obs::capture_source_frame(&backend, &scene_name)
+                        capture_preview_frame(&backend, Some(&scene_name), SCENE_THUMBNAIL_SIZE)
                             .ok()
                             .and_then(preview_frame_image)
                     })
@@ -4328,6 +4363,10 @@ impl Workspace {
 
 /// Scene thumbnails refresh one panel preview per 16 preview ticks
 /// (~2.4 s round-robin) — deliberately slower than the live loop.
+/// Pixels requested for the 72x40 scene thumbnails, sharp up to 2x displays.
+#[cfg(feature = "obs-backend")]
+const SCENE_THUMBNAIL_SIZE: (u32, u32) = (160, 90);
+
 #[cfg(feature = "obs-backend")]
 const SCENE_THUMBNAIL_EVERY_TICKS: u64 = 16;
 
@@ -4351,6 +4390,12 @@ const PREVIEW_COLUMN_LABEL_RESERVE_PX: f32 = 20.;
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let mode = LayoutMode::for_width(f32::from(window.viewport_size().width));
+        #[cfg(feature = "obs-backend")]
+        {
+            self.preview_scale = window.scale_factor();
+            let shown = self.preview_frame.iter().chain(&self.studio_preview_frame);
+            self.frame_retirement.rendered(shown, window);
+        }
 
         if !self.state.booted {
             // Boot splash: port of the Svelte startup screen — brand mark in

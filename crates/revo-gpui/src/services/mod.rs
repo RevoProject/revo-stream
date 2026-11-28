@@ -12,7 +12,7 @@ pub use engine::EngineClient;
 pub use mock::MockBackendRuntime;
 #[cfg(feature = "obs-backend")]
 pub use obs::{
-    capture_preview_frame, capture_source_frame, decode_png_data_uri, interact_close_session,
+    capture_preview_frame, capture_scene_frame, decode_png_data_uri, interact_close_session,
     interact_dispatch_key, interact_dispatch_mouse, interact_frame_png, interact_reapply,
     open_interaction_session, UI_PREVIEW_INTERVAL_MS,
 };
@@ -37,6 +37,27 @@ pub fn preview_frame_image(
     Some(std::sync::Arc::new(gpui::RenderImage::new(vec![
         image::Frame::new(buffer),
     ])))
+}
+
+/// Pixels to request for a preview shown in a `width` x `height` box (logical
+/// pixels) at the configured quality. Rounded up to a multiple of 16 so dragging
+/// a splitter does not reallocate render targets on every pixel.
+pub fn preview_request_size(
+    (width, height): (f32, f32),
+    scale: f32,
+    quality: Option<&str>,
+) -> (u32, u32) {
+    let (max_width, max_height) = match quality {
+        Some("very_low") => (640, 360),
+        Some("low") => (854, 480),
+        Some("high") => (3840, 2160),
+        _ => (1280, 720),
+    };
+    let pixels = |logical: f32, limit: u32| {
+        let wanted = (logical * scale).ceil().clamp(16.0, 8192.0) as u32;
+        (wanted.div_ceil(16) * 16).min(limit)
+    };
+    (pixels(width, max_width), pixels(height, max_height))
 }
 
 /// One forwarded mouse interaction for a browser source, mirroring the
@@ -398,6 +419,22 @@ pub fn fetch_source_devices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_requests_follow_the_display_and_the_quality_limit() {
+        assert_eq!(preview_request_size((600., 337.), 1., None), (608, 352));
+        assert_eq!(preview_request_size((600., 337.), 2., None), (1200, 688));
+        assert_eq!(preview_request_size((1920., 1080.), 1., None), (1280, 720));
+        assert_eq!(
+            preview_request_size((1920., 1080.), 1., Some("very_low")),
+            (640, 360)
+        );
+        assert_eq!(
+            preview_request_size((1920., 1080.), 2., Some("high")),
+            (3840, 2160)
+        );
+        assert_eq!(preview_request_size((0., 0.), 1., None), (16, 16));
+    }
 
     #[test]
     fn device_param_keys_mirror_the_svelte_source_type_mapping() {

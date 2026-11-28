@@ -166,7 +166,9 @@ pub fn capture_png(
     let dir = CaptureDirectory(
         std::env::temp_dir().join(format!("revo-browser-{}", uuid::Uuid::new_v4())),
     );
-    std::fs::create_dir(&dir.0).map_err(|e| format!("create browser capture directory: {e}"))?;
+    std::fs::create_dir(&dir.0)
+        .and_then(|()| super::browser_interact::create_private_dir(&dir.0))
+        .map_err(|e| format!("create browser capture directory: {e}"))?;
     let path = dir.0.join("frame.png");
     let mut cmd = Command::new(binary);
     // App/Nix library overrides belong to libobs, not a separately packaged browser.

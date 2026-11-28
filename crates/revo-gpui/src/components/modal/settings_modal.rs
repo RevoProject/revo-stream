@@ -2142,20 +2142,6 @@ impl SettingsModal {
                         SettingsDraft::toggle_obs_vst,
                         cx,
                     ))
-                    .child(self.toggle_row(
-                        "Load obs-websocket module (remote control API)",
-                        self.draft.bool_value(|s| s.obs_websocket_enabled),
-                        "toggle-websocket",
-                        SettingsDraft::toggle_obs_websocket,
-                        cx,
-                    ))
-                    .child(self.field_row(
-                        window,
-                        "obs-websocket password (port 4455, applies on OBS restart)",
-                        settings.obs_websocket_password.as_deref().unwrap_or(""),
-                        TextField::ObsWebsocketPassword,
-                        cx,
-                    ))
                     .child(self.group_label("Preview and encoding"))
                     .child(self.cycle_row(
                         "Preview quality",

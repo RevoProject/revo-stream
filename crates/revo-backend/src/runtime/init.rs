@@ -169,44 +169,53 @@ fn linux_library_available(name: &str) -> bool {
     }
 }
 
-// obs-websocket reads its settings from the frontend global config
-// (global.ini, section [obs-websocket]). The module loads them when
-// obs_init_module runs, so the file must be updated before module loading.
-// Passwords live in plaintext inside the INI file, same as OBS Studio does.
-fn write_websocket_config(conf_dir: &std::path::Path, password: &str) -> Result<(), String> {
+/// Removes the `[obs-websocket]` section earlier versions wrote, password
+/// included. The module is never loaded, so the section only exposed a secret.
+fn remove_websocket_config(conf_dir: &std::path::Path) -> Result<(), String> {
     let path = conf_dir.join("global.ini");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-
-    let mut out: Vec<String> = Vec::new();
-    let mut in_websocket_section = false;
-    for line in existing.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_websocket_section = trimmed.eq_ignore_ascii_case("[obs-websocket]");
-            if in_websocket_section {
-                continue;
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(existing) => existing,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    let mut in_section = false;
+    let mut found = false;
+    let kept: Vec<&str> = existing
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            if line.starts_with('[') && line.ends_with(']') {
+                in_section = line.eq_ignore_ascii_case("[obs-websocket]");
+                found |= in_section;
             }
-        }
-        if !in_websocket_section {
-            out.push(line.to_string());
-        }
+            !in_section
+        })
+        .collect();
+    if !found {
+        return Ok(());
     }
-    while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
-        out.pop();
-    }
-
-    let password = password.trim().replace(['\r', '\n'], "");
-    out.push(String::new());
-    out.push("[obs-websocket]".to_string());
-    out.push("ServerEnabled=true".to_string());
-    out.push("ServerPort=4455".to_string());
-    out.push(format!("AuthRequired={}", !password.is_empty()));
-    if !password.is_empty() {
-        out.push(format!("ServerPassword={password}"));
-    }
-
-    crate::utils::atomic::write(&path, format!("{}\n", out.join("\n")))
+    crate::utils::atomic::write(&path, format!("{}\n", kept.join("\n").trim_end()))
         .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+#[test]
+fn stored_websocket_password_is_removed() {
+    let dir = std::env::temp_dir().join(format!("revo-ws-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    remove_websocket_config(&dir).unwrap();
+    let ini = dir.join("global.ini");
+    std::fs::write(
+        &ini,
+        "[A]\nx=1\n\n[obs-websocket]\nServerPassword=s\n[B]\ny=2\n",
+    )
+    .unwrap();
+    remove_websocket_config(&dir).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&ini).unwrap(),
+        "[A]\nx=1\n\n[B]\ny=2\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 pub fn start_with_platform(
@@ -244,8 +253,6 @@ pub fn start_with_platform(
     }
 
     let mut obs_vst_enabled = false;
-    let mut obs_websocket_enabled = false;
-    let mut obs_websocket_password = String::new();
     let mut built_in_browser_enabled = false;
     if let Ok(settings) = crate::settings::core::settings_get() {
         let pref = settings
@@ -266,8 +273,6 @@ pub fn start_with_platform(
             _ => crate::VideoEncoderPreference::Hardware,
         };
         obs_vst_enabled = settings.obs_vst_enabled.unwrap_or(false);
-        obs_websocket_enabled = settings.obs_websocket_enabled.unwrap_or(false);
-        obs_websocket_password = settings.obs_websocket_password.unwrap_or_default();
         built_in_browser_enabled = settings.built_in_browser_enabled.unwrap_or(false);
     }
     crate::sources::browser::set_enabled(built_in_browser_enabled);
@@ -456,10 +461,8 @@ pub fn start_with_platform(
         }
     }
 
-    if obs_websocket_enabled {
-        if let Err(err) = write_websocket_config(&conf_dir, &obs_websocket_password) {
-            eprintln!("[websocket] config write failed: {err}");
-        }
+    if let Err(err) = remove_websocket_config(&conf_dir) {
+        eprintln!("[websocket] stale config not removed: {err}");
     }
 
     unsafe {
@@ -584,10 +587,6 @@ pub fn start_with_platform(
                 }
                 let normalized_name = module.name.to_lowercase();
 
-                if normalized_name.contains("obs-websocket") && !obs_websocket_enabled {
-                    eprintln!("[plugins] obs-websocket disabled in settings (enable in Settings -> Other)");
-                    continue;
-                }
                 if normalized_name.contains("obs-vst") && !obs_vst_enabled {
                     eprintln!(
                         "[plugins] obs-vst disabled in settings (enable in Settings -> Other)"

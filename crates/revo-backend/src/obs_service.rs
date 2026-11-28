@@ -29,6 +29,9 @@ use crate::ObsRuntime;
 
 pub const PREVIEW_CAPTURE_INTERVAL_MS: u64 = 150;
 
+/// Box pushed frames fit in until the client reports its display size.
+const DEFAULT_PREVIEW_SIZE: (u32, u32) = (1280, 720);
+
 /// Scene edits settle this long before the collection is written.
 const AUTOSAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -108,6 +111,8 @@ pub struct ObsBackendRuntime {
     studio_mode: bool,
     realtime_refresh: bool,
     preview_resolution_requests: u64,
+    /// Box pushed preview frames must fit in.
+    pub(crate) preview_size: (u32, u32),
     /// When the oldest unsaved scene edit happened.
     collection_dirty_since: Option<std::time::Instant>,
     /// Cleared when a saved collection could neither be restored nor copied
@@ -142,6 +147,7 @@ impl ObsBackendRuntime {
             studio_mode: false,
             realtime_refresh: true,
             preview_resolution_requests: 0,
+            preview_size: DEFAULT_PREVIEW_SIZE,
             collection_dirty_since: None,
             autosave_allowed: true,
             plugin_modules: HashMap::new(),
@@ -219,11 +225,12 @@ impl ObsBackendRuntime {
     pub fn capture_preview_frame(
         &mut self,
         source_id: Option<&str>,
+        max_size: Option<(u32, u32)>,
     ) -> Result<Arc<crate::runtime::preview::CapturedPreviewFrame>, BackendError> {
         let capture = crate::runtime::preview::capture_screenshot(
             &mut self.runtime,
-            None,
-            None,
+            max_size.map(|(width, _)| width),
+            max_size.map(|(_, height)| height),
             source_id.map(str::to_owned),
             0,
         )

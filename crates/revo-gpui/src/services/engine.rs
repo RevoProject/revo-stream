@@ -123,6 +123,8 @@ struct Connection {
     child: Mutex<Option<Child>>,
     /// Starts at 1: id 0 marks pushed preview frames.
     next_request_id: AtomicU64,
+    /// Size last announced for pushed frames.
+    preview_size: Mutex<Option<(u32, u32)>>,
 }
 
 impl Connection {
@@ -153,6 +155,7 @@ impl Connection {
             inbound,
             child: Mutex::new(child),
             next_request_id: AtomicU64::new(1),
+            preview_size: Mutex::new(None),
         })
     }
 
@@ -286,24 +289,50 @@ impl EngineClient {
         })
     }
 
-    /// Captures one preview frame as raw RGBA. Without a `source_id` the
-    /// newest engine-pushed scene frame is taken first; only an empty slot
-    /// issues a capture request. The engine answers with a binary frame, so no
-    /// PNG encode or base64 expansion happens anywhere on this path.
+    /// Newest pushed scene frame as raw RGBA. `max_size` is announced to the
+    /// engine whenever it changes, so it captures no more pixels than are
+    /// shown; only an empty slot issues a capture request.
+    pub fn capture_scene_frame(
+        &mut self,
+        max_size: (u32, u32),
+    ) -> Result<PreviewFrame, BackendError> {
+        {
+            let mut announced = lock(&self.connection.preview_size);
+            if *announced != Some(max_size) {
+                self.connection.send(&UiToEngine::SetPreviewSize {
+                    width: max_size.0,
+                    height: max_size.1,
+                })?;
+                *announced = Some(max_size);
+            }
+        }
+        if let Some(frame) = lock(&self.connection.inbound.preview_frame).take() {
+            return Ok(frame);
+        }
+        self.request_frame(None, max_size)
+    }
+
+    /// Captures one source or scene as raw RGBA; `None` captures the scene
+    /// output without taking the frame pushed for the workspace.
     pub fn capture_preview_frame(
         &mut self,
         source_id: Option<&str>,
+        max_size: (u32, u32),
     ) -> Result<PreviewFrame, BackendError> {
-        if source_id.is_none() {
-            if let Some(frame) = lock(&self.connection.inbound.preview_frame).take() {
-                return Ok(frame);
-            }
-        }
+        self.request_frame(source_id, max_size)
+    }
+
+    fn request_frame(
+        &self,
+        source_id: Option<&str>,
+        max_size: (u32, u32),
+    ) -> Result<PreviewFrame, BackendError> {
         let reply =
             self.connection
                 .request(QUERY_TIMEOUT, |request_id| UiToEngine::PreviewFrameOnce {
                     request_id,
                     source_id: source_id.map(str::to_owned),
+                    max_size: Some(max_size),
                 })?;
         match reply {
             Reply::Preview(frame) => Ok(frame),
@@ -776,13 +805,18 @@ mod tests {
     }
 
     #[test]
-    fn preview_capture_takes_the_newest_pushed_frame_without_a_request() {
+    fn scene_frames_come_from_the_push_slot_and_sizes_are_announced_once() {
         let (mut client, mut stub) = client_and_stub();
-        stub.preview(&PreviewFrame::new(2, 2, vec![9; 16]));
-        wait_for_push(&client);
-        let frame = client.capture_preview_frame(None).expect("pushed frame");
-        assert_eq!((frame.width, frame.height), (2, 2));
+        for size in [(640, 368), (640, 368), (800, 464)] {
+            stub.preview(&PreviewFrame::new(2, 2, vec![9; 16]));
+            wait_for_push(&client);
+            let frame = client.capture_scene_frame(size).expect("pushed frame");
+            assert_eq!((frame.width, frame.height), (2, 2));
+        }
         assert_eq!(client.connection.next_request_id.load(Ordering::Relaxed), 1);
+        let announced = |width, height| UiToEngine::SetPreviewSize { width, height };
+        assert_eq!(stub.request(), announced(640, 368));
+        assert_eq!(stub.request(), announced(800, 464));
     }
 
     #[test]
@@ -798,7 +832,7 @@ mod tests {
             stub.preview(&PreviewFrame::new(2, 2, vec![5; 16]).with_request_id(request_id));
         });
         let frame = client
-            .capture_preview_frame(Some("camera"))
+            .capture_preview_frame(Some("camera"), (640, 360))
             .expect("correlated frame");
         assert_eq!((frame.width, frame.height), (2, 2));
         engine.join().unwrap();
@@ -814,7 +848,7 @@ mod tests {
             stub.send(&EngineToUi::PreviewUnavailable { request_id });
         });
         let error = client
-            .capture_preview_frame(Some("camera"))
+            .capture_preview_frame(Some("camera"), (640, 360))
             .expect_err("missing frame errors");
         assert!(error.to_string().contains("no frame captured"));
         engine.join().unwrap();

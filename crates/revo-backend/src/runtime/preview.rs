@@ -271,10 +271,15 @@ pub fn capture_screenshot(
             _ => (canvas_w.max(160).min(7680), canvas_h.max(90).min(4320)),
         }
     } else {
-        (
+        let requested = (
             width.unwrap_or(640).max(160).min(3840),
             height.unwrap_or(360).max(90).min(2160),
-        )
+        );
+        // A source fills its box as far as its own aspect ratio allows.
+        match source_dimensions(render_source) {
+            Some(base) => fit_box(base, requested),
+            None => requested,
+        }
     };
     let capture_seq = {
         runtime.preview_frame_seq = runtime.preview_frame_seq.wrapping_add(1);
@@ -305,8 +310,10 @@ pub fn capture_screenshot(
             crate::logging::trace::step("preview-loop", "request:capture-failed");
             // Keep the last good frame instead of an error so the UI does not
             // flash or lose the preview on transient render failures.
-            if !capture_scene_output
-                || runtime.last_preview_frame_generation == runtime.scene_generation
+            // The retained frame is the scene's: it must never stand in for a
+            // single source.
+            if capture_scene_output
+                && runtime.last_preview_frame_generation == runtime.scene_generation
             {
                 if let Some(frame) = runtime.last_preview_frame.clone() {
                     crate::with_preview_stats(|stats| stats.stale_returns += 1);
@@ -373,6 +380,9 @@ pub fn publish_screenshot(
             generation_invalidated = true;
             crate::with_preview_stats(|stats| stats.stale_discards += 1);
             crate::logging::trace::step("preview-loop", "request:generation-discarded");
+        } else if !capture_scene_output {
+            // Single-source captures are not the scene; freezing or falling
+            // back to one would show the wrong picture.
         } else if capture_seq >= runtime.last_preview_frame_seq {
             runtime.last_preview_frame = Some(Arc::clone(frame));
             runtime.last_preview_frame_generation = capture_generation;
@@ -518,7 +528,7 @@ mod preview_tests {
     use base64::Engine as _;
     use image::GenericImageView;
 
-    use super::{encode_screenshot, CapturedPreviewFrame};
+    use super::{encode_screenshot, fit_box, publish_screenshot, CapturedPreviewFrame};
 
     #[test]
     fn encoded_preview_frame_is_a_png_data_uri() {
@@ -557,6 +567,27 @@ mod preview_tests {
     fn frame_payload_length_must_match_dimensions() {
         let frame = CapturedPreviewFrame::from_parts(2, 2, vec![0; 4]);
         assert!(frame.validate().is_err());
+    }
+
+    #[test]
+    fn fitting_keeps_the_aspect_ratio_and_never_upscales() {
+        assert_eq!(fit_box((1920, 1080), (640, 640)), (640, 360));
+        assert_eq!(fit_box((7680, 4320), (1280, 720)), (1280, 720));
+        assert_eq!(fit_box((320, 240), (1920, 1080)), (320, 240));
+        assert_eq!(fit_box((1, 4000), (160, 90)), (1, 90));
+    }
+
+    #[test]
+    fn single_source_captures_never_replace_the_retained_scene_frame() {
+        let mut runtime = crate::ObsRuntime::default();
+        let frame =
+            |value| std::sync::Arc::new(CapturedPreviewFrame::from_parts(1, 1, vec![value; 4]));
+        publish_screenshot(&mut runtime, 1, 0, true, Some(&frame(1)));
+        publish_screenshot(&mut runtime, 2, 0, false, Some(&frame(2)));
+        let retained = runtime.last_preview_frame.clone().unwrap();
+        assert_eq!(retained.pixels(), &[1; 4]);
+        publish_screenshot(&mut runtime, 3, 0, true, Some(&frame(3)));
+        assert_eq!(runtime.last_preview_frame.unwrap().pixels(), &[3; 4]);
     }
 
     #[test]
@@ -616,6 +647,31 @@ pub fn ensure_preview_renderer(
     Ok(())
 }
 
+fn source_dimensions(source: *mut revo_lib::obs::obs_source) -> Option<(u32, u32)> {
+    if source.is_null() {
+        return None;
+    }
+    // SAFETY: callers pass a source they keep alive for the capture.
+    let (width, height) = unsafe {
+        (
+            revo_lib::obs::obs_source_get_width(source),
+            revo_lib::obs::obs_source_get_height(source),
+        )
+    };
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// Largest size with the aspect ratio of `base` inside `limit`, never upscaled.
+fn fit_box(base: (u32, u32), limit: (u32, u32)) -> (u32, u32) {
+    let scale = (limit.0 as f64 / base.0 as f64)
+        .min(limit.1 as f64 / base.1 as f64)
+        .min(1.0);
+    (
+        ((base.0 as f64 * scale).round() as u32).max(1),
+        ((base.1 as f64 * scale).round() as u32).max(1),
+    )
+}
+
 pub fn capture_view_pixels(
     runtime: &mut crate::ObsRuntime,
     width: u32,
@@ -625,6 +681,10 @@ pub fn capture_view_pixels(
     let mut pixels: Vec<u8> = Vec::new();
     let mut width = width;
     let mut height = height;
+    // The view draws in source coordinates: projecting them, instead of the
+    // output size, is what scales the picture rather than cropping it.
+    let (base_width, base_height) = source_dimensions(render_source).unwrap_or((width, height));
+    let (base_width, base_height) = (base_width as f32, base_height as f32);
 
     unsafe {
         revo_lib::obs::obs_view_set_source(runtime.preview_view, 0, render_source);
@@ -645,7 +705,7 @@ pub fn capture_view_pixels(
             && revo_lib::obs::gs_texrender_begin(runtime.preview_texrender, width, height)
         {
             clear_current_render_target();
-            revo_lib::obs::gs_ortho(0.0, width as f32, 0.0, height as f32, -100.0, 100.0);
+            revo_lib::obs::gs_ortho(0.0, base_width, 0.0, base_height, -100.0, 100.0);
             revo_lib::obs::obs_view_render(runtime.preview_view);
             revo_lib::obs::gs_texrender_end(runtime.preview_texrender);
             crate::logging::trace::step("preview-capture", "obs_view_render:done");
@@ -671,7 +731,7 @@ pub fn capture_view_pixels(
                 && revo_lib::obs::gs_texrender_begin(runtime.preview_texrender, width, height)
             {
                 clear_current_render_target();
-                revo_lib::obs::gs_ortho(0.0, width as f32, 0.0, height as f32, -100.0, 100.0);
+                revo_lib::obs::gs_ortho(0.0, base_width, 0.0, base_height, -100.0, 100.0);
                 revo_lib::obs::obs_view_render(runtime.preview_view);
                 revo_lib::obs::gs_texrender_end(runtime.preview_texrender);
                 crate::logging::trace::step("preview-capture", "obs_view_render:retry-done");

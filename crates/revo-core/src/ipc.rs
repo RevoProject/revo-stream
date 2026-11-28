@@ -258,7 +258,13 @@ pub enum UiToEngine {
     PreviewFrameOnce {
         request_id: u64,
         source_id: Option<String>,
+        /// Box the frame must fit in, keeping its aspect ratio.
+        #[serde(default)]
+        max_size: Option<(u32, u32)>,
     },
+    /// Box every pushed scene frame must fit in from now on. Frames are never
+    /// upscaled past the canvas.
+    SetPreviewSize { width: u32, height: u32 },
     /// Open the browser-interaction CDP session for one source.
     InteractOpen { request_id: u64, source_id: String },
     /// Capture the newest browser-source frame; answered with

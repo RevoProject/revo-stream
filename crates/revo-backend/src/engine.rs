@@ -23,6 +23,9 @@ use crate::runtime::preview::CapturedPreviewFrame;
 /// Requests parsed but not yet executed.
 const REQUEST_QUEUE: usize = 64;
 
+/// How often idle browser sessions are looked for.
+const BROWSER_REAP_INTERVAL: Duration = Duration::from_secs(30);
+
 /// Set by the termination-signal handler; polled between requests.
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -109,8 +112,13 @@ fn run_loop(
     let interval = Duration::from_millis(PREVIEW_CAPTURE_INTERVAL_MS);
     // An absolute deadline: requests delay a frame, they never cancel it.
     let mut next_preview = Instant::now() + interval;
+    let mut next_reap = Instant::now() + BROWSER_REAP_INTERVAL;
     while !STOP_REQUESTED.load(Ordering::Acquire) {
         backend.autosave_if_due();
+        if Instant::now() >= next_reap {
+            crate::sources::browser_interact::reap_idle();
+            next_reap = Instant::now() + BROWSER_REAP_INTERVAL;
+        }
         let wait = next_preview.saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             match requests.recv_timeout(wait) {
@@ -166,11 +174,21 @@ fn apply_request(
             };
             writer.send(&reply)?;
         }
+        UiToEngine::SetPreviewSize { width, height } => {
+            backend.preview_size = (width, height);
+        }
         UiToEngine::PreviewFrameOnce {
             request_id,
             source_id,
+            max_size,
         } => {
-            let frame = backend.capture_preview_frame(source_id.as_deref()).ok();
+            let frame = {
+                // Without a limit a scene would be captured at canvas size,
+                // which an 8K canvas makes too large to send.
+                let limit = max_size.unwrap_or(backend.preview_size);
+                backend.capture_preview_frame(source_id.as_deref(), Some(limit))
+            }
+            .ok();
             // A frame the protocol cannot carry is reported, not sent: it
             // must not cost the connection.
             let sent = frame.is_some_and(|frame| writer.reply_preview(request_id, frame).is_ok());
@@ -387,7 +405,7 @@ fn push_preview_frame(writer: &FrameWriter, backend: &mut ObsBackendRuntime) {
     if !backend.runtime.initialized || writer.preview_pending() {
         return;
     }
-    if let Ok(frame) = backend.capture_preview_frame(None) {
+    if let Ok(frame) = backend.capture_preview_frame(None, Some(backend.preview_size)) {
         // Refusals (oversized canvas, closing connection) only cost this frame.
         let _ = writer.push_preview(frame as Arc<dyn PreviewPixels>);
     }
@@ -465,6 +483,7 @@ mod tests {
         client.send(&UiToEngine::PreviewFrameOnce {
             request_id: 3,
             source_id: None,
+            max_size: None,
         });
         assert_eq!(
             client.read(),
@@ -539,6 +558,7 @@ mod tests {
             client.send(&UiToEngine::PreviewFrameOnce {
                 request_id,
                 source_id: Some("missing".into()),
+                max_size: None,
             });
         }
         for request_id in 1..=20_000 {

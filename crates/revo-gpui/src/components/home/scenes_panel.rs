@@ -35,6 +35,7 @@ pub struct ScenesPanel {
     /// Tiny per-scene preview frames (Svelte `.scene-thumb` parity); filled
     /// by the workspace's slow round-robin capture loop.
     pub thumbnails: HashMap<String, Arc<RenderImage>>,
+    pub retirement: crate::components::frame_retirement::FrameRetirement,
     /// Round-robin cursor for the thumbnail refresh cycle.
     pub thumbnail_cursor: usize,
     /// Studio-mode transition duration draft, in ms (§19.2).
@@ -138,6 +139,10 @@ impl ScenesPanel {
 
     /// Stores one decoded scene thumbnail.
     pub fn set_thumbnail(&mut self, scene: &str, image: Arc<RenderImage>) {
+        // Renamed and removed scenes must not keep their picture alive.
+        let scenes = &self.scenes;
+        self.thumbnails
+            .retain(|name, _| scenes.iter().any(|scene| scene.name == *name));
         self.thumbnails.insert(scene.to_owned(), image);
     }
 
@@ -372,6 +377,7 @@ impl ScenesPanel {
 
 impl Render for ScenesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.retirement.rendered(self.thumbnails.values(), window);
         let mut list = div().flex().flex_col().gap_1();
         for scene in self.scenes.clone() {
             let preview = self.studio_mode && self.preview_scene.as_deref() == Some(&scene.name);
@@ -581,6 +587,7 @@ mod tests {
             studio_mode: true,
             rename_draft: None,
             thumbnails: Default::default(),
+            retirement: Default::default(),
             thumbnail_cursor: 0,
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
@@ -608,6 +615,7 @@ mod tests {
             studio_mode: true,
             rename_draft: None,
             thumbnails: Default::default(),
+            retirement: Default::default(),
             thumbnail_cursor: 0,
             studio_duration_ms: String::new(),
             studio_duration_field: CaretField::default(),
@@ -640,6 +648,7 @@ mod tests {
             studio_mode: true,
             rename_draft: None,
             thumbnails: Default::default(),
+            retirement: Default::default(),
             thumbnail_cursor: 0,
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
@@ -672,6 +681,7 @@ mod tests {
             studio_mode: false,
             rename_draft: None,
             thumbnails: Default::default(),
+            retirement: Default::default(),
             thumbnail_cursor: 0,
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
@@ -708,6 +718,7 @@ mod tests {
             studio_mode: false,
             rename_draft: Some(("A".into(), "  B  ".into())),
             thumbnails: Default::default(),
+            retirement: Default::default(),
             thumbnail_cursor: 0,
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
@@ -730,6 +741,7 @@ mod tests {
             studio_mode: false,
             rename_draft: None,
             thumbnails: Default::default(),
+            retirement: Default::default(),
             thumbnail_cursor: 0,
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
@@ -769,6 +781,7 @@ mod tests {
             studio_mode: false,
             rename_draft: None,
             thumbnails: Default::default(),
+            retirement: Default::default(),
             thumbnail_cursor: 0,
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),

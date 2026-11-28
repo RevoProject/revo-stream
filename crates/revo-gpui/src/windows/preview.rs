@@ -62,6 +62,9 @@ pub fn initial_status(backend: &AnyBackend) -> String {
 pub struct PreviewWindow {
     pub source_id: Option<String>,
     pub frame_image: Option<Arc<RenderImage>>,
+    retirement: crate::components::frame_retirement::FrameRetirement,
+    /// Pixels the frame area can show, measured on the last render.
+    frame_size: (u32, u32),
     pub frame_state: PreviewFrameState,
     pub status: String,
     pub theme: RevoTheme,
@@ -76,6 +79,8 @@ impl PreviewWindow {
         let mut window = Self {
             source_id,
             frame_image: None,
+            retirement: Default::default(),
+            frame_size: (1280, 720),
             frame_state: PreviewFrameState::Waiting,
             status: initial_status(&backend),
             theme,
@@ -96,11 +101,16 @@ impl PreviewWindow {
                 cx.background_executor()
                     .timer(Duration::from_millis(PREVIEW_POLL_INTERVAL_MS))
                     .await;
+                let Ok(size) = window.read_with(cx, |window, _| window.frame_size) else {
+                    return;
+                };
                 let backend = backend.clone();
                 let source_id = source_id.clone();
                 let captured = cx
                     .background_executor()
-                    .spawn(async move { capture_preview_frame(&backend, source_id.as_deref()) })
+                    .spawn(
+                        async move { capture_preview_frame(&backend, source_id.as_deref(), size) },
+                    )
                     .await;
                 let alive = window
                     .update(cx, |window, cx| window.apply_capture(captured, cx))
@@ -131,7 +141,8 @@ impl PreviewWindow {
     ) {
         match captured {
             Ok(frame) => {
-                self.frame_image = preview_frame_image(frame);
+                // Keep the last good frame when one cannot be converted.
+                self.frame_image = preview_frame_image(frame).or(self.frame_image.take());
                 self.frame_state = advance_frame_state(Ok(()));
                 self.status = "Live preview".into();
             }
@@ -152,7 +163,14 @@ pub fn status_line(status: &str, frame_state: &PreviewFrameState) -> String {
 }
 
 impl Render for PreviewWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.retirement.rendered(&self.frame_image, window);
+        let viewport = window.viewport_size();
+        self.frame_size = crate::services::preview_request_size(
+            (f32::from(viewport.width), f32::from(viewport.height)),
+            window.scale_factor(),
+            Some("high"),
+        );
         let theme = self.theme;
         let status_text = status_line(&self.status, &self.frame_state);
 

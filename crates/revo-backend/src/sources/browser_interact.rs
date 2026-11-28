@@ -5,14 +5,12 @@
 
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
-use std::net::TcpStream;
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::Message as WsMessage;
+
+use super::cdp;
 
 const SESSION_IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
 
@@ -69,7 +67,7 @@ pub fn debug_stats() -> serde_json::Value {
                         .ok()
                         .map(|last| now.duration_since(*last).as_millis() as u64)
                         .unwrap_or(0);
-                    serde_json::json!({ "source_id": source_id, "url": session.page_url,
+                    serde_json::json!({ "source_id": source_id, "url": session.page_url.lock().map(|url| url.clone()).unwrap_or_default(),
 					"viewport": session.viewport, "idle_ms": idle_ms, "latest_frame": frame_age_ms })
                 })
                 .collect::<Vec<_>>())
@@ -84,28 +82,13 @@ pub fn debug_stats() -> serde_json::Value {
     })
 }
 
-struct InteractProcess {
-    proc: Child,
-}
-
-impl Drop for InteractProcess {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.proc.id() as i32), libc::SIGKILL);
-        }
-        let _ = self.proc.kill();
-        let _ = self.proc.wait();
-    }
-}
-
 struct InteractSession {
-    _process: InteractProcess,
-    port: u16,
-    page_ws: Mutex<Option<tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>>>,
+    _process: cdp::BrowserProcess,
+    connection: Mutex<cdp::Connection>,
     next_id: Mutex<u64>,
     latest_frame: Mutex<Option<(Instant, Vec<u8>)>>,
-    page_url: String,
+    /// Configured URL the page was last sent to.
+    page_url: Mutex<String>,
     user_agent: String,
     css: String,
     js: String,
@@ -130,46 +113,14 @@ impl InteractSession {
     }
 
     fn rpc_inner(&self, request: &serde_json::Value) -> Result<Value, String> {
-        let mut guard = self
-            .page_ws
+        let mut connection = self
+            .connection
             .lock()
             .map_err(|_| "interact socket poisoned".to_string())?;
-        if guard.is_none() {
-            let ws = connect_page(self.port)
-                .ok_or_else(|| "interact page socket unavailable".to_string())?;
-            *guard = Some(ws);
-        }
-        let socket = guard.as_mut().ok_or("interact socket unavailable")?;
-        let payload = serde_json::to_string(request).map_err(|e| format!("cdp encode: {e}"))?;
-        socket
-            .send(WsMessage::Text(payload.into()))
-            .map_err(|e| format!("cdp send: {e}"))?;
+        connection.send(request)?;
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| "cdp response timeout".to_string())?;
-            match socket.get_ref() {
-                tungstenite::stream::MaybeTlsStream::Plain(tcp) => tcp
-                    .set_read_timeout(Some(remaining))
-                    .map_err(|e| format!("cdp timeout: {e}"))?,
-                _ => return Err("interact socket unsupported".to_string()),
-            }
-            let message = match socket.read() {
-                Ok(msg) => msg,
-                Err(tungstenite::Error::Io(err))
-                    if err.kind() == std::io::ErrorKind::WouldBlock
-                        || err.kind() == std::io::ErrorKind::TimedOut =>
-                {
-                    return Err("cdp response timeout".to_string());
-                }
-                Err(e) => return Err(format!("cdp read: {e}")),
-            };
-            let WsMessage::Text(data) = message else {
-                continue;
-            };
-            let value: Value =
-                serde_json::from_str(&data).map_err(|e| format!("cdp decode: {e}"))?;
+            let value = connection.receive(deadline)?;
             if value.get("method").and_then(|v| v.as_str()) == Some("Page.screencastFrame") {
                 let session_id = value
                     .pointer("/params/sessionId")
@@ -186,11 +137,11 @@ impl InteractSession {
                         }
                     }
                 }
-                let _ = socket.send(WsMessage::Text(
-					serde_json::json!({ "id": self.next_rpc_id(), "method": "Page.screencastFrameAck", "params": { "sessionId": session_id } })
-						.to_string()
-						.into(),
-				));
+                let _ = connection.send(&serde_json::json!({
+                    "id": self.next_rpc_id(),
+                    "method": "Page.screencastFrameAck",
+                    "params": { "sessionId": session_id }
+                }));
                 continue;
             }
             if value.get("id") == request.get("id") {
@@ -337,68 +288,6 @@ fn base64_decode(data: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("cdp screenshot decode: {e}"))
 }
 
-fn connect_page(port: u16) -> Option<tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>> {
-    let list = http_get_json(port, "/json/list")?;
-    let targets = list.as_array()?;
-    for target in targets.iter().rev() {
-        if target.get("type").and_then(|v| v.as_str()) != Some("page") {
-            continue;
-        }
-        let ws = target
-            .get("webSocketDebuggerUrl")
-            .and_then(|v| v.as_str())?;
-        let (socket, _response) = tungstenite::connect(ws).ok()?;
-        return Some(socket);
-    }
-    None
-}
-
-fn http_get_json(port: u16, path: &str) -> Option<Value> {
-    use std::io::Write;
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    let request =
-        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).ok()?;
-    let mut raw = Vec::new();
-    let mut reader = BufReader::new(stream);
-    loop {
-        let mut chunk = Vec::new();
-        match reader.read_until(b'\n', &mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => raw.extend_from_slice(&chunk),
-        }
-    }
-    let text = String::from_utf8_lossy(&raw);
-    let body = text
-        .split("\r\n\r\n")
-        .nth(1)
-        .or_else(|| text.split("\n\n").nth(1))?;
-    // Chunked transfer: strip chunk-size lines.
-    if text
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked")
-    {
-        let mut decoded = String::new();
-        let mut rest = body;
-        loop {
-            let Some(line_end) = rest.find("\r\n") else {
-                break;
-            };
-            let size = usize::from_str_radix(rest[..line_end].trim(), 16).unwrap_or(0);
-            if size == 0 {
-                break;
-            }
-            let start = line_end + 2;
-            let end = (start + size).min(rest.len());
-            decoded.push_str(&rest[start..end]);
-            rest = &rest[(end + 2).min(rest.len())..];
-        }
-        return serde_json::from_str(&decoded).ok();
-    }
-    serde_json::from_str(body.trim()).ok()
-}
-
 fn sessions() -> &'static Mutex<HashMap<String, Arc<InteractSession>>> {
     static SESSIONS: OnceLock<Mutex<HashMap<String, Arc<InteractSession>>>> = OnceLock::new();
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -438,9 +327,7 @@ fn ensure_session_inner(
         return Err("Browser Interaction is disabled in Experimental Future settings".to_string());
     }
     let url = url.trim().to_string();
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("browser source needs an http(s) URL".to_string());
-    }
+    let target = super::browser::validate_url(&url)?;
     reap_idle();
     let normalized_user_agent = user_agent.trim();
 
@@ -448,7 +335,10 @@ fn ensure_session_inner(
         let map = crate::logging::mutex_probe::probe_lock(sessions(), "interact.ensure_lookup")
             .map_err(|_| "interact sessions poisoned".to_string())?;
         if let Some(existing) = map.get(source_id) {
-            if existing.page_url != url
+            if existing
+                .page_url
+                .lock()
+                .map_or(true, |current| *current != url)
                 || existing.user_agent != normalized_user_agent
                 || existing.css != css
                 || existing.js != js
@@ -470,8 +360,7 @@ fn ensure_session_inner(
         .fold(0xcbf29ce484222325u64, |hash, byte| {
             (hash ^ byte as u64).wrapping_mul(0x100000001b3)
         });
-    let profile_dir = std::env::temp_dir().join(format!("revo-interact-{profile_hash:016x}"));
-    std::fs::create_dir_all(&profile_dir).map_err(|e| format!("create interact profile: {e}"))?;
+    let profile_dir = interact_profile_dir(profile_hash)?;
 
     let mut cmd = Command::new(&binary);
     cmd.env_remove("LD_LIBRARY_PATH")
@@ -481,8 +370,6 @@ fn ensure_session_inner(
             "--mute-audio",
             "--no-first-run",
             "--no-default-browser-check",
-            "--remote-debugging-port=0",
-            "--remote-allow-origins=*",
             "--hide-scrollbars",
             "--disable-frame-rate-limit",
             "--disable-gpu-vsync",
@@ -492,66 +379,18 @@ fn ensure_session_inner(
     if !user_agent.trim().is_empty() {
         cmd.arg(format!("--user-agent={}", user_agent.trim()));
     }
-    cmd.arg(&url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setpgid(0, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("launch interact browser: {e}"))?;
+    cmd.arg(&target);
+    let (process, connection) = cdp::launch(cmd)?;
     interact_stats(|stats| stats.ensure_launches += 1);
-
-    let stderr = child.stderr.take();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<u16>();
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let stop_flag_clone = stop_flag.clone();
-    let stderr_thread = std::thread::spawn(move || {
-        if let Some(stderr) = stderr {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                if stop_flag_clone.load(Ordering::Acquire) {
-                    break;
-                }
-                let Ok(line) = line else { break };
-                if let Some(port) = parse_devtools_port(&line) {
-                    let _ = ready_tx.send(port);
-                    break;
-                }
-            }
-        }
-    });
-
-    let port = match ready_rx.recv_timeout(Duration::from_secs(15)) {
-        Ok(port) => port,
-        Err(_) => {
-            let _ = child.kill();
-            return Err("interact browser did not expose a DevTools port".to_string());
-        }
-    };
-    stop_flag.store(true, Ordering::Release);
-    let _ = stderr_thread.join();
 
     std::thread::sleep(Duration::from_millis(400));
 
     let session = InteractSession {
-        _process: InteractProcess { proc: child },
-        port,
-        page_ws: Mutex::new(None),
+        _process: process,
+        connection: Mutex::new(connection),
         next_id: Mutex::new(0),
         latest_frame: Mutex::new(None),
-        page_url: url.clone(),
+        page_url: Mutex::new(url.clone()),
         user_agent: normalized_user_agent.to_string(),
         css: css.to_string(),
         js: js.to_string(),
@@ -569,12 +408,24 @@ fn ensure_session_inner(
     Ok(())
 }
 
-fn parse_devtools_port(line: &str) -> Option<u16> {
-    let marker = "DevTools listening on ws://127.0.0.1:";
-    let idx = line.find(marker)?;
-    let rest = &line[idx + marker.len()..];
-    let port_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    port_str.parse().ok()
+/// Profile of one interactive source: it holds cookies and logins, so it lives
+/// in the user's data directory and is readable by its owner only.
+fn interact_profile_dir(profile_hash: u64) -> Result<PathBuf, String> {
+    let dir = crate::settings::core::runtime_data_dir()?
+        .join("browser-profiles")
+        .join(format!("{profile_hash:016x}"));
+    create_private_dir(&dir).map_err(|e| format!("create interact profile: {e}"))?;
+    Ok(dir)
+}
+
+pub(super) fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 fn touch(source_id: &str) {
@@ -613,7 +464,7 @@ pub fn has_session(source_id: &str) -> bool {
 pub fn session_url(source_id: &str) -> Option<String> {
     let map = crate::logging::mutex_probe::probe_lock(sessions(), "interact.session_url").ok()?;
     let session = map.get(source_id)?;
-    Some(session.page_url.clone())
+    session.page_url.lock().ok().map(|url| url.clone())
 }
 
 pub fn dispatch_mouse(
@@ -705,7 +556,13 @@ pub fn navigate_session(source_id: &str, url: &str) -> Result<(), String> {
     let session = map
         .get(source_id)
         .ok_or_else(|| "no interact session".to_string())?;
-    session.navigate(url)
+    session.navigate(&super::browser::validate_url(url)?)?;
+    // Compared verbatim with the configured URL: without this the caller would
+    // reload the page on every frame.
+    if let Ok(mut current) = session.page_url.lock() {
+        *current = url.to_string();
+    }
+    Ok(())
 }
 
 pub fn close_session(source_id: &str) {
@@ -730,28 +587,45 @@ pub fn close_all() {
     }
 }
 
+/// Ends sessions nobody used for a while. Skipped while a session is busy: the
+/// engine loop calls this and must not wait for a browser.
 pub fn reap_idle() {
+    let Ok(mut map) = sessions().try_lock() else {
+        return;
+    };
     let now = Instant::now();
-    if let Ok(mut map) = crate::logging::mutex_probe::probe_lock(sessions(), "interact.reap_idle") {
-        let before = map.len();
-        map.retain(|_, session| {
-            let idle = session
-                .last_used
-                .lock()
-                .map(|last| now.duration_since(*last) < SESSION_IDLE_SHUTDOWN)
-                .unwrap_or(false);
-            idle
-        });
-        let reaped = before.saturating_sub(map.len()) as u64;
-        if reaped > 0 {
-            interact_stats(|stats| stats.reaped_sessions += reaped);
-        }
+    let idle: Vec<String> = map
+        .iter()
+        .filter(|(_, session)| {
+            session.last_used.lock().map_or(true, |last| {
+                now.duration_since(*last) >= SESSION_IDLE_SHUTDOWN
+            })
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    let reaped: Vec<_> = idle.iter().filter_map(|id| map.remove(id)).collect();
+    drop(map);
+    if !reaped.is_empty() {
+        interact_stats(|stats| stats.reaped_sessions += reaped.len() as u64);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    #[cfg(unix)]
+    fn profiles_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("revo-private-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        create_private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     #[ignore = "requires working Chromium installation; launches a real browser session"]
@@ -781,6 +655,7 @@ mod tests {
             }
         });
 
+        crate::sources::browser::set_enabled(true);
         ensure_session("test-interact", &url, "", "", "", (640, 360)).unwrap();
         let frame = frame_png("test-interact").unwrap();
         let image = image::load_from_memory(&frame).unwrap().to_rgba8();
@@ -846,6 +721,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(250));
         }
         assert!(changed, "click did not propagate into rendered page");
+        // Navigation must settle: the stored URL has to match the configured one.
+        let second = format!("{url}second");
+        navigate_session("test-interact", &second).unwrap();
+        assert_eq!(
+            session_url("test-interact").as_deref(),
+            Some(second.as_str())
+        );
+        assert!(navigate_session("test-interact", "file:///etc/passwd").is_err());
+        assert_eq!(
+            session_url("test-interact").as_deref(),
+            Some(second.as_str())
+        );
         done.store(true, Ordering::Release);
         server.join().unwrap();
         close_session("test-interact");

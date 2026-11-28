@@ -13,28 +13,40 @@ use revo_core::service::{BackendError, BackendService};
 
 pub use crate::services::engine::{EngineClient, UI_PREVIEW_INTERVAL_MS};
 
-/// Captures one preview frame as raw RGBA.
-///
-/// Without a `source_id` the current scene composite is captured (the
-/// workspace preview loop); with one, the matching source is captured
-/// individually (the preview auxiliary window). Runs through
-/// [`revo_core::service::BackendService::call`] on the backend worker
-/// thread: the engine round-trip blocks only the worker, never the GPUI
-/// foreground executor. The engine answers with a binary RGBA frame, so no
-/// PNG encode or base64 expansion happens on either side.
+/// Newest scene frame for the workspace preview, as raw RGBA no larger than
+/// `max_size`. Runs through [`revo_core::service::BackendService::call`] on the
+/// backend worker thread: the engine round-trip never blocks the GPUI
+/// foreground executor.
+pub fn capture_scene_frame(
+    backend: &super::AnyBackend,
+    max_size: (u32, u32),
+) -> Result<PreviewFrame, BackendError> {
+    match backend {
+        super::AnyBackend::Obs(service) => {
+            service.call(move |client: &mut EngineClient| client.capture_scene_frame(max_size))
+        }
+        super::AnyBackend::Mock(_) => Err(mock_has_no_frames()),
+    }
+}
+
+/// Captures one source or scene on request; `None` captures the scene output
+/// independently of the workspace preview (auxiliary window).
 pub fn capture_preview_frame(
     backend: &super::AnyBackend,
     source_id: Option<&str>,
+    max_size: (u32, u32),
 ) -> Result<PreviewFrame, BackendError> {
     let source_id = source_id.map(str::to_owned);
     match backend {
         super::AnyBackend::Obs(service) => service.call(move |client: &mut EngineClient| {
-            client.capture_preview_frame(source_id.as_deref())
+            client.capture_preview_frame(source_id.as_deref(), max_size)
         }),
-        super::AnyBackend::Mock(_) => Err(BackendError::Runtime(
-            "preview capture requires the obs backend".into(),
-        )),
+        super::AnyBackend::Mock(_) => Err(mock_has_no_frames()),
     }
+}
+
+fn mock_has_no_frames() -> BackendError {
+    BackendError::Runtime("preview capture requires the obs backend".into())
 }
 
 /// Fetches the engine process's libobs debug-log history over IPC so the
@@ -55,15 +67,6 @@ pub fn source_settings(
 ) -> Result<revo_core::models::SourceSettingsData, BackendError> {
     let id = id.to_owned();
     service.call(move |client: &mut EngineClient| client.source_settings(&id))
-}
-
-/// Captures one source-or-scene frame over IPC as raw RGBA; scene thumbnails
-/// use this path (worker thread).
-pub fn capture_source_frame(
-    backend: &super::AnyBackend,
-    source_name: &str,
-) -> Result<PreviewFrame, BackendError> {
-    capture_preview_frame(backend, Some(source_name))
 }
 
 /// Clears the engine process's libobs debug-log registry over IPC.
@@ -118,17 +121,24 @@ pub fn clear_debug_logs(service: &BackendService<EngineClient>) -> Result<(), Ba
     service.call(|client: &mut EngineClient| client.debug_log_clear())
 }
 
-/// Decodes a `data:image/png;base64,...` reply into raw PNG bytes so the
-/// browser-interaction window can hand it to GPUI as an in-memory image
-/// without touching the filesystem. Interaction frames stay PNG: they come
-/// from a CDP screencast, not from libobs, and are not on the preview path.
-pub fn decode_png_data_uri(data_uri: &str) -> Option<Vec<u8>> {
+/// Decodes a `data:image/png;base64,...` reply into a GPU-ready image. Runs on
+/// a background thread. Interaction frames stay PNG: they come from a CDP
+/// screencast, not from libobs, and are not on the preview path.
+pub fn decode_png_data_uri(data_uri: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
     use base64::Engine as _;
     const PREFIX: &str = "data:image/png;base64,";
     let payload = data_uri.strip_prefix(PREFIX)?;
-    base64::engine::general_purpose::STANDARD
+    let png = base64::engine::general_purpose::STANDARD
         .decode(payload)
-        .ok()
+        .ok()?;
+    let pixels = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    super::preview_frame_image(PreviewFrame::new(
+        pixels.width(),
+        pixels.height(),
+        pixels.into_raw(),
+    ))
 }
 
 /// Resolves the browser source's interaction settings and opens a persistent

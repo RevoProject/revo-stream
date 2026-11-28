@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod browser_interact;
+pub mod cdp;
 pub mod device_catalog;
 pub mod fonts;
 pub mod helpers;
