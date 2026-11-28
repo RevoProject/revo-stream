@@ -361,6 +361,9 @@ pub enum BackendError {
     InvalidCapacity,
     QueueFull,
     Disconnected,
+    /// The engine is connected but did not answer in time; the operation may
+    /// still complete.
+    Timeout,
     WorkerPanicked,
     Runtime(String),
 }
@@ -371,6 +374,7 @@ impl fmt::Display for BackendError {
             Self::InvalidCapacity => formatter.write_str("backend queue capacity must be nonzero"),
             Self::QueueFull => formatter.write_str("backend request queue is full"),
             Self::Disconnected => formatter.write_str("backend service is disconnected"),
+            Self::Timeout => formatter.write_str("the engine did not answer in time"),
             Self::WorkerPanicked => formatter.write_str("backend service worker panicked"),
             Self::Runtime(message) => write!(formatter, "backend runtime error: {message}"),
         }
@@ -409,7 +413,12 @@ struct ServiceInner<R> {
     sender: Mutex<Option<SyncSender<Request<R>>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     shutdown: Mutex<()>,
+    dispatch_errors: Arc<DispatchErrors>,
 }
+
+/// Failures of commands nobody waited for, oldest dropped first.
+type DispatchErrors = Mutex<std::collections::VecDeque<BackendError>>;
+const MAX_DISPATCH_ERRORS: usize = 16;
 
 impl<R> ServiceInner<R> {
     fn sender(&self) -> Result<SyncSender<Request<R>>, BackendError> {
@@ -477,9 +486,11 @@ impl<R: BackendRuntime> BackendService<R> {
         }
 
         let (sender, receiver) = mpsc::sync_channel(capacity);
+        let dispatch_errors = Arc::new(DispatchErrors::default());
+        let worker_errors = Arc::clone(&dispatch_errors);
         let worker = thread::Builder::new()
             .name("revo-backend-service".into())
-            .spawn(move || run_worker(create_runtime(), receiver))
+            .spawn(move || run_worker(create_runtime(), receiver, worker_errors))
             .map_err(|error| BackendError::Runtime(format!("failed to start worker: {error}")))?;
 
         Ok(Self {
@@ -487,6 +498,7 @@ impl<R: BackendRuntime> BackendService<R> {
                 sender: Mutex::new(Some(sender)),
                 worker: Mutex::new(Some(worker)),
                 shutdown: Mutex::new(()),
+                dispatch_errors,
             }),
         })
     }
@@ -498,6 +510,17 @@ impl<R: BackendRuntime> BackendService<R> {
             Err(TrySendError::Full(_)) => Err(BackendError::QueueFull),
             Err(TrySendError::Disconnected(_)) => Err(BackendError::Disconnected),
         }
+    }
+
+    /// Failures of commands submitted through [`Self::try_dispatch`] since the
+    /// last call.
+    pub fn take_dispatch_errors(&self) -> Vec<BackendError> {
+        self.inner
+            .dispatch_errors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain(..)
+            .collect()
     }
 
     /// Blocking command execution for tests and background threads only.
@@ -600,11 +623,23 @@ impl<R: BackendRuntime> BackendService<R> {
     }
 }
 
-fn run_worker<R: BackendRuntime>(mut runtime: R, receiver: Receiver<Request<R>>) {
+fn run_worker<R: BackendRuntime>(
+    mut runtime: R,
+    receiver: Receiver<Request<R>>,
+    dispatch_errors: Arc<DispatchErrors>,
+) {
     while let Ok(request) = receiver.recv() {
         match request {
             Request::Dispatch(command) => {
-                let _ = runtime.execute(command);
+                if let Err(error) = runtime.execute(command) {
+                    let mut errors = dispatch_errors
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if errors.len() == MAX_DISPATCH_ERRORS {
+                        errors.pop_front();
+                    }
+                    errors.push_back(error);
+                }
             }
             Request::Execute(command, reply) => {
                 let _ = reply.send(runtime.execute(command));
@@ -758,6 +793,26 @@ mod tests {
             service.execute(BackendCommand::StartObs),
             Err(BackendError::Runtime("expected failure".into()))
         );
+    }
+
+    #[test]
+    fn dispatched_command_failures_are_reported_once() {
+        struct Failing;
+        impl BackendRuntime for Failing {
+            fn execute(&mut self, _: BackendCommand) -> Result<(), BackendError> {
+                Err(BackendError::Runtime("refused".into()))
+            }
+            fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
+                Ok(BackendSnapshot::default())
+            }
+        }
+        let service = BackendService::new(64, || Failing).unwrap();
+        for _ in 0..20 {
+            service.try_dispatch(BackendCommand::StartObs).unwrap();
+        }
+        service.snapshot().unwrap(); // FIFO: every command has run by now
+        assert_eq!(service.take_dispatch_errors().len(), MAX_DISPATCH_ERRORS);
+        assert!(service.take_dispatch_errors().is_empty());
     }
 
     #[test]

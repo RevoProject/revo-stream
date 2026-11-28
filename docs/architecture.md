@@ -41,8 +41,10 @@ Dedicated engine process (revo-engine, libobs)
 - The UI keeps view state (modal stack, focus, layout) and does not duplicate backend logic.
 
 ## Transport
-- Unix: Unix socket
-- Windows: loopback TCP + `--endpoint-file`
+- Unix: a socket pair inherited by the engine (`--inherited`)
+- Windows: loopback TCP, endpoint and token exchanged over the child's pipes (`--spawned`)
+- External engine: `--socket`/`--endpoint-file` + `REVO_ENGINE_TOKEN`
+- Every connection starts with a versioned handshake; see ADR-008.
 
 ## Legacy (parity reference)
 `src-tauri/`, `src/`, `static/` remain until the final cutover.  

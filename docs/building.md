@@ -8,9 +8,11 @@ RevoStream builds as **two native Rust binaries**:
 | `revo-engine` | `crates/revo-backend` | Dedicated process owning OBS/libobs |
 
 The UI spawns `revo-engine` as a sibling process and talks to it over a typed,
-length-prefixed JSON protocol (Unix socket on Unix, loopback TCP on Windows).
+length-prefixed JSON protocol (inherited socket pair on Unix, authenticated
+loopback TCP on Windows).
 It can also connect to an already running engine through
-`REVO_ENGINE_SOCK=unix:<path>` or `REVO_ENGINE_SOCK=tcp:127.0.0.1:<port>`.
+`REVO_ENGINE_SOCK=unix:<path>` or `REVO_ENGINE_SOCK=tcp:127.0.0.1:<port>`; both
+processes then need the same `REVO_ENGINE_TOKEN` (at least 32 characters).
 
 There is no root Cargo workspace. Build each crate by manifest path. Node.js,
 `pnpm`, WebKitGTK, and Tauri are **not** required for the GPUI application; they
@@ -55,7 +57,10 @@ cargo run --manifest-path crates/revo-gpui/Cargo.toml --features obs-backend -- 
 The UI starts the engine itself. To use an externally started engine instead:
 
 ```bash
-REVO_ENGINE_SOCK=unix:/run/user/1000/revo-engine.sock \
+export REVO_ENGINE_TOKEN="$(openssl rand -hex 32)"
+crates/revo-backend/target/debug/revo-engine \
+  --socket unix:"$XDG_RUNTIME_DIR/revo-engine.sock" &
+REVO_ENGINE_SOCK=unix:"$XDG_RUNTIME_DIR/revo-engine.sock" \
   cargo run --manifest-path crates/revo-gpui/Cargo.toml --features obs-backend -- --obs
 ```
 
@@ -161,8 +166,8 @@ Nix store) on first shell entry.
 > development and testing only.
 
 Windows uses a loopback TCP endpoint instead of a Unix socket. The engine
-publishes its endpoint through `--endpoint-file`, and the UI discovers it
-automatically.
+reports its endpoint through its stdout pipe and only accepts the UI that gave
+it a one-time token through stdin.
 
 ### Prerequisites
 

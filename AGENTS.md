@@ -76,8 +76,10 @@
   ensure-resources/normalize-rpaths/codesign/verify/DMG scripts keep working,
   and `scripts/windows/package-gpui.ps1` produces the portable ZIP, NSIS setup
   EXE and WiX MSI. The engine transport is platform-neutral
-  (`revo_core::transport`): a Unix socket on Unix, a loopback TCP endpoint
-  published through `--endpoint-file` on Windows, and the engine derives its own
+  (`revo_core::transport`): a socket pair inherited by the engine on Unix, a
+  token-authenticated loopback TCP endpoint reported through the child's stdout
+  pipe on Windows. `revo_core::wire` owns framing, the versioned handshake, and
+  the writer thread (ADR-008), and the engine derives its own
   resource/data paths (`utils::fs::init_standalone_app_paths`) because no GUI
   adapter injects them.
 - Preview frames travel as binary raw-RGBA IPC frames (`revo_core::ipc`
@@ -202,7 +204,8 @@ commands are kept for parity checks until final cutover.
 - `cargo run --manifest-path crates/revo-gpui/Cargo.toml --features obs-backend -- --obs`:
   run the GPUI application against the real engine instead of mock data.
 - `REVO_ENGINE_SOCK=<endpoint>`: connect to an externally started engine
-  (`unix:<path>` or `tcp:127.0.0.1:<port>`) instead of spawning one.
+  (`unix:<path>` or `tcp:127.0.0.1:<port>`) instead of spawning one; both
+  processes need the same `REVO_ENGINE_TOKEN` (32+ characters).
 
 ### Legacy Tauri/Svelte compatibility
 

@@ -41,6 +41,10 @@ export REVO_ROOT="$ROOT"
 export REVO_DATA_DIR="$WORKDIR/data"
 export REVO_GRAPHICS_MODULE="${REVO_GRAPHICS_MODULE:-$ROOT/core/lib/libobs-opengl.dylib}"
 
+# Clients must present this token before the engine sends anything.
+REVO_ENGINE_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+export REVO_ENGINE_TOKEN
+
 "$ENGINE" --endpoint-file "$ENDPOINT_FILE" >"$LOG" 2>&1 &
 ENGINE_PID=$!
 
@@ -108,14 +112,20 @@ def send(message):
     client.sendall(struct.pack("<I", len(payload)) + payload)
 
 
+send({"version": 2, "token": os.environ["REVO_ENGINE_TOKEN"]})
+welcome = read_frame()
+if "Accepted" not in welcome:
+    raise SystemExit(f"engine refused the handshake: {welcome}")
+print("  handshake accepted")
+
 boot = read_frame()
 if "Snapshot" not in boot:
     raise SystemExit(f"boot frame is not a snapshot: {boot}")
 print(f"  boot snapshot received (obs_running={boot['Snapshot']['obs_running']})")
 
-send("RequestSnapshot")
+send({"RequestSnapshot": {"request_id": 1}})
 reply = read_frame()
-if "Snapshot" not in reply:
+if reply.get("SnapshotData", {}).get("request_id") != 1:
     raise SystemExit(f"snapshot reply is not a snapshot: {reply}")
 print("  snapshot round-trip ok")
 

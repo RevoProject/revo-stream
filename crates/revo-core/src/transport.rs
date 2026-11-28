@@ -26,11 +26,28 @@ pub trait EngineStream: Read + Write {
     /// Both transports expose a blocking-read timeout, which is what lets the
     /// engine serve loop and the UI drain loop stay platform-neutral.
     fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()>;
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()>;
+    /// Second handle to the same connection, for a dedicated reader or writer.
+    fn try_clone_stream(&self) -> io::Result<Box<dyn EngineStream + Send>>;
+    /// Closes both directions, waking any thread blocked on the connection.
+    fn shutdown(&self) -> io::Result<()>;
 }
 
 impl<S: EngineStream + ?Sized> EngineStream for Box<S> {
     fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
         (**self).set_read_timeout(timeout)
+    }
+
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        (**self).set_write_timeout(timeout)
+    }
+
+    fn try_clone_stream(&self) -> io::Result<Box<dyn EngineStream + Send>> {
+        (**self).try_clone_stream()
+    }
+
+    fn shutdown(&self) -> io::Result<()> {
+        (**self).shutdown()
     }
 }
 
@@ -39,11 +56,35 @@ impl EngineStream for UnixStream {
     fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
         UnixStream::set_read_timeout(self, timeout)
     }
+
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        UnixStream::set_write_timeout(self, timeout)
+    }
+
+    fn try_clone_stream(&self) -> io::Result<Box<dyn EngineStream + Send>> {
+        Ok(Box::new(self.try_clone()?))
+    }
+
+    fn shutdown(&self) -> io::Result<()> {
+        UnixStream::shutdown(self, std::net::Shutdown::Both)
+    }
 }
 
 impl EngineStream for TcpStream {
     fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
         TcpStream::set_read_timeout(self, timeout)
+    }
+
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_write_timeout(self, timeout)
+    }
+
+    fn try_clone_stream(&self) -> io::Result<Box<dyn EngineStream + Send>> {
+        Ok(Box::new(self.try_clone()?))
+    }
+
+    fn shutdown(&self) -> io::Result<()> {
+        TcpStream::shutdown(self, std::net::Shutdown::Both)
     }
 }
 
@@ -63,7 +104,11 @@ impl EngineEndpoint {
         #[cfg(unix)]
         {
             Self::Path(
-                std::env::temp_dir().join(format!("revo-engine-{}.sock", std::process::id())),
+                std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .filter(|dir| dir.is_dir())
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join(format!("revo-engine-{}.sock", std::process::id())),
             )
         }
         #[cfg(not(unix))]
@@ -130,10 +175,22 @@ impl EngineListener {
                     }
                 }
                 // A stale socket file from a crashed engine would block bind().
-                if path.exists() {
-                    std::fs::remove_file(path)?;
+                // Anything else at that path is not ours to delete.
+                use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+                match std::fs::symlink_metadata(path) {
+                    Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(path)?,
+                    Ok(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            format!("{} exists and is not a socket", path.display()),
+                        ))
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
                 }
-                Ok(Self::Unix(UnixListener::bind(path)?, path.clone()))
+                let listener = UnixListener::bind(path)?;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+                Ok(Self::Unix(listener, path.clone()))
             }
             #[cfg(not(unix))]
             EngineEndpoint::Path(path) => Err(io::Error::new(
@@ -170,15 +227,41 @@ impl EngineListener {
         }
     }
 
-    pub fn accept(&self) -> io::Result<Box<dyn EngineStream + Send>> {
+    /// Waits for a client, at most until `deadline` when one is given.
+    pub fn accept(
+        &self,
+        deadline: Option<std::time::Instant>,
+    ) -> io::Result<Box<dyn EngineStream + Send>> {
         match self {
             #[cfg(unix)]
-            Self::Unix(listener, _) => listener
-                .accept()
-                .map(|(stream, _)| Box::new(stream) as Box<dyn EngineStream + Send>),
-            Self::Tcp(listener) => listener
-                .accept()
-                .map(|(stream, _)| Box::new(stream) as Box<dyn EngineStream + Send>),
+            Self::Unix(listener, _) => listener.set_nonblocking(true)?,
+            Self::Tcp(listener) => listener.set_nonblocking(true)?,
+        }
+        loop {
+            let accepted = match self {
+                #[cfg(unix)]
+                Self::Unix(listener, _) => listener.accept().and_then(|(stream, _)| {
+                    stream.set_nonblocking(false)?;
+                    Ok(Box::new(stream) as Box<dyn EngineStream + Send>)
+                }),
+                Self::Tcp(listener) => listener.accept().and_then(|(stream, _)| {
+                    stream.set_nonblocking(false)?;
+                    stream.set_nodelay(true)?;
+                    Ok(Box::new(stream) as Box<dyn EngineStream + Send>)
+                }),
+            };
+            match accepted {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "no client connected in time",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                other => return other,
+            }
         }
     }
 }
@@ -196,13 +279,24 @@ pub fn connect(endpoint: &EngineEndpoint) -> io::Result<Box<dyn EngineStream + S
                 path.display()
             ),
         )),
-        EngineEndpoint::Socket(address) => Ok(Box::new(TcpStream::connect(address)?)),
+        EngineEndpoint::Socket(address) => {
+            let stream = TcpStream::connect(address)?;
+            stream.set_nodelay(true)?;
+            Ok(Box::new(stream))
+        }
     }
 }
 
-/// Publishes the bound endpoint for a spawning parent to read.
+/// Publishes the bound endpoint for tools that start the engine themselves.
+/// The file must not exist yet and is readable by its owner only.
 pub fn write_endpoint_file(path: &Path, endpoint: &EngineEndpoint) -> io::Result<()> {
-    std::fs::write(path, endpoint.to_string())
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(path)?
+        .write_all(endpoint.to_string().as_bytes())
 }
 
 /// Reads a published endpoint. `Ok(None)` means the engine has not written it
@@ -278,6 +372,31 @@ mod tests {
             endpoint,
             "the published endpoint must survive its own wire form"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn binding_never_deletes_a_regular_file() {
+        let path = std::env::temp_dir().join(format!(
+            "revo-not-a-socket-{}-{}",
+            std::process::id(),
+            file_index()
+        ));
+        std::fs::write(&path, "keep").unwrap();
+        assert!(EngineListener::bind(&EngineEndpoint::Path(path.clone())).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn accept_gives_up_at_its_deadline() {
+        let endpoint = EngineEndpoint::Socket(SocketAddr::from(([127, 0, 0, 1], 0)));
+        let listener = EngineListener::bind(&endpoint).unwrap();
+        let error = listener
+            .accept(Some(std::time::Instant::now()))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

@@ -734,6 +734,19 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Commands that must reach the engine even when its queue is full.
+fn is_lifecycle_command(command: &BackendCommand) -> bool {
+    matches!(
+        command,
+        BackendCommand::StartObs
+            | BackendCommand::StopObs
+            | BackendCommand::StartRecording
+            | BackendCommand::StopRecording
+            | BackendCommand::StartStreaming
+            | BackendCommand::StopStreaming
+    )
+}
+
 impl Workspace {
     /// WindowOptions for one auxiliary window: centered on the active
     /// display at the given size, titled, and focused on open.
@@ -1197,9 +1210,16 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move { backend.snapshot() })
                 .await;
-            let _ = workspace.update(cx, |workspace, cx| match snapshot {
-                Ok(snapshot) => workspace.apply_snapshot(snapshot, cx),
-                Err(error) => workspace.handle_snapshot_error(error, cx),
+            let _ = workspace.update(cx, |workspace, cx| {
+                match snapshot {
+                    Ok(snapshot) => workspace.apply_snapshot(snapshot, cx),
+                    Err(error) => workspace.handle_snapshot_error(error, cx),
+                }
+                // The worker is FIFO, so commands dispatched before this
+                // snapshot have settled; a later success must not hide them.
+                if let Some(error) = workspace.backend.take_dispatch_errors().pop() {
+                    workspace.handle_snapshot_error(error, cx);
+                }
             });
         })
         .detach();
@@ -1716,6 +1736,7 @@ impl Workspace {
                         async move { crate::services::fetch_source_filters(&backend, &channel_id) },
                     )
                     .await;
+                let Some(filters) = filters else { continue };
                 let _ = workspace.update(cx, |workspace, cx| {
                     workspace.tools_mixer.update(cx, |mixer, cx| {
                         let kinds: Vec<String> = filters
@@ -1739,8 +1760,26 @@ impl Workspace {
     ) {
         for command in commands {
             self.state.last_command = Some(command.clone());
-            if let Err(error) = self.backend.try_dispatch(command) {
-                self.state.status = format!("Backend error: {error}");
+            match self.backend.try_dispatch(command.clone()) {
+                Ok(()) => {}
+                // A full queue may cost a slider step, never a start or stop.
+                Err(BackendError::QueueFull) if is_lifecycle_command(&command) => {
+                    let backend = self.backend.clone();
+                    cx.spawn(async move |workspace, cx| {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move { backend.execute(command) })
+                            .await;
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            workspace.refresh_snapshot(cx);
+                            if let Err(error) = result {
+                                workspace.handle_snapshot_error(error, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                Err(error) => self.state.status = format!("Backend error: {error}"),
             }
         }
         self.refresh_snapshot(cx);
@@ -2590,6 +2629,11 @@ impl Workspace {
                     })
                     .await;
                 let _ = workspace.update(cx, |this, cx| {
+                    let Some(filters) = filters else {
+                        this.state.status = "Source filters could not be read".into();
+                        cx.notify();
+                        return;
+                    };
                     if let Some(entity) = this.source_properties_modal.clone() {
                         entity.update(cx, |modal, cx| modal.load_filters(filters, cx));
                     }

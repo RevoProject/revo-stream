@@ -98,17 +98,78 @@ impl PreviewFrame {
     }
 }
 
+/// Fixed part of a binary preview frame.
+pub struct PreviewHeader {
+    pub request_id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba_len: usize,
+}
+
+fn check_preview(width: u32, height: u32, rgba_len: usize) -> io::Result<()> {
+    let invalid = |message: String| Err(io::Error::new(io::ErrorKind::InvalidData, message));
+    if rgba_len > MAX_PREVIEW_FRAME_BYTES as usize {
+        return invalid(format!(
+            "preview frame payload exceeds {MAX_PREVIEW_FRAME_BYTES} bytes"
+        ));
+    }
+    let expected = u64::from(width) * u64::from(height);
+    if expected == 0 || expected.checked_mul(4) != Some(rgba_len as u64) {
+        return invalid(format!(
+            "preview frame payload is {rgba_len} bytes for {width}x{height}"
+        ));
+    }
+    Ok(())
+}
+
+/// Serializes the header of one binary preview frame, refusing frames the
+/// peer would reject.
+pub fn encode_preview_header(
+    request_id: u64,
+    (width, height): (u32, u32),
+    rgba_len: usize,
+) -> io::Result<[u8; PREVIEW_FRAME_HEADER_BYTES]> {
+    check_preview(width, height, rgba_len)?;
+    let mut out = [0u8; PREVIEW_FRAME_HEADER_BYTES];
+    out[..4].copy_from_slice(&PREVIEW_FRAME_MAGIC);
+    out[4..12].copy_from_slice(&request_id.to_le_bytes());
+    out[12..16].copy_from_slice(&width.to_le_bytes());
+    out[16..20].copy_from_slice(&height.to_le_bytes());
+    out[20..24].copy_from_slice(&(rgba_len as u32).to_le_bytes());
+    Ok(out)
+}
+
+/// Decodes and validates a complete preview header.
+pub fn decode_preview_header(buffer: &[u8]) -> io::Result<PreviewHeader> {
+    if buffer.len() < PREVIEW_FRAME_HEADER_BYTES || !is_preview_frame(buffer) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a preview frame header",
+        ));
+    }
+    let word = |at: usize| u32::from_le_bytes(buffer[at..at + 4].try_into().expect("4 bytes"));
+    let header = PreviewHeader {
+        request_id: u64::from_le_bytes(buffer[4..12].try_into().expect("8 bytes")),
+        width: word(12),
+        height: word(16),
+        rgba_len: word(20) as usize,
+    };
+    check_preview(header.width, header.height, header.rgba_len)?;
+    Ok(header)
+}
+
 /// Serializes one binary preview frame: magic, request id, dimensions, RGBA
 /// payload length, then the pixels themselves.
-pub fn encode_preview_frame(frame: &PreviewFrame) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PREVIEW_FRAME_HEADER_BYTES + frame.rgba.len());
-    out.extend_from_slice(&PREVIEW_FRAME_MAGIC);
-    out.extend_from_slice(&frame.request_id.to_le_bytes());
-    out.extend_from_slice(&frame.width.to_le_bytes());
-    out.extend_from_slice(&frame.height.to_le_bytes());
-    out.extend_from_slice(&(frame.rgba.len() as u32).to_le_bytes());
+pub fn encode_preview_frame(frame: &PreviewFrame) -> io::Result<Vec<u8>> {
+    let header = encode_preview_header(
+        frame.request_id,
+        (frame.width, frame.height),
+        frame.rgba.len(),
+    )?;
+    let mut out = Vec::with_capacity(header.len() + frame.rgba.len());
+    out.extend_from_slice(&header);
     out.extend_from_slice(&frame.rgba);
-    out
+    Ok(out)
 }
 
 /// True when `prefix` starts a binary preview frame. Only the first four
@@ -176,17 +237,20 @@ pub struct DebugLogEntry {
 
 /// Requests sent from the UI client to the engine process.
 ///
-/// Requests carrying a `request_id` get a correlated reply (same id on
-/// [`EngineToUi::PreviewUnavailable`] / [`EngineToUi::InteractReply`] /
-/// [`EngineToUi::DebugLogHistoryData`] / [`EngineToUi::Error`]);
-/// fire-and-forget requests have none.
+/// Requests carrying a `request_id` always get exactly one reply with the
+/// same id; fire-and-forget requests have none. Ids start at 1 because preview
+/// frames use 0 for pushes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum UiToEngine {
-    /// Apply one typed backend command; the engine replies with a fresh
-    /// [`EngineToUi::Snapshot`] once the command settles.
-    Command(BackendCommand),
-    /// Ask for an immediate [`EngineToUi::Snapshot`].
-    RequestSnapshot,
+    /// Apply one typed backend command; answered with
+    /// [`EngineToUi::CommandResult`] once the command settles.
+    Command {
+        request_id: u64,
+        command: BackendCommand,
+    },
+    /// Ask for the current state; answered with
+    /// [`EngineToUi::SnapshotData`].
+    RequestSnapshot { request_id: u64 },
     /// Capture one preview frame now: `None` for the current scene
     /// composite, `Some(id)` for a single source; answered with a binary
     /// preview frame ([`PreviewFrame`]) or
@@ -263,15 +327,28 @@ pub enum UiToEngine {
         request_id: u64,
         source_type: String,
     },
-    /// Stop the engine: the libobs runtime shuts down and the process exits.
-    Shutdown,
+    /// Stop the engine: the libobs runtime shuts down, the engine answers
+    /// [`EngineToUi::ShutdownComplete`], and the process exits.
+    Shutdown { request_id: u64 },
 }
 
 /// Messages pushed from the engine process to the UI client.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EngineToUi {
-    /// Fresh backend state (after every command and snapshot request).
+    /// Boot state, pushed once right after the handshake.
     Snapshot(crate::service::BackendSnapshot),
+    /// Correlated reply to [`UiToEngine::Command`].
+    CommandResult {
+        request_id: u64,
+        result: Result<(), String>,
+    },
+    /// Correlated reply to [`UiToEngine::RequestSnapshot`].
+    SnapshotData {
+        request_id: u64,
+        snapshot: crate::service::BackendSnapshot,
+    },
+    /// Correlated reply to [`UiToEngine::Shutdown`]; outputs are finalized.
+    ShutdownComplete { request_id: u64 },
     /// Correlated reply to [`UiToEngine::PreviewFrameOnce`] when no frame
     /// could be captured (engine not running, unknown source). A successful
     /// capture answers with a binary preview frame carrying the request id.
@@ -320,14 +397,30 @@ pub enum EngineToUi {
         request_id: u64,
         devices: Vec<crate::models::SourceTypeItem>,
     },
-    /// Text for the status line (command results and startup errors).
-    Status(String),
-    /// Protocol-level or request failure; `request_id` correlates it with
-    /// the originating request when one exists.
-    Error {
-        request_id: Option<u64>,
-        message: String,
-    },
+    /// Failure of the correlated request.
+    Error { request_id: u64, message: String },
+}
+
+impl EngineToUi {
+    /// The request this message answers; `None` for pushes.
+    pub fn request_id(&self) -> Option<u64> {
+        match self {
+            Self::Snapshot(_) => None,
+            Self::CommandResult { request_id, .. }
+            | Self::SnapshotData { request_id, .. }
+            | Self::ShutdownComplete { request_id }
+            | Self::PreviewUnavailable { request_id }
+            | Self::InteractReply { request_id, .. }
+            | Self::DebugLogHistoryData { request_id, .. }
+            | Self::DebugLogCleared { request_id }
+            | Self::SourceSettingsData { request_id, .. }
+            | Self::SourceFiltersData { request_id, .. }
+            | Self::FilterSettingsData { request_id, .. }
+            | Self::SystemFontsData { request_id, .. }
+            | Self::SourceDevicesData { request_id, .. }
+            | Self::Error { request_id, .. } => Some(*request_id),
+        }
+    }
 }
 
 /// Serializes one message into a length-prefixed frame.
@@ -383,10 +476,13 @@ mod tests {
 
     #[test]
     fn frames_roundtrip_commands_and_snapshots() {
-        let command = UiToEngine::Command(BackendCommand::MoveSource {
-            id: "camera".into(),
-            direction: MoveDirection::Up,
-        });
+        let command = UiToEngine::Command {
+            request_id: 9,
+            command: BackendCommand::MoveSource {
+                id: "camera".into(),
+                direction: MoveDirection::Up,
+            },
+        };
         let frame = encode_frame(&command).expect("command frame encodes");
         let (decoded, consumed) = decode_frame::<UiToEngine>(&frame).expect("command decodes");
         assert_eq!(consumed, frame.len());
@@ -406,7 +502,7 @@ mod tests {
     fn frames_roundtrip_preview_payloads() {
         // 2x2 solid red RGBA frame.
         let frame = PreviewFrame::new(2, 2, vec![255u8, 0, 0, 255].repeat(4));
-        let encoded = encode_preview_frame(&frame);
+        let encoded = encode_preview_frame(&frame).expect("preview encodes");
         assert!(is_preview_frame(&encoded));
         // A JSON frame length prefix is far below the magic, so the two
         // frame kinds never collide.
@@ -419,7 +515,7 @@ mod tests {
 
         // The correlated reply tag survives the round trip.
         let reply = frame.clone().with_request_id(41);
-        let encoded = encode_preview_frame(&reply);
+        let encoded = encode_preview_frame(&reply).expect("preview encodes");
         let (decoded, _) = decode_preview_frame(&encoded).expect("reply decodes");
         assert_eq!(decoded.request_id, 41);
         assert_eq!(decoded.rgba, reply.rgba);
@@ -428,7 +524,7 @@ mod tests {
     #[test]
     fn malformed_preview_frames_are_rejected() {
         let frame = PreviewFrame::new(2, 2, vec![255u8, 0, 0, 255].repeat(4));
-        let encoded = encode_preview_frame(&frame);
+        let encoded = encode_preview_frame(&frame).expect("preview encodes");
 
         // Truncated header and payload both report EOF, not corruption.
         assert!(decode_preview_frame(&encoded[..4]).is_err());
@@ -445,11 +541,22 @@ mod tests {
             height: 3,
             ..frame.clone()
         };
-        assert!(decode_preview_frame(&encode_preview_frame(&lying)).is_err());
+        assert!(encode_preview_frame(&lying).is_err());
 
         // Empty dimensions are rejected.
         let empty = PreviewFrame::new(0, 0, Vec::new());
-        assert!(decode_preview_frame(&encode_preview_frame(&empty)).is_err());
+        assert!(encode_preview_frame(&empty).is_err());
+    }
+
+    #[test]
+    fn corrupted_preview_headers_are_rejected_by_the_decoder() {
+        let valid = encode_preview_frame(&PreviewFrame::new(2, 2, vec![0; 16])).unwrap();
+        for (at, value) in [(12, 3u32), (16, 0), (20, MAX_PREVIEW_FRAME_BYTES + 4)] {
+            let mut bytes = valid.clone();
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            assert!(decode_preview_header(&bytes).is_err());
+            assert!(decode_preview_frame(&bytes).is_err());
+        }
     }
 
     #[test]
@@ -533,7 +640,8 @@ mod tests {
 
     #[test]
     fn partial_buffers_report_eof_not_corruption() {
-        let frame = encode_frame(&UiToEngine::RequestSnapshot).expect("frame encodes");
+        let frame =
+            encode_frame(&UiToEngine::RequestSnapshot { request_id: 1 }).expect("frame encodes");
         assert!(decode_frame::<UiToEngine>(&frame[..2]).is_err());
         assert!(decode_frame::<UiToEngine>(&frame[..frame.len() - 1]).is_err());
         assert!(decode_frame::<UiToEngine>(&frame).is_ok());

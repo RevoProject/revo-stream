@@ -31,6 +31,8 @@ $env:PATH = "$RuntimeLib;$env:PATH"
 $env:REVO_ROOT = (Join-Path $Stage "revo-root")
 $env:REVO_DATA_DIR = Join-Path $env:RUNNER_TEMP "revo-engine-smoke-$PID-data"
 $env:REVO_ENGINE_BIN = $Engine
+# Clients must present this token before the engine sends anything.
+$env:REVO_ENGINE_TOKEN = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
 New-Item -ItemType Directory -Force -Path $env:REVO_DATA_DIR | Out-Null
 
 # Loader failures leave the logs empty, so translate the exit code as well.
@@ -77,6 +79,13 @@ function Read-Frame([System.IO.Stream]$stream) {
     return [System.Text.Encoding]::UTF8.GetString($payload)
 }
 
+function Write-Frame([System.IO.Stream]$stream, [string]$json) {
+    $payload = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $stream.Write([System.BitConverter]::GetBytes($payload.Length), 0, 4)
+    $stream.Write($payload, 0, $payload.Length)
+    $stream.Flush()
+}
+
 Write-Host "=== Starting the packaged engine ==="
 $process = Start-Process -FilePath $Engine `
     -ArgumentList @("--endpoint-file", $EndpointFile) `
@@ -107,17 +116,19 @@ try {
     $stream = $client.GetStream()
     $stream.ReadTimeout = 20000
 
+    Write-Frame $stream ('{"version":2,"token":"' + $env:REVO_ENGINE_TOKEN + '"}')
+    $welcome = Read-Frame $stream
+    if ($welcome -notmatch '"Accepted"') { throw "engine refused the handshake: $welcome" }
+    Write-Host "  handshake accepted"
+
     $boot = Read-Frame $stream
     if ($boot -notmatch '"Snapshot"') { throw "boot frame is not a snapshot: $boot" }
     Write-Host "  boot snapshot received"
 
-    $request = [System.Text.Encoding]::UTF8.GetBytes('"RequestSnapshot"')
-    $stream.Write([System.BitConverter]::GetBytes($request.Length), 0, 4)
-    $stream.Write($request, 0, $request.Length)
-    $stream.Flush()
+    Write-Frame $stream '{"RequestSnapshot":{"request_id":1}}'
 
     $reply = Read-Frame $stream
-    if ($reply -notmatch '"Snapshot"') { throw "snapshot reply is not a snapshot: $reply" }
+    if ($reply -notmatch '"SnapshotData"') { throw "snapshot reply is not a snapshot: $reply" }
     Write-Host "  snapshot round-trip ok"
 
     if ($process.HasExited) { throw "engine exited while the client was connected" }

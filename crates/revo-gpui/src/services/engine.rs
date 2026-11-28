@@ -1,12 +1,16 @@
 //! IPC client for the native engine process.
 //!
 //! The UI process owns no libobs code on this path: [`EngineClient`] spawns
-//! (or connects to) the `revo-engine` binary and speaks
-//! `revo_core::ipc` over the platform local transport ([`revo_core::transport`]). Preview frames stream from the
-//! engine on its own cadence into a bounded newest-wins slot; commands and
-//! correlated requests (preview captures, browser interaction) round-trip
-//! synchronously on the backend worker thread, never blocking the GPUI
-//! foreground executor.
+//! (or connects to) the `revo-engine` binary and speaks `revo_core::ipc` over
+//! an authenticated local connection. A reader thread routes every reply to
+//! the request it answers and keeps the newest pushed preview frame; requests
+//! block the backend worker thread, never the GPUI foreground executor.
+//!
+//! Connection modes:
+//! * Unix: the engine inherits one end of a socket pair as its stdin.
+//! * Windows: the engine reports a loopback endpoint through its stdout pipe
+//!   and demands a random token received through its stdin pipe.
+//! * `REVO_ENGINE_SOCK` + `REVO_ENGINE_TOKEN`: an externally started engine.
 //!
 //! Binary resolution order:
 //! 1. `REVO_ENGINE_BIN` — explicit path,
@@ -14,466 +18,232 @@
 //!    package binary into the same target directory),
 //! 3. `../revo-backend/target/{debug,release}/revo-engine` next to this
 //!    crate's manifest.
-//!
-//! An externally started engine is also supported through `REVO_ENGINE_SOCK`
-//! (connect without spawning; the engine still exits on `Shutdown`). The
-//! value is an endpoint string (`unix:<path>` or `tcp:127.0.0.1:<port>`), the
-//! same form the engine publishes in its endpoint file.
 
-use std::io::{ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use revo_core::ipc::{
-    decode_frame, encode_frame, is_preview_frame, DebugLogEntry, EngineToUi, PreviewFrame,
-    UiToEngine, MAX_FRAME_BYTES, MAX_PREVIEW_FRAME_BYTES, PREVIEW_FRAME_HEADER_BYTES,
-};
-use revo_core::models::SourceSettingsData;
+use revo_core::ipc::{encode_frame, DebugLogEntry, EngineToUi, PreviewFrame, UiToEngine};
+use revo_core::models::{SourceFilterItem, SourceSettingsData, SourceTypeItem};
 use revo_core::service::{BackendCommand, BackendError, BackendRuntime, BackendSnapshot};
-use revo_core::transport::{connect, read_endpoint_file, EngineEndpoint, EngineStream};
+use revo_core::transport::{connect, EngineEndpoint, EngineStream};
+use revo_core::wire::{client_handshake, FrameReader, WireFrame, MAX_REQUEST_BYTES, WRITE_TIMEOUT};
 
-/// UI-side preview poll cadence; the engine also pushes frames between
-/// requests so this only bounds the loop, it does not drive the capture.
+/// UI-side preview poll cadence; the engine pushes frames on its own clock.
 pub const UI_PREVIEW_INTERVAL_MS: u64 = 150;
 
-/// How long a request waits for its reply before declaring the engine lost.
-/// Stopping an output may take 12 s on the engine side (flush, then force).
-const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Plain state reads.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Commands; stopping an output alone may take 12 s (flush, then force).
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Loading every OBS module on a cold disk.
+const START_TIMEOUT: Duration = Duration::from_secs(120);
+/// Browser sessions launch Chromium and run several 15 s CDP calls.
+const INTERACT_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long an engine may take to finalize its outputs and exit. Must exceed
 /// both outputs' stop limits plus libobs teardown.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(40);
-/// Extra drain window after a reply arrives, so stale pushes (a snapshot
-/// pushed right after this client's own reply) are consumed instead of
-/// leaking into the next request's read.
-const SETTLE_WINDOW: Duration = Duration::from_millis(30);
-/// Connect window when spawning the engine process.
-const SPAWN_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a spawned Windows engine may take to report its endpoint.
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What one read produced. Preview captures arrive as binary frames
-/// (`revo_core::ipc::encode_preview_frame`), everything else as JSON control
-/// frames, so the reader must tell the two apart before committing to a payload
-/// length.
-enum EngineMessage {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+enum Reply {
     Control(EngineToUi),
     Preview(PreviewFrame),
 }
 
-/// What the read loop is waiting for.
-#[derive(Clone, Copy, PartialEq)]
-enum DrainTarget {
-    /// The next [`EngineToUi::Snapshot`] (command settle or snapshot reply).
-    Snapshot,
-    /// A correlated reply carrying this request id (or, for
-    /// [`DrainTarget::SceneFrame`], any pushed scene frame).
-    Reply(u64),
-    /// A scene-composite preview frame: correlated reply or engine push.
-    SceneFrame,
-}
-
-impl DrainTarget {
-    fn matches_id(self, id: u64) -> bool {
-        match self {
-            Self::Reply(expected) => expected == id,
-            _ => false,
-        }
-    }
-
-    /// Whether a preview frame answers this drain. Push frames carry request
-    /// id 0 and only satisfy [`DrainTarget::SceneFrame`].
-    fn matches_frame(self, frame: &PreviewFrame) -> bool {
-        match self {
-            Self::SceneFrame => true,
-            Self::Reply(expected) => frame.request_id == expected,
-            Self::Snapshot => false,
-        }
-    }
-}
-
-/// What one drain collected for its caller.
+/// State shared with the reader thread.
 #[derive(Default)]
-struct Inbox {
-    snapshot: Option<BackendSnapshot>,
-    /// Correlated browser-interaction reply payload.
-    reply_data_uri: Option<String>,
-    /// Correlated preview capture (raw RGBA) — binary frames never travel as
-    /// JSON, so this slot is separate from `reply_data_uri`.
-    reply_frame: Option<PreviewFrame>,
-    reply_log_entries: Option<Vec<DebugLogEntry>>,
-    reply_source_settings: Option<SourceSettingsData>,
-    reply_source_filters: Vec<revo_core::models::SourceFilterItem>,
-    /// Filter-settings reply slot: `None` when no reply arrived yet,
-    /// `Some(inner)` with the inner `Option` carrying availability.
-    reply_filter_settings: Option<Option<SourceSettingsData>>,
-    reply_system_fonts: Option<Vec<revo_core::models::SourceTypeItem>>,
-    reply_source_devices: Option<Vec<revo_core::models::SourceTypeItem>>,
-    reply_error: Option<String>,
-    /// A correlated reply arrived — `true` even when it carried no frame
-    /// (source offline), so the drain does not wait for data that will
-    /// never come.
-    reply_seen: bool,
-    uncorrelated_error: Option<String>,
-}
-
-impl Inbox {
-    fn satisfied(&self, target: DrainTarget) -> bool {
-        match target {
-            DrainTarget::Snapshot => self.snapshot.is_some(),
-            DrainTarget::Reply(_) | DrainTarget::SceneFrame => {
-                self.reply_seen || self.reply_error.is_some()
-            }
-        }
-    }
-}
-
-/// Shared engine connection state. The backend worker thread performs all
-/// blocking I/O through the mutex-guarded stream; slots are shared so the
-/// foreground can drain the newest preview frame without touching I/O.
-struct Connection {
-    stream: Mutex<Option<Box<dyn EngineStream + Send>>>,
-    child: Mutex<Option<Child>>,
-    next_request_id: AtomicU64,
+struct Inbound {
+    /// Requests awaiting their reply; `None` once the connection is gone.
+    pending: Mutex<Option<HashMap<u64, SyncSender<Reply>>>>,
     /// Newest engine-pushed scene frame, newest-wins.
     preview_frame: Mutex<Option<PreviewFrame>>,
 }
 
+impl Inbound {
+    /// Hands a reply to its waiter. Replies nobody waits for any more (the
+    /// request timed out) are dropped, so they can never answer another one.
+    fn deliver(&self, request_id: u64, reply: Reply) {
+        let waiter = lock(&self.pending)
+            .as_mut()
+            .and_then(|pending| pending.remove(&request_id));
+        if let Some(waiter) = waiter {
+            let _ = waiter.try_send(reply);
+        }
+    }
+
+    /// Drops every waiter's sender, which fails their requests immediately.
+    fn close(&self) {
+        lock(&self.pending).take();
+        lock(&self.preview_frame).take();
+    }
+}
+
+fn read_replies(mut stream: Box<dyn EngineStream + Send>, inbound: Arc<Inbound>) {
+    let mut reader = FrameReader::for_client();
+    while let Ok(Some(frame)) = reader.read(&mut stream) {
+        match frame {
+            WireFrame::Preview(frame) if frame.request_id == 0 => {
+                *lock(&inbound.preview_frame) = Some(frame);
+            }
+            WireFrame::Preview(frame) => {
+                inbound.deliver(frame.request_id, Reply::Preview(frame));
+            }
+            control => {
+                let Ok(message) = control.decode::<EngineToUi>() else {
+                    break;
+                };
+                // Only the boot snapshot is uncorrelated; the workspace asks
+                // for its own.
+                if let Some(request_id) = message.request_id() {
+                    inbound.deliver(request_id, Reply::Control(message));
+                }
+            }
+        }
+    }
+    let _ = stream.shutdown();
+    inbound.close();
+}
+
+struct Connection {
+    /// Sending half; the reader thread owns the receiving one.
+    stream: Mutex<Box<dyn EngineStream + Send>>,
+    inbound: Arc<Inbound>,
+    child: Mutex<Option<Child>>,
+    /// Starts at 1: id 0 marks pushed preview frames.
+    next_request_id: AtomicU64,
+}
+
 impl Connection {
-    fn next_request_id(&self) -> u64 {
-        self.next_request_id.fetch_add(1, Ordering::Relaxed)
+    fn open(
+        mut stream: Box<dyn EngineStream + Send>,
+        token: Option<&str>,
+        child: Option<Child>,
+    ) -> Result<Self, BackendError> {
+        let failed = |error: std::io::Error| {
+            BackendError::Runtime(format!("engine connection failed: {error}"))
+        };
+        client_handshake(&mut stream, token).map_err(failed)?;
+        stream
+            .set_write_timeout(Some(WRITE_TIMEOUT))
+            .map_err(failed)?;
+        let inbound = Arc::new(Inbound {
+            pending: Mutex::new(Some(HashMap::new())),
+            preview_frame: Mutex::new(None),
+        });
+        let reader = stream.try_clone_stream().map_err(failed)?;
+        let shared = Arc::clone(&inbound);
+        std::thread::Builder::new()
+            .name("revo-engine-reader".into())
+            .spawn(move || read_replies(reader, shared))
+            .map_err(failed)?;
+        Ok(Self {
+            stream: Mutex::new(stream),
+            inbound,
+            child: Mutex::new(child),
+            next_request_id: AtomicU64::new(1),
+        })
     }
 
-    fn take_preview_frame(&self) -> Option<PreviewFrame> {
-        self.preview_frame
-            .lock()
-            .expect("engine preview slot mutex poisoned")
-            .take()
-    }
-
-    fn send_request(&self, request: &UiToEngine) -> Result<(), BackendError> {
+    fn send(&self, request: &UiToEngine) -> Result<(), BackendError> {
         let frame = encode_frame(request).map_err(|error| {
             BackendError::Runtime(format!("engine frame encode failed: {error}"))
         })?;
-        let mut guard = self.stream.lock().expect("engine stream mutex poisoned");
-        let outcome = match guard.as_mut() {
-            Some(stream) => stream
-                .write_all(&frame)
-                .and_then(|()| stream.flush())
-                .map(|()| ()),
-            None => Err(std::io::Error::new(
-                ErrorKind::NotConnected,
-                "engine stream closed",
-            )),
-        };
-        match outcome {
-            Ok(()) => Ok(()),
-            Err(_) => {
-                *guard = None;
-                Err(BackendError::Disconnected)
+        // The engine would drop the connection over it; fail only this request.
+        if frame.len() - 4 > MAX_REQUEST_BYTES as usize {
+            return Err(BackendError::Runtime("request is too large".into()));
+        }
+        let mut stream = lock(&self.stream);
+        stream
+            .write_all(&frame)
+            .and_then(|()| stream.flush())
+            .map_err(|_| {
+                // A partially written frame cannot be recovered from.
+                let _ = stream.shutdown();
+                BackendError::Disconnected
+            })
+    }
+
+    /// Sends one request and waits for the reply carrying its id.
+    fn request(
+        &self,
+        timeout: Duration,
+        build: impl FnOnce(u64) -> UiToEngine,
+    ) -> Result<Reply, BackendError> {
+        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = sync_channel(1);
+        lock(&self.inbound.pending)
+            .as_mut()
+            .ok_or(BackendError::Disconnected)?
+            .insert(request_id, sender);
+        let forget = || {
+            if let Some(pending) = lock(&self.inbound.pending).as_mut() {
+                pending.remove(&request_id);
             }
+        };
+        if let Err(error) = self.send(&build(request_id)) {
+            forget();
+            return Err(error);
+        }
+        match receiver.recv_timeout(timeout) {
+            Ok(Reply::Control(EngineToUi::Error { message, .. })) => {
+                Err(BackendError::Runtime(message))
+            }
+            Ok(reply) => Ok(reply),
+            Err(RecvTimeoutError::Timeout) => {
+                forget();
+                Err(BackendError::Timeout)
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(BackendError::Disconnected),
         }
     }
 
-    /// Reads one full frame; `Ok(None)` when the read window elapsed. Marks
-    /// the connection dead on EOF so every later request reports
-    /// [`BackendError::Disconnected`]. Peeks the first four bytes so a binary
-    /// preview frame is not mistaken for a JSON length prefix.
-    fn read_message(&self, timeout: Duration) -> std::io::Result<Option<EngineMessage>> {
-        let mut guard = self.stream.lock().expect("engine stream mutex poisoned");
-        let Some(stream) = guard.as_mut() else {
-            return Err(std::io::Error::new(
-                ErrorKind::NotConnected,
-                "engine stream closed",
-            ));
-        };
-        stream.set_read_timeout(Some(timeout))?;
-        let mut header = [0u8; 4];
-        match stream.read_exact(&mut header) {
-            Ok(()) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                ) =>
-            {
-                return Ok(None)
-            }
-            Err(_) => {
-                *guard = None;
-                return Err(std::io::Error::new(
-                    ErrorKind::UnexpectedEof,
-                    "engine stream closed",
-                ));
-            }
-        }
-        if is_preview_frame(&header) {
-            let frame = read_preview_frame(stream, &header);
-            if frame.is_err() {
-                *guard = None;
-            }
-            return frame.map(|frame| Some(EngineMessage::Preview(frame)));
-        }
-        let payload_len = u32::from_le_bytes(header) as usize;
-        if payload_len > MAX_FRAME_BYTES as usize {
-            *guard = None;
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidData,
-                "engine control frame too large",
-            ));
-        }
-        let mut payload = vec![0u8; payload_len];
-        if stream.read_exact(&mut payload).is_err() {
-            *guard = None;
-            return Err(std::io::Error::new(
-                ErrorKind::UnexpectedEof,
-                "engine frame truncated",
-            ));
-        }
-        let mut framed = header.to_vec();
-        framed.extend_from_slice(&payload);
-        match decode_frame::<EngineToUi>(&framed) {
-            Ok((message, _)) => Ok(Some(EngineMessage::Control(message))),
-            Err(_) => {
-                *guard = None;
-                Err(std::io::Error::new(
-                    ErrorKind::InvalidData,
-                    "undecodable engine message",
-                ))
-            }
-        }
-    }
-
-    /// Reads until `target` is satisfied, absorbing everything else into
-    /// bounded slots. After the first satisfying message the loop keeps
-    /// draining for [`SETTLE_WINDOW`] so the newest state wins; a peer EOF
-    /// inside that window only ends the drain, it does not fail it.
-    fn drain(&self, target: DrainTarget) -> Result<Inbox, BackendError> {
-        let mut inbox = Inbox::default();
-        let mut satisfied_at: Option<Instant> = None;
-        let deadline = Instant::now() + REPLY_TIMEOUT;
-        loop {
-            let settled = satisfied_at
-                .map(|at| at.elapsed() >= SETTLE_WINDOW)
-                .unwrap_or(false);
-            if settled {
-                return Ok(inbox);
-            }
-            if Instant::now() > deadline {
-                return Err(BackendError::Disconnected);
-            }
-            let timeout = if satisfied_at.is_some() {
-                SETTLE_WINDOW
-            } else {
-                REPLY_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()))
-            };
-            match self.read_message(timeout) {
-                Ok(Some(message)) => {
-                    self.absorb(message, target, &mut inbox);
-                    if satisfied_at.is_none() && inbox.satisfied(target) {
-                        satisfied_at = Some(Instant::now());
-                    }
-                }
-                // Read window elapsed with nothing pending.
-                Ok(None) if satisfied_at.is_some() => return Ok(inbox),
-                Ok(None) => {}
-                // Stream closed. Anything already collected still counts.
-                Err(_) if satisfied_at.is_some() => return Ok(inbox),
-                Err(_) => return Err(BackendError::Disconnected),
-            }
-        }
-    }
-
-    fn absorb(&self, message: EngineMessage, target: DrainTarget, inbox: &mut Inbox) {
-        let message = match message {
-            EngineMessage::Preview(frame) => {
-                if target.matches_frame(&frame) {
-                    // This call is actively asking for a scene frame; consume the
-                    // push directly instead of parking it.
-                    inbox.reply_seen = true;
-                    inbox.reply_frame = Some(frame);
-                } else {
-                    // Newest-wins slot for a later capture call.
-                    *self
-                        .preview_frame
-                        .lock()
-                        .expect("engine preview slot mutex poisoned") = Some(frame);
-                }
-                return;
-            }
-            EngineMessage::Control(message) => message,
-        };
-        match message {
-            EngineToUi::Snapshot(snapshot) => inbox.snapshot = Some(snapshot),
-            EngineToUi::PreviewUnavailable { request_id } => {
-                if target.matches_id(request_id) || target == DrainTarget::SceneFrame {
-                    // Correlated "no frame" reply: the drain is done, the
-                    // caller reports a capture failure.
-                    inbox.reply_seen = true;
-                }
-            }
-            EngineToUi::InteractReply {
-                request_id,
-                data_uri,
-            } => {
-                if target.matches_id(request_id) {
-                    inbox.reply_seen = true;
-                    inbox.reply_data_uri = data_uri;
-                }
-            }
-            EngineToUi::DebugLogHistoryData {
-                request_id,
-                entries,
-            } => {
-                if target.matches_id(request_id) {
-                    inbox.reply_seen = true;
-                    inbox.reply_log_entries = Some(entries);
-                }
-            }
-            EngineToUi::DebugLogCleared { request_id } => {
-                if target.matches_id(request_id) {
-                    inbox.reply_seen = true;
-                }
-            }
-            EngineToUi::SourceSettingsData {
-                request_id,
-                settings,
-            } => {
-                if target.matches_id(request_id) {
-                    inbox.reply_seen = true;
-                    inbox.reply_source_settings = settings;
-                }
-            }
-            EngineToUi::SourceFiltersData {
-                request_id,
-                filters,
-            } => {
-                if target.matches_id(request_id) {
-                    inbox.reply_seen = true;
-                    inbox.reply_source_filters = filters;
-                }
-            }
-            EngineToUi::FilterSettingsData {
-                request_id,
-                settings,
-            } => {
-                if target.matches_id(request_id) {
-                    inbox.reply_seen = true;
-                    inbox.reply_filter_settings = Some(settings);
-                }
-            }
-            EngineToUi::SystemFontsData { request_id, fonts } => {
-                if target.matches_id(request_id) {
-                    inbox.reply_seen = true;
-                    inbox.reply_system_fonts = Some(fonts);
-                }
-            }
-            EngineToUi::SourceDevicesData {
-                request_id,
-                devices,
-            } => {
-                if target.matches_id(request_id) {
-                    inbox.reply_seen = true;
-                    inbox.reply_source_devices = Some(devices);
-                }
-            }
-            EngineToUi::Status(_) => {}
-            EngineToUi::Error {
-                request_id,
-                message,
-            } => {
-                let correlated = match request_id {
-                    Some(id) => target.matches_id(id),
-                    None => false,
-                };
-                if correlated {
-                    inbox.reply_error = Some(message);
-                } else {
-                    inbox.uncorrelated_error = Some(message);
-                }
-            }
-        }
+    fn shut_down_engine(&self) -> Result<(), BackendError> {
+        self.request(SHUTDOWN_TIMEOUT, |request_id| UiToEngine::Shutdown {
+            request_id,
+        })
+        .map(|_| ())
     }
 }
 
-/// Reads the rest of a binary preview frame whose four-byte magic prefix was
-/// already consumed: request id, dimensions, payload length, then the pixels.
-/// The payload length is bounded before the allocation so a corrupt stream
-/// cannot make the UI allocate gigabytes.
-fn read_preview_frame<S: EngineStream + ?Sized>(
-    stream: &mut S,
-    magic: &[u8; 4],
-) -> std::io::Result<PreviewFrame> {
-    debug_assert!(is_preview_frame(magic));
-    let mut rest = [0u8; PREVIEW_FRAME_HEADER_BYTES - 4];
-    stream.read_exact(&mut rest)?;
-    let request_id = u64::from_le_bytes(rest[0..8].try_into().expect("8-byte slice"));
-    let width = u32::from_le_bytes(rest[8..12].try_into().expect("4-byte slice"));
-    let height = u32::from_le_bytes(rest[12..16].try_into().expect("4-byte slice"));
-    let rgba_len = u32::from_le_bytes(rest[16..20].try_into().expect("4-byte slice")) as usize;
-    if rgba_len > MAX_PREVIEW_FRAME_BYTES as usize {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidData,
-            format!("preview frame payload exceeds {MAX_PREVIEW_FRAME_BYTES} bytes"),
-        ));
-    }
-    let mut rgba = vec![0u8; rgba_len];
-    stream.read_exact(&mut rgba)?;
-    let frame = PreviewFrame {
-        request_id,
-        width,
-        height,
-        rgba,
-    };
-    frame
-        .validate()
-        .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))?;
-    Ok(frame)
-}
 impl Drop for Connection {
     fn drop(&mut self) {
-        // Best-effort orderly exit; the engine also exits on client EOF.
+        let child = lock(&self.child).take();
         // Only a process we own is worth waiting for; an external engine
-        // finalizes on its own.
-        let owns_engine = self
-            .child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some();
-        if self.send_request(&UiToEngine::Shutdown).is_ok() && owns_engine {
-            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-            while Instant::now() < deadline {
-                match self.read_message(Duration::from_millis(200)) {
-                    Ok(Some(_)) => continue,
-                    Ok(None) => continue,
-                    Err(_) => break,
-                }
-            }
+        // finalizes on its own once the connection closes.
+        if child.is_some() {
+            let _ = self.shut_down_engine();
         }
-        // Closing our end is the fallback stop request.
-        self.stream
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(child) = self
-            .child
-            .lock()
-            .expect("engine child mutex poisoned")
-            .as_mut()
-        {
-            // The socket closing does not mean the process is done: let it
-            // finish on its own before forcing it.
-            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-            while Instant::now() < deadline {
-                match child.try_wait() {
-                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                    _ => return,
-                }
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+        let _ = lock(&self.stream).shutdown();
+        if let Some(child) = child {
+            wait_or_kill(child);
         }
     }
+}
+
+/// The connection closing does not mean the process is done: let it finish on
+/// its own before forcing it.
+fn wait_or_kill(mut child: Child) {
+    let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            _ => return,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// UI-side handle to the engine process. Implements
@@ -485,117 +255,83 @@ pub struct EngineClient {
     connection: Arc<Connection>,
 }
 
+/// Extracts one reply variant; anything else is a protocol violation.
+macro_rules! expect_reply {
+    ($reply:expr, $pattern:pat => $value:expr) => {
+        match $reply? {
+            Reply::Control($pattern) => Ok($value),
+            _ => Err(BackendError::Runtime("unexpected engine reply".into())),
+        }
+    };
+}
+
 impl EngineClient {
     /// Connects (or spawns) the engine process.
     pub fn new() -> Result<Self, BackendError> {
-        if let Ok(value) = std::env::var("REVO_ENGINE_SOCK") {
-            if let Ok(endpoint) = EngineEndpoint::parse(&value) {
-                if let Ok(stream) = connect(&endpoint) {
-                    return Ok(Self::over_stream(stream, None));
-                }
-            }
-        }
-        let binary = engine_binary_path().ok_or_else(|| {
-            BackendError::Runtime(
-                "engine binary not found; build it with `cargo build --manifest-path \
-                 crates/revo-backend/Cargo.toml --bin revo-engine`"
-                    .into(),
-            )
-        })?;
-        // The engine binds its own platform default endpoint and publishes it
-        // here: the UI cannot name the TCP port before bind assigns it, and it
-        // must not keep a stale endpoint file from a previous run.
-        let endpoint_file = endpoint_file_path();
-        let _ = std::fs::remove_file(&endpoint_file);
-        let mut child = Command::new(&binary)
-            .arg("--endpoint-file")
-            .arg(&endpoint_file)
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| BackendError::Runtime(format!("engine spawn failed: {error}")))?;
-        let outcome = match connect_to_spawned_engine(&mut child, &endpoint_file) {
-            Ok(stream) => Ok(Self::over_stream(stream, Some(child))),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(error)
+        let connection = match std::env::var("REVO_ENGINE_SOCK") {
+            Ok(value) => connect_external(&value)?,
+            Err(_) => {
+                let binary = engine_binary_path().ok_or_else(|| {
+                    BackendError::Runtime(
+                        "engine binary not found; build it with `cargo build --manifest-path \
+                         crates/revo-backend/Cargo.toml --bin revo-engine`"
+                            .into(),
+                    )
+                })?;
+                spawn_engine(&binary)?
             }
         };
-        let _ = std::fs::remove_file(&endpoint_file);
-        outcome
-    }
-
-    fn over_stream(stream: Box<dyn EngineStream + Send>, child: Option<Child>) -> Self {
-        Self {
-            connection: Arc::new(Connection {
-                stream: Mutex::new(Some(stream)),
-                child: Mutex::new(child),
-                next_request_id: AtomicU64::new(1),
-                preview_frame: Mutex::new(None),
-            }),
-        }
+        Ok(Self {
+            connection: Arc::new(connection),
+        })
     }
 
     /// Captures one preview frame as raw RGBA. Without a `source_id` the
-    /// newest engine-pushed scene frame is drained first (bounded, newest
-    /// wins); only an empty slot issues a correlated capture request. The
-    /// engine answers with a binary frame, so no PNG encode or base64
-    /// expansion happens anywhere on this path.
+    /// newest engine-pushed scene frame is taken first; only an empty slot
+    /// issues a capture request. The engine answers with a binary frame, so no
+    /// PNG encode or base64 expansion happens anywhere on this path.
     pub fn capture_preview_frame(
         &mut self,
         source_id: Option<&str>,
     ) -> Result<PreviewFrame, BackendError> {
         if source_id.is_none() {
-            if let Some(frame) = self.connection.take_preview_frame() {
+            if let Some(frame) = lock(&self.connection.inbound.preview_frame).take() {
                 return Ok(frame);
             }
         }
-        let request_id = self.connection.next_request_id();
-        self.connection
-            .send_request(&UiToEngine::PreviewFrameOnce {
-                request_id,
-                source_id: source_id.map(str::to_owned),
-            })?;
-        let target = if source_id.is_none() {
-            DrainTarget::SceneFrame
-        } else {
-            DrainTarget::Reply(request_id)
-        };
-        let inbox = self.connection.drain(target)?;
-        if let Some(error) = inbox.reply_error.or(inbox.uncorrelated_error) {
-            return Err(BackendError::Runtime(error));
+        let reply =
+            self.connection
+                .request(QUERY_TIMEOUT, |request_id| UiToEngine::PreviewFrameOnce {
+                    request_id,
+                    source_id: source_id.map(str::to_owned),
+                })?;
+        match reply {
+            Reply::Preview(frame) => Ok(frame),
+            Reply::Control(_) => Err(BackendError::Runtime("no frame captured".into())),
         }
-        inbox
-            .reply_frame
-            .ok_or_else(|| BackendError::Runtime("no frame captured".into()))
     }
 
     /// Opens the browser-interaction CDP session for one source.
     pub fn interact_open(&mut self, source_id: &str) -> Result<(), BackendError> {
-        self.interact_fire(source_id, |request_id, source_id| {
-            UiToEngine::InteractOpen {
-                request_id,
-                source_id: source_id.to_owned(),
-            }
+        let source_id = source_id.to_owned();
+        self.interact(|request_id| UiToEngine::InteractOpen {
+            request_id,
+            source_id,
         })
+        .map(|_| ())
     }
 
     /// Fetches the newest browser-source frame from its CDP session.
     pub fn interact_frame(&mut self, source_id: &str) -> Result<Option<String>, BackendError> {
-        let request_id = self.connection.next_request_id();
-        self.connection.send_request(&UiToEngine::InteractFrame {
+        let source_id = source_id.to_owned();
+        self.interact(|request_id| UiToEngine::InteractFrame {
             request_id,
-            source_id: source_id.to_owned(),
-        })?;
-        let inbox = self.connection.drain(DrainTarget::Reply(request_id))?;
-        if let Some(error) = inbox.reply_error {
-            return Err(BackendError::Runtime(error));
-        }
-        Ok(inbox.reply_data_uri)
+            source_id,
+        })
     }
 
     /// Forwards one typed mouse interaction (Svelte payload fields).
+    #[allow(clippy::too_many_arguments)]
     pub fn interact_mouse(
         &mut self,
         source_id: &str,
@@ -608,21 +344,19 @@ impl EngineClient {
         delta_x: f64,
         delta_y: f64,
     ) -> Result<(), BackendError> {
-        let (kind, button) = (kind.to_owned(), button.to_owned());
-        self.interact_fire(source_id, move |request_id, source_id| {
-            UiToEngine::InteractMouse {
-                request_id,
-                source_id: source_id.to_owned(),
-                kind,
-                x,
-                y,
-                button,
-                buttons,
-                click_count,
-                delta_x,
-                delta_y,
-            }
+        self.interact(|request_id| UiToEngine::InteractMouse {
+            request_id,
+            source_id: source_id.to_owned(),
+            kind: kind.to_owned(),
+            x,
+            y,
+            button: button.to_owned(),
+            buttons,
+            click_count,
+            delta_x,
+            delta_y,
         })
+        .map(|_| ())
     }
 
     /// Forwards one typed key interaction (Svelte payload fields).
@@ -635,89 +369,77 @@ impl EngineClient {
         key_code: i64,
         text: &str,
     ) -> Result<(), BackendError> {
-        let (kind, key, code, text) = (
-            kind.to_owned(),
-            key.to_owned(),
-            code.to_owned(),
-            text.to_owned(),
-        );
-        self.interact_fire(source_id, move |request_id, source_id| {
-            UiToEngine::InteractKey {
-                request_id,
-                source_id: source_id.to_owned(),
-                kind,
-                key,
-                code,
-                key_code,
-                text,
-            }
+        self.interact(|request_id| UiToEngine::InteractKey {
+            request_id,
+            source_id: source_id.to_owned(),
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+            code: code.to_owned(),
+            key_code,
+            text: text.to_owned(),
         })
+        .map(|_| ())
     }
 
     /// Re-runs the session's custom CSS/JS injection.
     pub fn interact_reapply(&mut self, source_id: &str) -> Result<(), BackendError> {
-        self.interact_fire(source_id, |request_id, source_id| {
-            UiToEngine::InteractReapply {
-                request_id,
-                source_id: source_id.to_owned(),
-            }
+        let source_id = source_id.to_owned();
+        self.interact(|request_id| UiToEngine::InteractReapply {
+            request_id,
+            source_id,
         })
+        .map(|_| ())
     }
 
     /// Closes the source's CDP session and its headless browser.
     /// Fire-and-forget: errors cannot reach the UI once the window is gone.
     pub fn interact_close(&mut self, source_id: &str) {
-        let _ = self.connection.send_request(&UiToEngine::InteractClose {
+        let _ = self.connection.send(&UiToEngine::InteractClose {
             source_id: source_id.to_owned(),
         });
+    }
+
+    fn interact(
+        &self,
+        build: impl FnOnce(u64) -> UiToEngine,
+    ) -> Result<Option<String>, BackendError> {
+        expect_reply!(self.connection.request(INTERACT_TIMEOUT, build),
+            EngineToUi::InteractReply { data_uri, .. } => data_uri)
+    }
+
+    fn query(&self, build: impl FnOnce(u64) -> UiToEngine) -> Result<Reply, BackendError> {
+        self.connection.request(QUERY_TIMEOUT, build)
     }
 
     /// Fetches the engine process's libobs debug-log history so the debug
     /// console shows revo-lib entries even though the registry lives in the
     /// engine process.
     pub fn debug_log_history(&mut self) -> Result<Vec<DebugLogEntry>, BackendError> {
-        let request_id = self.connection.next_request_id();
-        self.connection
-            .send_request(&UiToEngine::DebugLogHistory { request_id })?;
-        let inbox = self.connection.drain(DrainTarget::Reply(request_id))?;
-        if let Some(error) = inbox.reply_error {
-            return Err(BackendError::Runtime(error));
-        }
-        Ok(inbox.reply_log_entries.unwrap_or_default())
+        expect_reply!(self.query(|request_id| UiToEngine::DebugLogHistory { request_id }),
+            EngineToUi::DebugLogHistoryData { entries, .. } => entries)
+    }
+
+    /// Clears the engine process's libobs debug-log registry.
+    pub fn debug_log_clear(&mut self) -> Result<(), BackendError> {
+        expect_reply!(self.query(|request_id| UiToEngine::DebugLogClear { request_id }),
+            EngineToUi::DebugLogCleared { .. } => ())
     }
 
     /// Fetches one source's full settings (params + typed property specs)
-    /// over IPC; `None` when the engine cannot resolve the source.
+    /// over IPC; an error when the engine cannot resolve the source.
     pub fn source_settings(&mut self, id: &str) -> Result<SourceSettingsData, BackendError> {
-        let request_id = self.connection.next_request_id();
-        self.connection.send_request(&UiToEngine::SourceSettings {
-            request_id,
-            id: id.to_owned(),
-        })?;
-        let inbox = self.connection.drain(DrainTarget::Reply(request_id))?;
-        if let Some(error) = inbox.reply_error {
-            return Err(BackendError::Runtime(error));
-        }
-        inbox
-            .reply_source_settings
-            .ok_or_else(|| BackendError::Runtime("source settings unavailable".into()))
+        let id = id.to_owned();
+        let settings: Result<_, BackendError> = expect_reply!(
+            self.query(|request_id| UiToEngine::SourceSettings { request_id, id }),
+            EngineToUi::SourceSettingsData { settings, .. } => settings);
+        settings?.ok_or_else(|| BackendError::Runtime("source settings unavailable".into()))
     }
 
     /// Fetches one source's filter list over IPC.
-    pub fn source_filters(
-        &mut self,
-        id: &str,
-    ) -> Result<Vec<revo_core::models::SourceFilterItem>, BackendError> {
-        let request_id = self.connection.next_request_id();
-        self.connection.send_request(&UiToEngine::SourceFilters {
-            request_id,
-            id: id.to_owned(),
-        })?;
-        let inbox = self.connection.drain(DrainTarget::Reply(request_id))?;
-        if let Some(error) = inbox.reply_error {
-            return Err(BackendError::Runtime(error));
-        }
-        Ok(inbox.reply_source_filters)
+    pub fn source_filters(&mut self, id: &str) -> Result<Vec<SourceFilterItem>, BackendError> {
+        let id = id.to_owned();
+        expect_reply!(self.query(|request_id| UiToEngine::SourceFilters { request_id, id }),
+            EngineToUi::SourceFiltersData { filters, .. } => filters)
     }
 
     /// Fetches one filter's full settings over IPC (typed property specs);
@@ -729,32 +451,20 @@ impl EngineClient {
         filter_name: &str,
         kind: &str,
     ) -> Result<Option<SourceSettingsData>, BackendError> {
-        let request_id = self.connection.next_request_id();
-        self.connection.send_request(&UiToEngine::FilterSettings {
-            request_id,
-            source_id: source_id.to_owned(),
-            filter_name: filter_name.to_owned(),
-            kind: kind.to_owned(),
-        })?;
-        let inbox = self.connection.drain(DrainTarget::Reply(request_id))?;
-        if let Some(error) = inbox.reply_error {
-            return Err(BackendError::Runtime(error));
-        }
-        Ok(inbox
-            .reply_filter_settings
-            .ok_or_else(|| BackendError::Runtime("no filter settings reply".into()))?)
+        expect_reply!(
+            self.query(|request_id| UiToEngine::FilterSettings {
+                request_id,
+                source_id: source_id.to_owned(),
+                filter_name: filter_name.to_owned(),
+                kind: kind.to_owned(),
+            }),
+            EngineToUi::FilterSettingsData { settings, .. } => settings)
     }
 
     /// Enumerates the engine's system font families (engine-side `fc-list`).
-    pub fn system_fonts(&mut self) -> Result<Vec<revo_core::models::SourceTypeItem>, BackendError> {
-        let request_id = self.connection.next_request_id();
-        self.connection
-            .send_request(&UiToEngine::SystemFonts { request_id })?;
-        let inbox = self.connection.drain(DrainTarget::Reply(request_id))?;
-        if let Some(error) = inbox.reply_error {
-            return Err(BackendError::Runtime(error));
-        }
-        Ok(inbox.reply_system_fonts.unwrap_or_default())
+    pub fn system_fonts(&mut self) -> Result<Vec<SourceTypeItem>, BackendError> {
+        expect_reply!(self.query(|request_id| UiToEngine::SystemFonts { request_id }),
+            EngineToUi::SystemFontsData { fonts, .. } => fonts)
     }
 
     /// Enumerates the engine's device catalog for one source type over IPC
@@ -763,86 +473,120 @@ impl EngineClient {
     pub fn source_devices(
         &mut self,
         source_type: &str,
-    ) -> Result<Vec<revo_core::models::SourceTypeItem>, BackendError> {
-        let request_id = self.connection.next_request_id();
-        self.connection.send_request(&UiToEngine::SourceDevices {
-            request_id,
-            source_type: source_type.to_owned(),
-        })?;
-        let inbox = self.connection.drain(DrainTarget::Reply(request_id))?;
-        if let Some(error) = inbox.reply_error {
-            return Err(BackendError::Runtime(error));
-        }
-        Ok(inbox.reply_source_devices.unwrap_or_default())
-    }
-
-    /// Clears the engine process's libobs debug-log registry.
-    pub fn debug_log_clear(&mut self) -> Result<(), BackendError> {
-        let request_id = self.connection.next_request_id();
-        self.connection
-            .send_request(&UiToEngine::DebugLogClear { request_id })?;
-        let inbox = self.connection.drain(DrainTarget::Reply(request_id))?;
-        if let Some(error) = inbox.reply_error {
-            return Err(BackendError::Runtime(error));
-        }
-        Ok(())
-    }
-
-    fn interact_fire(
-        &mut self,
-        source_id: &str,
-        build: impl FnOnce(u64, &str) -> UiToEngine,
-    ) -> Result<(), BackendError> {
-        let request_id = self.connection.next_request_id();
-        self.connection
-            .send_request(&build(request_id, source_id))?;
-        let inbox = self.connection.drain(DrainTarget::Reply(request_id))?;
-        if let Some(error) = inbox.reply_error {
-            return Err(BackendError::Runtime(error));
-        }
-        Ok(())
+    ) -> Result<Vec<SourceTypeItem>, BackendError> {
+        let source_type = source_type.to_owned();
+        expect_reply!(
+            self.query(|request_id| UiToEngine::SourceDevices { request_id, source_type }),
+            EngineToUi::SourceDevicesData { devices, .. } => devices)
     }
 }
 
-/// Endpoint publication file, unique per UI process so concurrent sessions
-/// never read each other's endpoint.
-fn endpoint_file_path() -> PathBuf {
-    std::env::temp_dir().join(format!("revo-engine-ui-{}.endpoint", std::process::id()))
+/// Attaches to an engine someone else started. An explicit request that fails
+/// is an error: silently spawning a second engine would hide it.
+fn connect_external(value: &str) -> Result<Connection, BackendError> {
+    let failed = |error: std::io::Error| {
+        BackendError::Runtime(format!("REVO_ENGINE_SOCK connection failed: {error}"))
+    };
+    let token = std::env::var("REVO_ENGINE_TOKEN").map_err(|_| {
+        BackendError::Runtime("REVO_ENGINE_SOCK also needs REVO_ENGINE_TOKEN".into())
+    })?;
+    let stream = connect(&EngineEndpoint::parse(value).map_err(failed)?).map_err(failed)?;
+    Connection::open(stream, Some(token.trim()), None)
 }
 
-/// Polls the published endpoint, then the endpoint itself, until the deadline
-/// while watching for an early engine exit.
-fn connect_to_spawned_engine(
+fn spawn_error(error: impl std::fmt::Display) -> BackendError {
+    BackendError::Runtime(format!("engine spawn failed: {error}"))
+}
+
+/// Finishes opening a spawned engine's connection, not leaving the process
+/// behind when that fails.
+fn open_spawned(
+    mut child: Child,
+    stream: Result<Box<dyn EngineStream + Send>, BackendError>,
+    token: Option<&str>,
+) -> Result<Connection, BackendError> {
+    match stream.and_then(|stream| Connection::open(stream, token, None)) {
+        Ok(connection) => {
+            *lock(&connection.child) = Some(child);
+            Ok(connection)
+        }
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        }
+    }
+}
+
+fn spawn_engine(binary: &std::path::Path) -> Result<Connection, BackendError> {
+    // Lets the Windows connection path be exercised on any platform.
+    if cfg!(unix) && std::env::var("REVO_ENGINE_TRANSPORT").as_deref() != Ok("tcp") {
+        #[cfg(unix)]
+        return spawn_inherited(binary);
+    }
+    spawn_loopback(binary)
+}
+
+#[cfg(unix)]
+fn spawn_inherited(binary: &std::path::Path) -> Result<Connection, BackendError> {
+    use std::os::unix::net::UnixStream;
+    let (ours, theirs) = UnixStream::pair().map_err(spawn_error)?;
+    // The parent's copy of `theirs` dies with the Command, so the engine's
+    // exit is visible as EOF.
+    let child = Command::new(binary)
+        .arg("--inherited")
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)))
+        .spawn()
+        .map_err(spawn_error)?;
+    open_spawned(child, Ok(Box::new(ours)), None)
+}
+
+fn spawn_loopback(binary: &std::path::Path) -> Result<Connection, BackendError> {
+    let token = random_token()?;
+    let mut child = Command::new(binary)
+        .arg("--spawned")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(spawn_error)?;
+    let stream = loopback_stream(&mut child, &token);
+    open_spawned(child, stream, Some(&token))
+}
+
+fn loopback_stream(
     child: &mut Child,
-    endpoint_file: &Path,
+    token: &str,
 ) -> Result<Box<dyn EngineStream + Send>, BackendError> {
-    let deadline = Instant::now() + SPAWN_CONNECT_TIMEOUT;
-    loop {
-        if let Ok(Some(_)) = child.try_wait() {
-            return Err(BackendError::Runtime(
-                "engine process exited before accepting a connection".into(),
-            ));
-        }
-        match read_endpoint_file(endpoint_file) {
-            Ok(Some(endpoint)) => {
-                if let Ok(stream) = connect(&endpoint) {
-                    return Ok(stream);
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                return Err(BackendError::Runtime(format!(
-                    "engine endpoint file unreadable: {error}"
-                )))
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(BackendError::Runtime(
-                "engine endpoint never became ready".into(),
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let mut stdin = child.stdin.take().ok_or_else(|| spawn_error("no stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| spawn_error("no stdout"))?;
+    writeln!(stdin, "{token}").map_err(spawn_error)?;
+    let (sender, receiver) = sync_channel(1);
+    std::thread::Builder::new()
+        .name("revo-engine-stdout".into())
+        .spawn(move || {
+            let mut stdout = BufReader::new(stdout);
+            let mut line = String::new();
+            let _ = stdout.read_line(&mut line);
+            let _ = sender.send(line);
+            // Keep draining: a full pipe would block the engine.
+            let _ = std::io::copy(&mut stdout, &mut std::io::stdout());
+        })
+        .map_err(spawn_error)?;
+    let line = receiver
+        .recv_timeout(SPAWN_TIMEOUT)
+        .map_err(|_| spawn_error("the engine never reported its endpoint"))?;
+    let endpoint = EngineEndpoint::parse(&line).map_err(spawn_error)?;
+    connect(&endpoint).map_err(spawn_error)
+}
+
+/// 256 random bits, hex encoded.
+fn random_token() -> Result<String, BackendError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(spawn_error)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn engine_binary_path() -> Option<PathBuf> {
@@ -872,190 +616,200 @@ fn engine_binary_path() -> Option<PathBuf> {
 
 impl BackendRuntime for EngineClient {
     fn execute(&mut self, command: BackendCommand) -> Result<(), BackendError> {
-        self.connection
-            .send_request(&UiToEngine::Command(command))?;
-        let inbox = self.connection.drain(DrainTarget::Snapshot)?;
-        if let Some(error) = inbox.uncorrelated_error {
-            return Err(BackendError::Runtime(error));
-        }
-        Ok(())
+        let timeout = match command {
+            BackendCommand::StartObs => START_TIMEOUT,
+            _ => COMMAND_TIMEOUT,
+        };
+        let result: Result<_, BackendError> = expect_reply!(
+            self.connection.request(timeout, |request_id| UiToEngine::Command {
+                request_id,
+                command,
+            }),
+            EngineToUi::CommandResult { result, .. } => result);
+        result?.map_err(BackendError::Runtime)
     }
 
     fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
-        self.connection.send_request(&UiToEngine::RequestSnapshot)?;
-        let inbox = self.connection.drain(DrainTarget::Snapshot)?;
-        inbox.snapshot.ok_or(BackendError::Disconnected)
+        expect_reply!(self.query(|request_id| UiToEngine::RequestSnapshot { request_id }),
+            EngineToUi::SnapshotData { snapshot, .. } => snapshot)
     }
 
     fn shutdown(&mut self) -> Result<(), BackendError> {
-        self.connection.send_request(&UiToEngine::Shutdown)?;
-        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        while Instant::now() < deadline {
-            match self.connection.read_message(Duration::from_millis(200)) {
-                Ok(Some(_)) => continue,
-                Ok(None) => continue,
-                Err(_) => break,
-            }
-        }
-        Ok(())
+        self.connection.shut_down_engine()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revo_core::ipc::{decode_frame, encode_frame};
+    use revo_core::wire::server_handshake;
 
-    /// Minimal in-test engine: replies to every request like the real
-    /// serve loop so the client's request/reply mechanics are exercised
-    /// without libobs.
+    /// Minimal in-test engine speaking the real wire protocol.
     struct StubEngine {
         stream: Box<dyn EngineStream + Send>,
+        reader: FrameReader,
     }
 
     impl StubEngine {
-        fn read_request(&mut self) -> Option<UiToEngine> {
-            let mut header = [0u8; 4];
-            self.stream.read_exact(&mut header).ok()?;
-            let payload_len = u32::from_le_bytes(header) as usize;
-            let mut payload = vec![0u8; payload_len];
-            self.stream.read_exact(&mut payload).ok()?;
-            let mut framed = header.to_vec();
-            framed.extend_from_slice(&payload);
-            decode_frame::<UiToEngine>(&framed).ok().map(|(m, _)| m)
+        fn request(&mut self) -> UiToEngine {
+            self.reader
+                .read(&mut self.stream)
+                .expect("request frame")
+                .expect("request before EOF")
+                .decode()
+                .expect("request decodes")
         }
 
         fn send(&mut self, message: &EngineToUi) {
             let frame = encode_frame(message).expect("stub frame");
             self.stream.write_all(&frame).expect("stub send");
-            self.stream.flush().expect("stub flush");
         }
 
-        /// Sends one binary preview frame the way the real engine does.
-        fn send_preview(&mut self, frame: &PreviewFrame) {
-            let encoded = revo_core::ipc::encode_preview_frame(frame);
+        fn preview(&mut self, frame: &PreviewFrame) {
+            let encoded = revo_core::ipc::encode_preview_frame(frame).expect("stub preview");
             self.stream.write_all(&encoded).expect("stub preview send");
-            self.stream.flush().expect("stub preview flush");
         }
 
-        fn push_snapshot(&mut self, running: bool) {
-            self.send(&EngineToUi::Snapshot(BackendSnapshot {
-                obs_running: running,
-                ..BackendSnapshot::default()
-            }));
-        }
-    }
-
-    /// Builds a client over a socket pair plus the stub's half.
-    fn client_and_stub() -> (EngineClient, StubEngine) {
-        let (client_half, server_half) =
-            revo_core::transport::test_pair().expect("engine transport pair");
-        let client = EngineClient::over_stream(client_half, None);
-        (
-            client,
-            StubEngine {
-                stream: server_half,
-            },
-        )
-    }
-
-    #[test]
-    fn execute_round_trips_command_and_reports_engine_errors() {
-        let (mut client, mut stub) = client_and_stub();
-
-        // A command reply carries a snapshot; success surfaces as Ok.
-        std::thread::spawn(move || {
-            let request = stub.read_request().expect("command request");
-            assert!(matches!(request, UiToEngine::Command(_)));
-            stub.push_snapshot(true);
-        });
-        client
-            .execute(BackendCommand::StartObs)
-            .expect("execute ok");
-    }
-
-    #[test]
-    fn execute_surfaces_uncorrelated_engine_errors() {
-        let (mut client, mut stub) = client_and_stub();
-        std::thread::spawn(move || {
-            let _ = stub.read_request().expect("command request");
-            stub.send(&EngineToUi::Error {
-                request_id: None,
-                message: "obs_startup failed".into(),
+        fn snapshot(&mut self, request_id: u64, running: bool) {
+            self.send(&EngineToUi::SnapshotData {
+                request_id,
+                snapshot: BackendSnapshot {
+                    obs_running: running,
+                    ..BackendSnapshot::default()
+                },
             });
-            stub.push_snapshot(false);
+        }
+    }
+
+    fn client_and_stub() -> (EngineClient, StubEngine) {
+        let (near, mut far) = revo_core::transport::test_pair().expect("transport pair");
+        let server = std::thread::spawn(move || {
+            server_handshake(&mut far, None).expect("handshake");
+            far
         });
+        let connection = Connection::open(near, None, None).expect("client connects");
+        let client = EngineClient {
+            connection: Arc::new(connection),
+        };
+        let stub = StubEngine {
+            stream: server.join().unwrap(),
+            reader: FrameReader::for_engine(),
+        };
+        (client, stub)
+    }
+
+    fn wait_for_push(client: &EngineClient) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&client.connection.inbound.preview_frame).is_none() {
+            assert!(Instant::now() < deadline, "pushed frame never arrived");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn execute_reports_the_result_of_its_own_command() {
+        let (mut client, mut stub) = client_and_stub();
+        let engine = std::thread::spawn(move || {
+            for result in [Ok(()), Err("obs_startup failed".to_string())] {
+                match stub.request() {
+                    UiToEngine::Command { request_id, .. } => {
+                        stub.send(&EngineToUi::CommandResult { request_id, result })
+                    }
+                    other => panic!("expected a command, got {other:?}"),
+                }
+            }
+        });
+        client.execute(BackendCommand::StartObs).expect("success");
         let error = client
             .execute(BackendCommand::StartObs)
             .expect_err("engine error propagates");
         assert!(error.to_string().contains("obs_startup failed"));
+        engine.join().unwrap();
     }
 
     #[test]
-    fn snapshot_reads_the_reply_and_settles_stale_pushes() {
+    fn a_late_reply_never_answers_the_next_request() {
         let (client, mut stub) = client_and_stub();
-        std::thread::spawn(move || {
-            let _ = stub.read_request().expect("snapshot request");
-            // A stale engine-pushed preview frame arrives before the reply.
-            stub.send_preview(&preview_frame(1, 1, vec![1, 2, 3, 4]));
-            stub.push_snapshot(true);
+        let engine = std::thread::spawn(move || {
+            let first = stub.request();
+            let second = stub.request();
+            let (
+                UiToEngine::RequestSnapshot { request_id: late },
+                UiToEngine::RequestSnapshot {
+                    request_id: current,
+                },
+            ) = (first, second)
+            else {
+                panic!("expected snapshot requests");
+            };
+            stub.snapshot(late, true);
+            stub.snapshot(current, false);
         });
-        let snapshot = client.snapshot().expect("snapshot reply");
-        assert!(snapshot.obs_running);
+        let timed_out = client
+            .connection
+            .request(Duration::from_millis(20), |request_id| {
+                UiToEngine::RequestSnapshot { request_id }
+            });
+        assert!(matches!(timed_out, Err(BackendError::Timeout)));
+        assert!(!client.snapshot().expect("second reply").obs_running);
+        engine.join().unwrap();
     }
 
     #[test]
-    fn preview_capture_prefers_the_pushed_slot() {
+    fn replies_return_without_a_settle_delay() {
         let (client, mut stub) = client_and_stub();
-        // The engine pushes a frame unprompted (its own cadence).
-        stub.send_preview(&preview_frame(2, 2, vec![9; 16]));
-        let mut client = client;
-        let frame = client
-            .capture_preview_frame(None)
-            .expect("pushed frame drained");
+        let engine = std::thread::spawn(move || {
+            for _ in 0..100 {
+                let UiToEngine::RequestSnapshot { request_id } = stub.request() else {
+                    panic!("expected a snapshot request");
+                };
+                stub.snapshot(request_id, true);
+            }
+        });
+        let started = Instant::now();
+        for _ in 0..100 {
+            client.snapshot().unwrap();
+        }
+        // The previous protocol spent at least 30 ms on each of them.
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        engine.join().unwrap();
+    }
+
+    #[test]
+    fn preview_capture_takes_the_newest_pushed_frame_without_a_request() {
+        let (mut client, mut stub) = client_and_stub();
+        stub.preview(&PreviewFrame::new(2, 2, vec![9; 16]));
+        wait_for_push(&client);
+        let frame = client.capture_preview_frame(None).expect("pushed frame");
         assert_eq!((frame.width, frame.height), (2, 2));
-        assert_eq!(frame.rgba, vec![9; 16]);
-        // The slot is consumed (newest wins); the next push is picked up the
-        // same way, and the second call never issued a request.
-        stub.send_preview(&preview_frame(1, 1, vec![7, 7, 7, 7]));
-        let frame = client.capture_preview_frame(None).expect("pushed again");
-        assert_eq!((frame.width, frame.height), (1, 1));
-        assert_eq!(frame.rgba, vec![7, 7, 7, 7]);
+        assert_eq!(client.connection.next_request_id.load(Ordering::Relaxed), 1);
     }
 
     #[test]
     fn preview_capture_correlates_the_request_id() {
-        let (mut client, stub) = client_and_stub();
-        std::thread::spawn(move || {
-            let mut stub = stub;
-            let request = stub.read_request().expect("capture request");
-            let request_id = match request {
-                UiToEngine::PreviewFrameOnce { request_id, .. } => request_id,
-                other => panic!("expected PreviewFrameOnce, got {other:?}"),
+        let (mut client, mut stub) = client_and_stub();
+        let engine = std::thread::spawn(move || {
+            let UiToEngine::PreviewFrameOnce { request_id, .. } = stub.request() else {
+                panic!("expected PreviewFrameOnce");
             };
-            // A stale frame carrying a different request id must be ignored...
-            stub.send_preview(
-                &preview_frame(1, 1, vec![1, 1, 1, 1])
-                    .with_request_id(request_id.wrapping_add(100)),
-            );
-            // ...and the correlated one wins.
-            stub.send_preview(&preview_frame(2, 2, vec![5; 16]).with_request_id(request_id));
+            let stale = PreviewFrame::new(1, 1, vec![1; 4]);
+            stub.preview(&stale.clone());
+            stub.preview(&stale.with_request_id(request_id + 100));
+            stub.preview(&PreviewFrame::new(2, 2, vec![5; 16]).with_request_id(request_id));
         });
         let frame = client
             .capture_preview_frame(Some("camera"))
             .expect("correlated frame");
         assert_eq!((frame.width, frame.height), (2, 2));
+        engine.join().unwrap();
     }
 
     #[test]
     fn preview_capture_reports_unavailable_replies() {
-        let (mut client, stub) = client_and_stub();
-        std::thread::spawn(move || {
-            let mut stub = stub;
-            let request = stub.read_request().expect("capture request");
-            let request_id = match request {
-                UiToEngine::PreviewFrameOnce { request_id, .. } => request_id,
-                other => panic!("expected PreviewFrameOnce, got {other:?}"),
+        let (mut client, mut stub) = client_and_stub();
+        let engine = std::thread::spawn(move || {
+            let UiToEngine::PreviewFrameOnce { request_id, .. } = stub.request() else {
+                panic!("expected PreviewFrameOnce");
             };
             stub.send(&EngineToUi::PreviewUnavailable { request_id });
         });
@@ -1063,24 +817,91 @@ mod tests {
             .capture_preview_frame(Some("camera"))
             .expect_err("missing frame errors");
         assert!(error.to_string().contains("no frame captured"));
-    }
-
-    /// Builds a raw RGBA frame with the given dimensions (4 bytes per pixel).
-    fn preview_frame(width: u32, height: u32, rgba: Vec<u8>) -> PreviewFrame {
-        PreviewFrame::new(width, height, rgba)
+        engine.join().unwrap();
     }
 
     #[test]
-    fn eof_disables_the_connection() {
-        let (client, stub) = client_and_stub();
-        drop(stub);
-        let mut client = client;
+    fn eof_fails_waiting_and_later_requests() {
+        let (mut client, mut stub) = client_and_stub();
+        let engine = std::thread::spawn(move || {
+            let _ = stub.request();
+        });
         let error = client.snapshot().expect_err("eof disconnects");
         assert_eq!(error, BackendError::Disconnected);
-        // Later requests keep reporting the dead connection.
         let error = client
             .execute(BackendCommand::StartObs)
             .expect_err("still disconnected");
         assert_eq!(error, BackendError::Disconnected);
+        engine.join().unwrap();
+    }
+
+    #[test]
+    fn oversized_requests_fail_alone() {
+        let (mut client, mut stub) = client_and_stub();
+        let huge = "x".repeat(MAX_REQUEST_BYTES as usize + 1);
+        assert!(matches!(
+            client.execute(BackendCommand::AddScene(huge)),
+            Err(BackendError::Runtime(_))
+        ));
+        let engine = std::thread::spawn(move || {
+            let UiToEngine::RequestSnapshot { request_id } = stub.request() else {
+                panic!("expected a snapshot request");
+            };
+            stub.snapshot(request_id, true);
+        });
+        assert!(client.snapshot().is_ok());
+        engine.join().unwrap();
+    }
+
+    #[test]
+    fn large_transfers_in_both_directions_do_not_deadlock() {
+        let (mut client, mut stub) = client_and_stub();
+        let engine = std::thread::spawn(move || {
+            // Far more than the socket buffers hold, before reading anything.
+            for _ in 0..8 {
+                stub.preview(&PreviewFrame::new(1024, 1024, vec![1; 1024 * 1024 * 4]));
+            }
+            let UiToEngine::Command { request_id, .. } = stub.request() else {
+                panic!("expected a command");
+            };
+            stub.send(&EngineToUi::CommandResult {
+                request_id,
+                result: Ok(()),
+            });
+        });
+        let name = "x".repeat(4 * 1024 * 1024);
+        client
+            .execute(BackendCommand::AddScene(name))
+            .expect("no deadlock");
+        engine.join().unwrap();
+    }
+
+    /// Drives the real binary over both transports:
+    /// `REVO_ENGINE_BIN=... cargo test --features obs-backend -- --ignored real_engine`
+    #[test]
+    #[ignore = "requires a built revo-engine and its libraries"]
+    fn real_engine_serves_both_transports_and_exits() {
+        let binary = PathBuf::from(std::env::var("REVO_ENGINE_BIN").expect("REVO_ENGINE_BIN"));
+        let spawners: Vec<fn(&std::path::Path) -> Result<Connection, BackendError>> = vec![
+            #[cfg(unix)]
+            spawn_inherited,
+            spawn_loopback,
+        ];
+        for spawn in spawners {
+            let client = EngineClient {
+                connection: Arc::new(spawn(&binary).expect("engine starts")),
+            };
+            assert!(!client.snapshot().expect("snapshot").obs_running);
+            let started = Instant::now();
+            drop(client);
+            assert!(started.elapsed() < Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn tokens_are_long_and_unique() {
+        let (first, second) = (random_token().unwrap(), random_token().unwrap());
+        assert_eq!(first.len(), 64);
+        assert_ne!(first, second);
     }
 }

@@ -69,6 +69,10 @@ pub struct InteractKeyPayload {
     pub text: String,
 }
 
+/// Deep enough that bursts of slider edits do not displace a start or stop.
+#[cfg(feature = "obs-backend")]
+const OBS_QUEUE_CAPACITY: usize = 128;
+
 /// Single backend handle for the GPUI application so `app.rs` can hold one
 /// type regardless of which runtime is linked in. The `Obs` variant only
 /// exists with the `obs-backend` feature and hosts no libobs code in this
@@ -102,7 +106,7 @@ impl AnyBackend {
         // free. A failed spawn panics the worker, which surfaces to every
         // later backend call with its message intact.
         Self::Obs(
-            BackendService::new(8, move || {
+            BackendService::new(OBS_QUEUE_CAPACITY, move || {
                 EngineClient::new().expect("failed to start revo-engine process")
             })
             .expect("failed to start engine backend service"),
@@ -119,6 +123,15 @@ impl AnyBackend {
             Self::Mock(service) => service.try_dispatch(command),
             #[cfg(feature = "obs-backend")]
             Self::Obs(service) => service.try_dispatch(command),
+        }
+    }
+
+    /// Failures of dispatched commands since the last call.
+    pub fn take_dispatch_errors(&self) -> Vec<BackendError> {
+        match self {
+            Self::Mock(service) => service.take_dispatch_errors(),
+            #[cfg(feature = "obs-backend")]
+            Self::Obs(service) => service.take_dispatch_errors(),
         }
     }
 
@@ -175,20 +188,21 @@ impl AnyBackend {
 }
 
 /// Fetches one source's filter list on whichever backend is available;
-/// empty for mock builds.
+/// empty for mock builds, `None` when the engine could not read it (which is
+/// not the same as having no filters: saving an empty list removes them all).
 pub fn fetch_source_filters(
     backend: &AnyBackend,
     id: &str,
-) -> Vec<revo_core::models::SourceFilterItem> {
+) -> Option<Vec<revo_core::models::SourceFilterItem>> {
     #[cfg(feature = "obs-backend")]
     if let AnyBackend::Obs(service) = backend {
-        return crate::services::obs::source_filters(service, id).unwrap_or_default();
+        return crate::services::obs::source_filters(service, id).ok();
     }
     #[cfg(not(feature = "obs-backend"))]
     {
         let _ = (backend, id);
     }
-    Vec::new()
+    Some(Vec::new())
 }
 
 /// Fetches one source's full settings on whichever backend is available;

@@ -80,6 +80,7 @@ IMPORTANT
                      (default: <app>\revo-root\core\lib\revo-engine.exe)
     REVO_ENGINE_SOCK attach to an already running engine instead of spawning it
                      (endpoint string, e.g. tcp:127.0.0.1:5599)
+    REVO_ENGINE_TOKEN shared secret (32+ characters) for that engine
     REVO_DATA_DIR    per-user settings and logs
                      (default: %LOCALAPPDATA%\com.klubuntuprojects.revo)
 

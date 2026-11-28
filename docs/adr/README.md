@@ -17,3 +17,4 @@ Short notes about architectural decisions.
 - [ADR-005: WebRTC/native video-surface scope (accepted)](ADR-005-webrtc-video-surface-scope.md)
 - [ADR-006: System tray integration (proposed)](ADR-006-tray-integration.md)
 - [ADR-007: OS permission handling (accepted, hardware verification pending)](ADR-007-os-permissions.md)
+- [ADR-008: Authenticated, correlated engine protocol (accepted)](ADR-008-engine-protocol-v2.md)

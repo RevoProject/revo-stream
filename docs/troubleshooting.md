@@ -14,7 +14,9 @@
 ## Run: engine does not start
 **Check:**
 - Whether `revo-engine` is built.
-- `REVO_ENGINE_SOCK` if connecting to an external engine.
+- `REVO_ENGINE_SOCK` and a matching `REVO_ENGINE_TOKEN` if connecting to an
+  external engine.
+- Whether both binaries come from the same build (the protocol version must match).
 - UI and engine logs.
 
 ## Windows: obs.dll not found

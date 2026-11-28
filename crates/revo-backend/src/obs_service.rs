@@ -367,7 +367,7 @@ impl BackendRuntime for ObsBackendRuntime {
         } else {
             self.last_error = None;
         }
-        Ok(())
+        result.map(|_| ()).map_err(BackendError::Runtime)
     }
 
     fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
