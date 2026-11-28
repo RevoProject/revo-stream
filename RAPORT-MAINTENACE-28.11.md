@@ -130,7 +130,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   a nieudany zrzut źródła może zwrócić klatkę sceny. To także ryzyko prywatności.
 - **Naprawa:** osobny cache dla programu i dla każdego źródła; publikować w cache sceny tylko przy `capture_scene_output`.
 
-### STAB-13 (P1) [K] Import kolekcji niszczy obecną przed walidacją
+### STAB-13 (P1) [K] Import kolekcji niszczy obecną przed walidacją — PATCHED
+- **PATCHED:** plan jest w całości sprawdzany przed podmianą, nieudany import jest cofany, kopia trafia do `*.before-import`. Sprawdzone na żywo trzema uszkodzonymi plikami. Nie objęte: po cofnięciu importu źródła sceny startowej dostają identyfikatory równe nazwom (jak po restarcie).
 - **Gdzie:** `backend/scenes/collection_io.rs:510-520`
 - **Problem:** po sprawdzeniu, że tablica `scenes` nie jest pusta, następuje `reset_scenes`. Błąd później zostawia częściowy stan.
 - **Naprawa:** pełna walidacja i budowa planu, eksport kopii, podmiana, rollback.
@@ -173,7 +174,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Problem:** maksimum startuje od `0.0` i jest traktowane liniowo [K]; `obs_volmeter` przekazuje dB, zwykle <= 0 [W].
 - **Naprawa:** start od `-inf`, mapowanie zakresu dB (np. -60..0) na procenty, test jednostkowy.
 
-### STAB-20 (P2) [K] Stan adaptera rozjeżdża się z libobs
+### STAB-20 (P2) [K] Stan adaptera rozjeżdża się z libobs — PATCHED
+- **PATCHED:** głośność, mute i blokady są czytane z libobs, blokady i aktywny profil wtyczek przeżywają restart. Sprawdzone na żywo.
 - **Gdzie:** `backend/obs_service.rs:600-626,706-715`
 - **Problem:** gałąź `SetSourceVolume` nie aktualizuje `source_volumes`; mute jest zmieniane przed wynikiem operacji;
   `SetActivePluginProfile` nie wywołuje trwałego `plugin_profile_set_active`; blokady są tylko w pamięci.
@@ -186,17 +188,20 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   (klucz zawierający `/` zostanie źle rozdzielony). Nagrywanie ustawia format `mp4` niezależnie od rozszerzenia.
 - **Naprawa:** przekazywać serwer i klucz jako osobne pola; wybierać kontener z rozszerzenia; walidować schemat.
 
-### STAB-22 (P2) [K] Nagranie może nadpisać plik
+### STAB-22 (P2) [K] Nagranie może nadpisać plik — PATCHED
+- **PATCHED:** nazwa jest rezerwowana atomowo (`create_new`), brak wolnej nazwy to błąd. Poniżej 256 MB wolnego nagranie nie startuje, a trwające jest domykane. Sprawdzone na małym tmpfs, plik odtwarzalny.
 - **Gdzie:** `backend/runtime/helpers.rs:182-207`
 - **Problem:** po wyczerpaniu 999 nazw zwracana jest istniejąca ścieżka; między `exists()` a otwarciem jest wyścig.
 - **Naprawa:** zwrócić błąd, dodać sekundy do nazwy. Sprawdzać wolne miejsce przed startem i w trakcie.
 
-### STAB-23 (P2) [K] Wyciek `obs_data` na ścieżkach błędu
+### STAB-23 (P2) [K] Wyciek `obs_data` na ścieżkach błędu — PATCHED
+- **PATCHED:** wrappery `ObsData` i `ObsDataArray`. Nie objęte: source, output, encoder i service.
 - **Gdzie:** `backend/scenes/collection_io.rs:351-366`
 - **Problem:** `?` po utworzeniu `doc`, `sources`, `scene_order` pomija release.
 - **Naprawa:** wrappery RAII dla `obs_data`, array, source, output, encoder i service; ograniczą też powtarzalny unsafe.
 
-### STAB-24 (P2) [K] `unsafe impl Send + Sync` dla `ObsRuntime`
+### STAB-24 (P2) [K] `unsafe impl Send + Sync` dla `ObsRuntime` — PATCHED
+- **PATCHED:** usunięto `Sync`, dodano uzasadnienie `SAFETY`; Tauri się kompiluje. Nie objęte: lint `undocumented_unsafe_blocks` dla starszego kodu.
 - **Gdzie:** `backend/lib.rs:175-178`
 - **Problem:** komentarz opiera bezpieczeństwo na mutexie, ale silnik używa `ObsRuntime` bez niego (bezpiecznie dzięki jednemu wątkowi).
 - **Naprawa:** usunąć `Sync`, jeśli Tauri na to pozwoli; dodać `SAFETY:` i clippy `undocumented_unsafe_blocks`.
@@ -219,10 +224,20 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   blokowały zapis ustawień.
 - **PATCHED:** osobny `validate_stream_url` i test zapisu każdego presetu.
 
-### STAB-28 (P2) [K] Escape w ustawieniach z niezapisanymi zmianami nic nie pokazuje
+### STAB-28 (P2) [K] Escape w ustawieniach z niezapisanymi zmianami nic nie pokazuje — PATCHED
+- **PATCHED:** Cancel i Escape pytają o porzucenie zmian, pytanie przejmuje klawiaturę. Test GPUI; wygląd niesprawdzony w oknie.
 - **Gdzie:** `gpui/components/modal/settings_modal.rs` (`request_cancel`, `discard_confirm`)
 - **Problem:** flaga jest ustawiana, ale pytanie o porzucenie zmian nie jest nigdzie rysowane. Przycisk Cancel działa.
 - **Naprawa:** narysować potwierdzenie (Odrzuć / Wróć do edycji) i użyć tej samej ścieżki w przycisku Cancel.
+
+### STAB-29 (P1) [K] Ponowny start OBS wywracał silnik — PATCHED
+- **PATCHED:** `text-freetype2` trzyma wskaźniki zwolnione przez `obs_shutdown`, co kończyło się SIGSEGV po Stop → Start. Klient daje każdemu startowi nowy proces, a zewnętrzny silnik odmawia zamiast paść. Sprawdzone 4 cyklami na prawdziwym silniku.
+
+### STAB-30 (P1) [K] Wyciek usuniętych scen i pamięć rosnąca z każdym nagraniem — PATCHED
+- **PATCHED:** od OBS 31 canvas trzyma referencję do sceny do `obs_source_remove` (ok. 200 kB na scenę). Po zakończeniu wyjścia sterta jest oddawana systemowi (`malloc_trim`): 150 nagrań kończy się na 175 zamiast 310 MiB.
+
+### STAB-31 (P2) [K] Przeładowanie kolekcji zmieniało nazwy źródeł — PATCHED
+- **PATCHED:** nowe źródła powstawały, zanim zniknęły stare, i dostawały nazwy `x 2`. Podmiana czeka teraz na kolejkę niszczenia libobs.
 
 ---
 
@@ -331,7 +346,7 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Naprawa:** audyt wszystkich lockfile'ów w PR i co tydzień, polityka licencji i źródeł, SBOM. Aktualny stan CVE **nie był sprawdzany**.
 
 ### SEC-16 (P2) [K/W] Niepełna weryfikowalność wydań
-- **Częściowo (seria 5):** sumy wszystkich pakietów i atestacje GitHub w wydaniach z tagów. Pozostają podpisy Windows i notaryzacja macOS (wymagają certyfikatów) oraz atestacje wydań dev.
+- **Częściowo (seria 5):** sumy wszystkich pakietów i atestacje GitHub w wydaniach z tagów. Od serii 7 także atestacje wydań dev. Pozostają podpisy Windows i notaryzacja macOS (wymagają certyfikatów).
 - **Gdzie:** `.github/workflows/release.yml` (job release dla tagów)
 - **Problem:** publikowane są sumy tylko dla Linuksa; w przeczytanych krokach nie widać podpisu Windows ani attestacji.
 - **Naprawa:** sumy i podpisy wszystkich plików, GitHub attestations, Authenticode, notaryzacja macOS.
@@ -462,16 +477,20 @@ Workflow obejmują DCO, diagnostykę macOS i release. Dodać job PR: `scripts/co
 Nie sprawdza `revo-backend` ani `revo-gpui --features obs-backend`. Dodać osobny job z libobs; bez niego regresje silnika są
 widoczne dopiero przy wydaniu.
 
-### QA-03 (P1) Testy odporności IPC
+### QA-03 (P1) Testy odporności IPC — PATCHED
+- **PATCHED:** losowa fragmentacja, ucięcie na każdym bajcie, 5000 uszkodzonych strumieni, równoległe duże odpowiedzi; wolny odbiorca i `kill -9` z wcześniejszych serii.
 Fragmentacja, ramka za duża, EOF w połowie, wolny odbiorca, `kill -9` każdej ze stron, spóźniona odpowiedź, równoległy duży zapis.
 
 ### QA-04 (P1) Testy długotrwałe i sanitizery
+- **Częściowo (seria 7):** `scripts/core/soak.py` i `sanitize.sh`. ASan czysty dla core i backend, TSan dla core, pełny dysk i zerwana sieć sprawdzone, test 7 min z nagrywaniem bez wzrostu pamięci i deskryptorów. Pozostają: pełne 8 h, VRAM, TSan dla backendu i Miri.
 8 h stream i nagranie z pomiarem RSS/VRAM/deskryptorów; zapełniony dysk; zerwana sieć; ASan/TSan dla części FFI; Miri dla czystego Rust.
 
-### QA-05 (P2) Metryki i raport awarii
+### QA-05 (P2) Metryki i raport awarii — PATCHED
+- **PATCHED:** liczniki klatek render/encode/sieć w snapshocie i co minutę w logu, kod wyjścia lub sygnał w komunikacie o restarcie, lokalne raporty panik bez sekretów (nigdzie nie są wysyłane). Nie objęte: opóźnienie IPC, wiek klatki i raporty dla SIGSEGV.
 Pominięte klatki render/encode, opóźnienie IPC, wiek klatki, stan reconnect, kod wyjścia silnika. Lokalny raport awarii bez sekretów, wysyłany wyłącznie za zgodą.
 
 ### QA-06 (P3) [K] Duże moduły
+- **Częściowo (seria 7):** testy wyniesione do osobnych plików (`app.rs` 5910 → 5131, `settings_modal.rs` 3133 → 2674, `engine.rs` 1469 → 937, `wire.rs` 736 → 461), stan źródeł do `source_flags.rs`. Pozostaje podział samego kodu widoków.
 `gpui/app.rs` ma 5646 linii, `settings_modal.rs` 3011, `source_properties_modal.rs` 2657, `source_ops.rs` 1751.
 Dzielić przy okazji zmian, w osobnych commitach.
 
