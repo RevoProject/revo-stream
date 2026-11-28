@@ -179,7 +179,7 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Naprawa:** czytać głośność i mute z libobs, zmieniać stan po sukcesie, utrwalać resztę.
 
 ### STAB-21 (P2) [K] Błędny fallback FFmpeg i retry streamu — PATCHED
-- **PATCHED:** serwer i klucz osobno, klucz z `/` działa (sprawdzone), tylko `rtmp(s)`, kontener wynika z rozszerzenia (MKV sprawdzony). SRT jest odrzucane z komunikatem.
+- **PATCHED:** serwer i klucz osobno, klucz z `/` działa (sprawdzone), tylko `rtmp(s)`, kontener wynika z rozszerzenia (MKV sprawdzony). SRT i WHIP dodane przed serią 5 i sprawdzone z serwerem mediamtx (H264+AAC, a w WHIP H264+Opus). Wydania Linux budują OBS z `ENABLE_WEBRTC=OFF`, więc WHIP zgłosi tam brak modułu.
 - **Gdzie:** `backend/runtime/streaming.rs:21-25,52-81`, `encoders.rs:335-340,512`
 - **Problem:** fallback wymusza protokół `rtmp` także dla innych schematów, a `split_rtmp_url` dzieli po ostatnim `/`
   (klucz zawierający `/` zostanie źle rozdzielony). Nagrywanie ustawia format `mp4` niezależnie od rozszerzenia.
@@ -251,29 +251,34 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   leży w przewidywalnym katalogu `/tmp` zależnym od id źródła.
 - **Naprawa:** `--remote-debugging-pipe`; do tego czasu usunąć `*`. Profil w prywatnym katalogu danych (0700).
 
-### SEC-05 (P0) [K] Sekrety jawnym tekstem
+### SEC-05 (P0) [K] Sekrety jawnym tekstem — PATCHED
+- **PATCHED:** klucz w systemowym magazynie haseł, zapasowo `secrets.json` 0600; profile i `.bak` migrowane i 0600. Eksport bez klucza, z opcją dołączenia. Sprawdzone na prawdziwym gnome-keyring w izolowanej sesji. Nie objęte: zerowanie pamięci; Keychain i Credential Manager niesprawdzone.
 - **Gdzie:** `backend/settings/core.rs`, `settings/profile_obs.rs:5-8`, `runtime/init.rs:172-210`
 - **Problem:** klucz streamu i hasło websocket są w JSON bez jawnie ustawionych uprawnień (zwykle 0644), w dwóch kopiach.
   Eksport profilu domyślnie zawiera klucz.
 - **Naprawa:** systemowy magazyn (Secret Service, Keychain, Credential Manager), fallback 0600; eksport bez klucza
   domyślnie; typ `Secret` z maskowanym `Debug` i zerowaniem pamięci.
 
-### SEC-06 (P1) [K] Klucz krąży w każdym snapshotcie
+### SEC-06 (P1) [K] Klucz krąży w każdym snapshotcie — PATCHED
+- **PATCHED:** snapshot zawiera tylko znacznik; klucz pobiera osobnym żądaniem edytor ustawień.
 - **Gdzie:** `core/service.rs:286`, `backend/obs_service.rs:406`
 - **Naprawa:** w snapshotcie tylko `has_stream_key`; ustawienia osobnym żądaniem, sekret write-only z „Pokaż" na żądanie.
 
-### SEC-07 (P1) [K] Redakcja logów nie obejmuje treści
+### SEC-07 (P1) [K] Redakcja logów nie obejmuje treści — PATCHED
+- **PATCHED:** znane sekrety oraz login i query adresów usuwane z logów i stderr, pliki 0600. Sprawdzone na żywym silniku.
 - **Gdzie:** `backend/logging/debug.rs:10-51`, `obs_logger.rs:386-394`, `browser.rs:433`
 - **Problem:** maskowane są tylko nazwy pól. Komunikaty libobs (także na stderr) i URL strony z tokenem w query trafiają do logu bez zmian.
 - **Naprawa:** usuwać userinfo, query i znane wartości sekretów; pliki 0600.
 
-### SEC-08 (P1) [K] Root OBS i silnik z niezaufanych lokalizacji
+### SEC-08 (P1) [K] Root OBS i silnik z niezaufanych lokalizacji — PATCHED
+- **PATCHED:** w release bez wyszukiwania w CWD i ścieżce maszyny budującej. Override przez zmienne środowiskowe pozostaje (jawny).
 - **Gdzie:** `backend/settings/core.rs:331-381`, `gpui/services/engine.rs:823-845`
 - **Problem:** fallback przeszukuje przodków CWD oraz ścieżkę `CARGO_MANIFEST_DIR` maszyny budującej, także w release.
   Z rootu ładowane są biblioteki natywne; podobnie `REVO_ENGINE_BIN` i `REVO_ROOT`.
 - **Naprawa:** fallbacki CWD/manifest tylko w `debug_assertions`; w release ścieżki względem pliku wykonywalnego, override tylko jawnie.
 
-### SEC-09 (P1) [K] Natywne pluginy bez weryfikacji
+### SEC-09 (P1) [K] Natywne pluginy bez weryfikacji — PATCHED
+- **PATCHED:** zatwierdzanie po SHA-256, nowe i zmienione wtyczki nie ładują się, zapisywalne dla innych odrzucane; zainstalowane wcześniej zatwierdzane raz. Nie objęte: tryb safe-mode po awarii i osobny ekran zatwierdzania (robi to włączenie wtyczki).
 - **Gdzie:** `backend/runtime/init.rs:575-656`
 - **Problem:** `.so/.dll/.dylib` działają z pełnymi prawami silnika; blokada jest po nazwie, a zakres katalogu sprawdza
   tekstowe `starts_with`. Domyślnie bez pliku profilu włączone są wszystkie (`plugins_profiles.rs:119`).
@@ -286,36 +291,41 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Problem:** moduł jest zawsze blokowany, ale włączenie opcji zapisuje hasło, a puste hasło daje `AuthRequired=false`.
 - **Naprawa:** ukryć opcję i nie pisać pliku; jeśli wróci, wymagać silnego hasła i loopback.
 
-### SEC-11 (P1) [K] Pliki tymczasowe o stałej nazwie
-- **Częściowo (seria 2):** `bind` usuwa tylko gniazda, a gniazdo ma tryb 0600. Pozostaje plik plannera w `/tmp`.
+### SEC-11 (P1) [K] Pliki tymczasowe o stałej nazwie — PATCHED
+- **PATCHED:** plik plannera przeniesiony do katalogu danych (0600); gniazda z serii 2.
 - **Gdzie:** `backend/runtime/preview.rs:28-50,89-93`, `core/transport.rs:65,133`
 - **Problem:** `/tmp/revostream/graphic_planner_init.json` jest pisany i czytany bez ochrony przed symlinkiem.
   `bind` usuwa *dowolny* istniejący plik spod `--socket`.
 - **Naprawa:** prywatny katalog runtime; usuwać tylko gniazdo należące do bieżącego użytkownika.
 
-### SEC-12 (P1) [K] Importy bez limitów
+### SEC-12 (P1) [K] Importy bez limitów — PATCHED
+- **PATCHED:** import maks. 16 MiB i tylko zwykły plik, motyw maks. 2 MiB po rozpakowaniu i 256 wpisów; import profilu wymienia, co zmienił. Nie objęte: ekran różnic przed importem.
 - **Gdzie:** `backend/obs_service.rs:720-766`, `settings/themes.rs:349-454`
 - **Problem:** pliki czytane w całości; w `.revotheme` brak limitu rozpakowania (zip bomb). Import profilu może
   podmienić URL streamu i `record_path` bez podglądu zmian.
 - **Naprawa:** limit pliku, wpisów i bajtów (`Read::take`); ekran różnic dla URL, ścieżek, custom JS i źródeł.
 
-### SEC-13 (P1) [K] Custom JS i URL z importowanych scen
+### SEC-13 (P1) [K] Custom JS i URL z importowanych scen — PATCHED
+- **PATCHED:** źródła browser z importu są ukryte do czasu pokazania. Nie objęte: ostrzeżenie dla adresów prywatnych.
 - **Gdzie:** `backend/sources/browser_interact.rs:210-242`, `browser.rs:105`
 - **Problem:** importowana kolekcja może zawierać URL i JS. HTTP(S) obejmuje też localhost i LAN.
 - **Naprawa:** po imporcie źródła web wyłączone do zatwierdzenia; ostrzeżenie dla adresów prywatnych; nie wyłączać sandboxa Chromium.
 
-### SEC-14 (P1) [K] Łańcuch dostaw CI
+### SEC-14 (P1) [K] Łańcuch dostaw CI — PATCHED
+- **PATCHED:** akcje, Rust, appimagetool (SHA-256) i commit OBS przypięte, token tylko w jednym kroku, `--locked`, Dependabot. Workflow sprawdzone `actionlint`, nieuruchomione na GitHubie. Nie objęte: wersje pakietów choco/apt/brew.
 - **Gdzie:** `.github/workflows/release.yml`, `dco.yml:16`, `scripts/linux/package-gpui-bundles.sh:323`, `scripts/linux/build-obs.sh`
 - **Problem:** akcje na tagach, a `tim-actions/dco@master` z tokenem i `pull-requests: write`. `GITHUB_TOKEN` jest w env
   całego release, więc widzą go wszystkie skrypty. `appimagetool` z `continuous` bez sumy; OBS po tagu, nie po commicie.
   Rust `stable` bez pinu; `cargo fetch` na Windows bez `--locked`.
 - **Naprawa:** pin SHA akcji i narzędzi, token per krok, `rust-toolchain.toml`, `--locked`, weryfikacja commitu OBS, Dependabot/Renovate.
 
-### SEC-15 (P1) [K] Brak automatycznego audytu zależności
+### SEC-15 (P1) [K] Brak automatycznego audytu zależności — PATCHED
+- **PATCHED:** audyt w PR i co tydzień. Stan po aktualizacji: 0 nieobsłużonych podatności; przed: 27 (backend), 3 (GPUI), 28 (Tauri). 3 wpisy bez poprawki opisane w `.cargo/audit.toml`. Pozostają ostrzeżenia „unmaintained", m.in. w zależnościach GPUI i `keyring`. Nie objęte: polityka licencji i SBOM.
 - **Problem:** w workflow i katalogu głównym nie ma `cargo-deny`/`cargo-audit`; jest pięć osobnych lockfile'ów (4x Cargo, 1x pnpm).
 - **Naprawa:** audyt wszystkich lockfile'ów w PR i co tydzień, polityka licencji i źródeł, SBOM. Aktualny stan CVE **nie był sprawdzany**.
 
 ### SEC-16 (P2) [K/W] Niepełna weryfikowalność wydań
+- **Częściowo (seria 5):** sumy wszystkich pakietów i atestacje GitHub w wydaniach z tagów. Pozostają podpisy Windows i notaryzacja macOS (wymagają certyfikatów) oraz atestacje wydań dev.
 - **Gdzie:** `.github/workflows/release.yml` (job release dla tagów)
 - **Problem:** publikowane są sumy tylko dla Linuksa; w przeczytanych krokach nie widać podpisu Windows ani attestacji.
 - **Naprawa:** sumy i podpisy wszystkich plików, GitHub attestations, Authenticode, notaryzacja macOS.
@@ -427,10 +437,12 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 
 ## 4. Jakość i obserwowalność
 
-### QA-01 (P0) [K] Brak bramki jakości dla PR
+### QA-01 (P0) [K] Brak bramki jakości dla PR — PATCHED
+- **PATCHED:** `ci.yml`: core+GPUI oraz backend z libobs. Nieuruchomione na GitHubie.
 Workflow obejmują DCO, diagnostykę macOS i release. Dodać job PR: `scripts/core/verify.sh`, clippy oraz testy.
 
-### QA-02 (P1) [K] `verify.sh` pomija krytyczny kod
+### QA-02 (P1) [K] `verify.sh` pomija krytyczny kod — PATCHED
+- **PATCHED:** `scripts/core/verify-backend.sh`; oba skrypty przechodzą lokalnie. GPUI sformatowane, więc `verify.sh` nie zatrzymuje się już na fmt.
 Nie sprawdza `revo-backend` ani `revo-gpui --features obs-backend`. Dodać osobny job z libobs; bez niego regresje silnika są
 widoczne dopiero przy wydaniu.
 
