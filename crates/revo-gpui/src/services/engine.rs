@@ -217,6 +217,19 @@ impl Connection {
         }
     }
 
+    /// How a dead engine ended, when it is our child and has exited already.
+    fn exit_reason(&self) -> Option<String> {
+        let status = lock(&self.child).as_mut()?.try_wait().ok()??;
+        #[cfg(unix)]
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+            return Some(format!("signal {signal}"));
+        }
+        (!status.success()).then(|| match status.code() {
+            Some(code) => format!("exit code {code}"),
+            None => "an unknown exit status".into(),
+        })
+    }
+
     fn is_alive(&self) -> bool {
         lock(&self.inbound.pending).is_some()
     }
@@ -287,6 +300,11 @@ struct Supervisor {
     want_obs: bool,
     connector: Arc<dyn Fn() -> Result<Connection, BackendError> + Send + Sync>,
     restartable: bool,
+    /// How the previous engine ended.
+    last_exit: Option<String>,
+    /// Whether the running engine has stopped OBS. It cannot start it again:
+    /// plugins do not survive that within one process.
+    used_up: bool,
 }
 
 impl Supervisor {
@@ -378,6 +396,8 @@ impl EngineClient {
                 want_obs: false,
                 connector: Arc::new(connector),
                 restartable,
+                last_exit: None,
+                used_up: false,
             })),
         }
     }
@@ -417,6 +437,10 @@ impl EngineClient {
             };
             (dead, result)
         };
+        if let Some(dead) = &dead {
+            let reason = dead.exit_reason();
+            lock(&self.supervisor).last_exit = reason;
+        }
         // May wait for the old process; nobody else should wait with us.
         drop(dead);
         result.unwrap_or_else(|| self.open())
@@ -424,6 +448,27 @@ impl EngineClient {
 
     /// Regular heartbeat: collects what the engine reported on its own and
     /// restarts it after a crash. `Err` while there is no engine.
+    /// Gives the next start a fresh process when the current one had its run.
+    fn replace_used_up_engine(&self) -> Result<(), BackendError> {
+        let old = {
+            let mut supervisor = lock(&self.supervisor);
+            if !supervisor.restartable || !std::mem::take(&mut supervisor.used_up) {
+                return Ok(());
+            }
+            match supervisor.link {
+                Link::Up(_) => std::mem::replace(&mut supervisor.link, Link::Opening),
+                // A crashed engine is replaced by the usual path.
+                _ => return Ok(()),
+            }
+        };
+        if let Link::Up(connection) = &old {
+            let _ = connection.shut_down_engine();
+        }
+        // Waits for the old process, which still owns the devices.
+        drop(old);
+        self.open().map(|_| ())
+    }
+
     pub fn poll(&mut self) -> Result<EngineEvents, BackendError> {
         let lost = match self.connection() {
             Ok(connection) => {
@@ -448,9 +493,15 @@ impl EngineClient {
             return Err(lost);
         };
         self.open()?;
-        let mut notice = "The engine stopped unexpectedly and was restarted. \
+        let reason = lock(&self.supervisor)
+            .last_exit
+            .take()
+            .map(|reason| format!(" ({reason})"))
+            .unwrap_or_default();
+        let mut notice = format!(
+            "The engine stopped unexpectedly{reason} and was restarted. \
              Recording and streaming were not resumed."
-            .to_string();
+        );
         if start_obs {
             if let Err(error) = self.send_command(BackendCommand::StartObs) {
                 notice = format!("The engine was restarted, but OBS did not start: {error}");
@@ -848,8 +899,10 @@ fn engine_binary_path() -> Option<PathBuf> {
 
 impl BackendRuntime for EngineClient {
     fn execute(&mut self, command: BackendCommand) -> Result<(), BackendError> {
+        let stops = matches!(command, BackendCommand::StopObs);
         match command {
             BackendCommand::StartObs => {
+                self.replace_used_up_engine()?;
                 let mut supervisor = lock(&self.supervisor);
                 supervisor.want_obs = true;
                 // An explicit start overrides waiting or having given up.
@@ -861,7 +914,11 @@ impl BackendRuntime for EngineClient {
             BackendCommand::StopObs => lock(&self.supervisor).want_obs = false,
             _ => {}
         }
-        self.send_command(command)
+        self.send_command(command)?;
+        if stops {
+            lock(&self.supervisor).used_up = true;
+        }
+        Ok(())
     }
 
     fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
@@ -1350,6 +1407,26 @@ mod tests {
         }
     }
 
+    /// Needs a complete OBS root, see `REVO_ROOT`.
+    #[test]
+    #[ignore = "requires a built revo-engine, its libraries, and an OBS root"]
+    fn real_engine_starts_obs_again_after_a_stop() {
+        let binary = PathBuf::from(std::env::var("REVO_ENGINE_BIN").expect("REVO_ENGINE_BIN"));
+        let mut client = EngineClient::with_connector(true, move || spawn_engine(&binary));
+        let mut sources = None;
+        for _ in 0..4 {
+            client.execute(BackendCommand::StartObs).expect("start");
+            std::thread::sleep(Duration::from_millis(700));
+            let snapshot = client.snapshot().expect("alive");
+            assert!(snapshot.obs_running && !snapshot.sources.is_empty());
+            // Names must not drift from one start to the next.
+            let first = sources.get_or_insert(snapshot.sources.clone());
+            assert_eq!(*first, snapshot.sources);
+            client.execute(BackendCommand::StopObs).expect("stop");
+        }
+        assert!(client.poll().unwrap().notice.is_none());
+    }
+
     /// Kills the real engine over and over, waiting out the real delays.
     #[test]
     #[ignore = "requires a built revo-engine and its libraries; takes about 20 s"]
@@ -1367,6 +1444,8 @@ mod tests {
             while killed.elapsed() < RESTART_DELAY * 12 {
                 match client.poll() {
                     Ok(events) if events.notice.is_some() => {
+                        #[cfg(unix)]
+                        assert!(events.notice.unwrap().contains("signal 9"));
                         replaced = Some(killed.elapsed());
                         break;
                     }

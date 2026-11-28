@@ -316,6 +316,18 @@ pub fn get_debug_log_entries() -> Vec<crate::LibObsActionEvent> {
         .unwrap_or_default()
 }
 
+/// The newest entries, for a crash report. Never waits: the panic may have
+/// happened while the registry was locked.
+pub fn recent_entries(count: usize) -> Vec<crate::LibObsActionEvent> {
+    match debug_log_entries().try_lock() {
+        Ok(entries) => {
+            let skipped = entries.len().saturating_sub(count);
+            entries.iter().skip(skipped).cloned().collect()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Clears the retained debug log entries (the in-memory registry twin of the
 /// Svelte console's `debug_console_clear` invoke).
 pub fn clear_debug_log_entries() {

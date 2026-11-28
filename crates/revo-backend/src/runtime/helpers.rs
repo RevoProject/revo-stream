@@ -191,7 +191,7 @@ pub fn resolve_record_path(output_path: &str) -> Result<std::path::PathBuf, Stri
     let looks_like_dir =
         raw_input.ends_with('/') || raw_input.ends_with('\\') || base_path.is_dir();
 
-    let mut path = if looks_like_dir {
+    let path = if looks_like_dir {
         base_path.join(format!("RevoRecord_{stamp}.mp4"))
     } else {
         let parent = base_path
@@ -215,32 +215,42 @@ pub fn resolve_record_path(output_path: &str) -> Result<std::path::PathBuf, Stri
         std::fs::create_dir_all(parent).map_err(|e| format!("failed to create output dir: {e}"))?;
     }
 
-    if path.exists() {
-        let parent = path
-            .parent()
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::path::PathBuf::new);
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("record")
-            .to_string();
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("mp4")
-            .to_string();
+    super::encoders::recording_format(&path)?;
+    reserve_file(&path)
+}
 
-        for idx in 1..1000 {
-            let candidate = parent.join(format!("{stem}_{idx}.{ext}"));
-            if !candidate.exists() {
-                path = candidate;
-                break;
-            }
+/// Creates the file, numbering it when the name is taken. Claiming it now means
+/// nothing else can take the name before the recording does.
+fn reserve_file(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("record");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    for index in 0..10_000 {
+        let candidate = if index == 0 {
+            path.to_path_buf()
+        } else {
+            path.with_file_name(format!("{stem}_{index}.{ext}"))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("cannot record to {}: {e}", candidate.display())),
         }
     }
+    Err(format!("every file name like {} is taken", path.display()))
+}
 
-    Ok(path)
+/// Drops the reserved file of a recording that did not start.
+pub fn release_reserved_file(path: &std::path::Path) {
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() == 0) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +299,24 @@ mod record_name_tests {
         assert_eq!(time.len(), 4, "time part {time}");
         assert!(time.chars().all(|c| c.is_ascii_digit()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_existing_recording_is_never_reused() {
+        let dir = temp_dir("reserve");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.mkv");
+        let first = super::reserve_file(&path).unwrap();
+        std::fs::write(&first, "recorded").unwrap();
+        let second = super::reserve_file(&path).unwrap();
+        assert_eq!(second, dir.join("a_1.mkv"));
+        super::release_reserved_file(&first);
+        super::release_reserved_file(&second);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "recorded");
+        assert!(!second.exists());
+        assert!(resolve_record_path(&format!("{}/x.webm", dir.display())).is_err());
+        assert!(super::reserve_file(&dir.join("missing/x.mkv")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

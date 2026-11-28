@@ -180,6 +180,8 @@ fn main() {
         eprintln!("[engine] app paths unavailable: {error}");
     }
 
+    revo_backend::logging::crash::install();
+
     let mut backend = revo_backend::obs_service::ObsBackendRuntime::new(
         None,
         Box::new(revo_backend::obs_service::NativeObsPlatform),

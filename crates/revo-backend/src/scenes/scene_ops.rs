@@ -356,6 +356,8 @@ pub fn remove_scene(runtime: &mut crate::ObsRuntime, name: String) -> Result<Str
                 Some(crate::scenes::scene_items::remove_scene_item_cb),
                 std::ptr::null_mut(),
             );
+            // Since OBS 31 the canvas keeps its own reference until this.
+            revo_lib::obs::obs_source_remove(state.scene_source);
             revo_lib::obs::obs_scene_release(state.scene);
         }
     }

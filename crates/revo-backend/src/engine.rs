@@ -32,6 +32,8 @@ const LEVELS_INTERVAL: Duration = Duration::from_millis(50);
 const READBACK_DELAY: Duration = Duration::from_millis(8);
 /// Accepted range of the preview interval.
 const PREVIEW_INTERVAL_MS: std::ops::RangeInclusive<u32> = 16..=1000;
+/// How often performance counters are logged.
+const STATS_INTERVAL: Duration = Duration::from_secs(60);
 /// How often idle browser sessions are looked for.
 const BROWSER_REAP_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -191,6 +193,7 @@ fn run_loop(
     let mut next_preview = Instant::now() + backend.preview_interval;
     let mut pending: Option<(Instant, PendingSceneFrame)> = None;
     let mut next_levels = Instant::now() + LEVELS_INTERVAL;
+    let mut next_stats = Instant::now() + STATS_INTERVAL;
     let mut next_reap = Instant::now() + BROWSER_REAP_INTERVAL;
     while !STOP_REQUESTED.load(Ordering::Acquire) {
         backend.autosave_if_due();
@@ -202,6 +205,10 @@ fn run_loop(
         if Instant::now() >= next_reap {
             browser_interact::reap_idle();
             next_reap = Instant::now() + BROWSER_REAP_INTERVAL;
+        }
+        if Instant::now() >= next_stats {
+            backend.log_stats();
+            next_stats = Instant::now() + STATS_INTERVAL;
         }
         if Instant::now() >= next_levels {
             let changed = backend.changed_levels();

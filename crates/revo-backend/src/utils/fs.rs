@@ -176,6 +176,49 @@ pub fn runtime_logs_root_dir() -> Result<PathBuf, String> {
     Ok(data_dir.join("..").join("logs"))
 }
 
+/// Bytes the current user may still write on the disk holding `path`.
+pub fn free_space(path: &std::path::Path) -> Option<u64> {
+    let dir = if path.is_dir() { path } else { path.parent()? };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `stat` is written by a successful call before it is read.
+        unsafe {
+            let mut stat: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(dir.as_ptr(), &mut stat) != 0 {
+                return None;
+            }
+            #[allow(clippy::unnecessary_cast)] // the field types differ by platform
+            Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                directory: *const u16,
+                available: *mut u64,
+                total: *mut u64,
+                free: *mut u64,
+            ) -> i32;
+        }
+        let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut available = 0;
+        // SAFETY: a terminated string and one valid out pointer.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                dir.as_ptr(),
+                &mut available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(available)
+    }
+}
+
 /// Largest document accepted for import.
 const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -257,6 +300,13 @@ mod tests {
         // A loose binary keeps its own directory as the resource root.
         assert_eq!(standalone_resource_dir(&root), root);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn free_space_is_known_for_existing_directories_only() {
+        let file = std::env::temp_dir().join("revo-not-created");
+        assert!(free_space(&file).is_some_and(|free| free > 0));
+        assert_eq!(free_space(std::path::Path::new("/no/such/dir/x")), None);
     }
 
     #[test]

@@ -54,6 +54,9 @@ fn changes_collection(command: &BackendCommand) -> bool {
             | RemoveSource(_)
             | SetSourceVolume { .. }
             | SetSourceMuted { .. }
+            | SetSourceVolumeLocked { .. }
+            | ToggleSourceLock(_)
+            | SetSceneLock { .. }
             | SetSourceTransform { .. }
             | StudioCut { .. }
             | StudioFade { .. }
@@ -103,10 +106,6 @@ pub struct ObsBackendRuntime {
     settings: Option<revo_core::models::AppSettings>,
     // UI-mode and selection state kept on the adapter.
     selected_source: Option<String>,
-    muted_sources: Vec<String>,
-    source_volumes: Vec<(String, u32)>,
-    volume_locked_sources: Vec<String>,
-    locked_sources: Vec<String>,
     transition_kind: String,
     transition_duration_ms: u32,
     studio_mode: bool,
@@ -128,6 +127,9 @@ pub struct ObsBackendRuntime {
     active_plugin_profile: Option<String>,
     /// What snapshots report from disk and from the module list.
     catalog: RefCell<Option<(Instant, Catalog)>>,
+    obs_was_stopped: bool,
+    started: Instant,
+    disk_checked: Instant,
     /// Levels last pushed, by source id.
     pushed_levels: HashMap<String, u32>,
     /// Live Settings option catalog (encoders/formats/devices) refreshed on
@@ -146,6 +148,7 @@ struct Catalog {
     source_types: Vec<revo_core::models::SourceTypeItem>,
 }
 
+const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const CATALOG_MAX_AGE: Duration = Duration::from_secs(5);
 
 fn changes_catalog(command: &BackendCommand) -> bool {
@@ -209,6 +212,52 @@ impl ObsBackendRuntime {
         catalog
     }
 
+    /// Counters libobs keeps about its own performance.
+    fn stats(&self) -> Option<revo_core::service::EngineStats> {
+        if !self.runtime.initialized {
+            return None;
+        }
+        let output = |output: *mut revo_lib::obs::obs_output| {
+            if output.is_null() {
+                return (0, 0);
+            }
+            // SAFETY: the runtime owns the output.
+            unsafe {
+                (
+                    revo_lib::obs::obs_output_get_frames_dropped(output).max(0) as u64,
+                    revo_lib::obs::obs_output_get_total_bytes(output),
+                )
+            }
+        };
+        let (stream_dropped, stream_bytes) = output(self.runtime.output_stream);
+        let (_, record_bytes) = output(self.runtime.output_record);
+        // SAFETY: libobs is running.
+        unsafe {
+            let video = revo_lib::obs::obs_get_video();
+            Some(revo_core::service::EngineStats {
+                uptime_s: self.started.elapsed().as_secs(),
+                rendered_frames: revo_lib::obs::obs_get_total_frames().into(),
+                lagged_frames: revo_lib::obs::obs_get_lagged_frames().into(),
+                encoded_frames: revo_lib::obs::video_output_get_total_frames(video).into(),
+                skipped_frames: revo_lib::obs::video_output_get_skipped_frames(video).into(),
+                stream_dropped,
+                stream_bytes,
+                record_bytes,
+            })
+        }
+    }
+
+    /// Writes the counters to the log now and then, so a problem report shows
+    /// how the engine was doing.
+    pub(crate) fn log_stats(&self) {
+        if let Some(stats) = self.stats() {
+            crate::push_debug_log_entry(
+                format!("stats: {}", stats.summary()),
+                serde_json::to_value(stats).ok(),
+            );
+        }
+    }
+
     /// Levels that changed since the last call; empty while nothing moves.
     pub(crate) fn changed_levels(&mut self) -> Vec<(String, u32)> {
         if !self.runtime.initialized {
@@ -232,10 +281,6 @@ impl ObsBackendRuntime {
             last_error: None,
             settings: crate::settings::core::settings_get().ok(),
             selected_source: None,
-            muted_sources: Vec::new(),
-            source_volumes: Vec::new(),
-            volume_locked_sources: Vec::new(),
-            locked_sources: Vec::new(),
             transition_kind: "cut".to_string(),
             transition_duration_ms: 300,
             studio_mode: false,
@@ -251,6 +296,9 @@ impl ObsBackendRuntime {
                 crate::settings::plugins_profiles::plugin_profile_active_name_internal().ok(),
             select_options: None,
             catalog: RefCell::new(None),
+            obs_was_stopped: false,
+            started: Instant::now(),
+            disk_checked: Instant::now(),
             pushed_levels: HashMap::new(),
         }
     }
@@ -438,6 +486,14 @@ impl BackendRuntime for ObsBackendRuntime {
             .and_then(|value| transform_value_to_placed_sources(&value).ok())
             .unwrap_or_default();
 
+        let flags = source_ops::source_flags(runtime, &sources);
+        let having = |wanted: fn(&source_ops::SourceFlags) -> bool| -> Vec<String> {
+            flags
+                .iter()
+                .filter(|flags| wanted(flags))
+                .map(|flags| flags.id.clone())
+                .collect()
+        };
         let audio_levels = levels_by_id(&sources);
         let catalog = self.catalog();
 
@@ -460,10 +516,13 @@ impl BackendRuntime for ObsBackendRuntime {
             sources: source_ids,
             source_items,
             visible_sources,
-            locked_sources: self.locked_sources.clone(),
-            source_volumes: self.source_volumes.clone(),
-            muted_sources: self.muted_sources.clone(),
-            volume_locked_sources: self.volume_locked_sources.clone(),
+            locked_sources: having(|flags| flags.locked),
+            source_volumes: flags
+                .iter()
+                .map(|flags| (flags.id.clone(), flags.volume_percent))
+                .collect(),
+            muted_sources: having(|flags| flags.muted),
+            volume_locked_sources: having(|flags| flags.volume_locked),
             transition_kind: Some(if runtime.initialized {
                 runtime.program_transition_kind.clone()
             } else {
@@ -488,6 +547,7 @@ impl BackendRuntime for ObsBackendRuntime {
             active_plugin_profile: self.active_plugin_profile.clone(),
             enabled_plugin_modules: self.enabled_modules_snapshot(),
             select_options: self.select_options.clone(),
+            stats: self.stats(),
         })
     }
 
@@ -539,6 +599,11 @@ impl ObsBackendRuntime {
                 Ok("select options refreshed".into())
             }
             BackendCommand::StartObs => {
+                // Plugins keep globals that point at what obs_shutdown freed
+                // (text-freetype2 crashes), so a second start needs a new process.
+                if self.obs_was_stopped {
+                    return Err("restart the engine to start OBS again".into());
+                }
                 let started = crate::runtime::init::start_with_platform(
                     &mut self.runtime,
                     &*self.platform,
@@ -555,9 +620,8 @@ impl ObsBackendRuntime {
             }
             BackendCommand::StopObs => {
                 self.autosave_now();
-                self.muted_sources.clear();
-                self.source_volumes.clear();
                 self.select_options = None;
+                self.obs_was_stopped |= self.runtime.core_started;
                 crate::runtime::init::shutdown_with_platform(&mut self.runtime, &*self.platform)
             }
             BackendCommand::StartRecording => {
@@ -630,11 +694,15 @@ impl ObsBackendRuntime {
                     .map(|()| format!("visibility: {id} -> {}", !visible))
             }
             BackendCommand::ToggleSourceLock(id) => {
-                // libobs has no scene-item lock concept yet; the lock lives on
-                // the adapter until scene locking is migrated.
-                let locked = self.locked_sources.contains(&id);
-                revo_core::service::upsert_source_list(&mut self.locked_sources, &id, !locked);
-                Ok(format!("source lock: {id} -> {}", !locked))
+                let locked = source_ops::with_scene_item(&self.runtime, &id, |item, _| {
+                    // SAFETY: the item is alive for this call.
+                    unsafe {
+                        let locked = !revo_lib::obs::obs_sceneitem_locked(item);
+                        revo_lib::obs::obs_sceneitem_set_locked(item, locked);
+                        locked
+                    }
+                })?;
+                Ok(format!("source lock: {id} -> {locked}"))
             }
             BackendCommand::MoveSource { id, direction } => {
                 let direction = move_direction_label(direction);
@@ -651,10 +719,6 @@ impl ObsBackendRuntime {
             }
             BackendCommand::RemoveSource(id) => {
                 source_ops::remove_source(&mut self.runtime, id.clone()).map(|message| {
-                    self.locked_sources.retain(|source| source != &id);
-                    self.muted_sources.retain(|source| source != &id);
-                    self.source_volumes.retain(|(source, _)| source != &id);
-                    self.volume_locked_sources.retain(|source| source != &id);
                     if self.selected_source.as_deref() == Some(id.as_str()) {
                         self.selected_source = None;
                     }
@@ -671,22 +735,18 @@ impl ObsBackendRuntime {
                 )
                 .map(|message| format!("source volume: {id} -> {volume}% ({message})"))
             }
-            BackendCommand::SetSourceMuted { id, muted } => {
-                revo_core::service::upsert_source_list(&mut self.muted_sources, &id, muted);
-                update_source_runtime(
-                    self,
-                    SourceUpdateBuilder::new(id.clone())
-                        .param("muted".to_string(), muted.to_string())
-                        .update()?,
-                )
-                .map(|message| format!("source muted: {id} -> {muted} ({message})"))
-            }
+            BackendCommand::SetSourceMuted { id, muted } => update_source_runtime(
+                self,
+                SourceUpdateBuilder::new(id.clone())
+                    .param("muted".to_string(), muted.to_string())
+                    .update()?,
+            )
+            .map(|message| format!("source muted: {id} -> {muted} ({message})")),
             BackendCommand::SetSourceVolumeLocked { id, locked } => {
-                revo_core::service::upsert_source_list(
-                    &mut self.volume_locked_sources,
-                    &id,
-                    locked,
-                );
+                source_ops::with_scene_item(&self.runtime, &id, |_, source| {
+                    // SAFETY: the source is alive for this call.
+                    unsafe { source_ops::set_volume_locked(source, locked) }
+                })?;
                 Ok(format!("source volume lock: {id} -> {locked}"))
             }
             BackendCommand::SetTransitionKind(kind) => {
@@ -771,6 +831,8 @@ impl ObsBackendRuntime {
             BackendCommand::SetActivePluginProfile(name) => {
                 let profile =
                     crate::settings::plugins_profiles::plugin_profile_get_internal(&name)?;
+                // Remembered across restarts, where it decides what is loaded.
+                let name = crate::settings::plugins_profiles::plugin_profile_set_active(name)?;
                 self.active_plugin_profile = Some(name);
                 self.sync_module_map(&profile.enabled_modules);
                 Ok(format!(
@@ -849,7 +911,14 @@ impl ObsBackendRuntime {
 
     /// Whether an output changed state on its own since the last call.
     pub(crate) fn poll_outputs(&mut self) -> bool {
-        let Some(messages) = crate::runtime::output_monitor::poll(&mut self.runtime) else {
+        let mut messages = crate::runtime::output_monitor::poll(&mut self.runtime);
+        if self.disk_checked.elapsed() >= DISK_CHECK_INTERVAL {
+            self.disk_checked = Instant::now();
+            if let Some(message) = crate::runtime::recording::stop_if_disk_full(&mut self.runtime) {
+                messages.get_or_insert_with(Vec::new).push(message);
+            }
+        }
+        let Some(messages) = messages else {
             return false;
         };
         if let Some(message) = messages.into_iter().last() {

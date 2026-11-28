@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod crash;
 pub mod debug;
 pub mod mutex_probe;
 #[cfg(any(

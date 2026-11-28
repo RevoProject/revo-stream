@@ -186,10 +186,11 @@ pub fn clone_preview_stats() -> PreviewStats {
     with_preview_stats(|stats| stats.clone())
 }
 
-// Raw OBS pointers are not thread-safe by default. We guard all access with a Mutex
-// and only touch them on the command thread.
+// SAFETY: the pointers are only used by whoever owns the runtime: the engine's
+// main thread, or the Tauri adapter's mutex. Moving that ownership between
+// threads is fine, because libobs itself may be called from any thread. Sharing
+// it is not, so there is deliberately no `Sync`.
 unsafe impl Send for ObsRuntime {}
-unsafe impl Sync for ObsRuntime {}
 
 pub fn init_debug_log_file() -> Result<PathBuf, String> {
     logging::debug::init_debug_log_file()

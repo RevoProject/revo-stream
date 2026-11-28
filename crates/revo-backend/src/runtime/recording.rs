@@ -16,7 +16,47 @@ pub fn start_recording(
         &crate::settings::core::settings_get()?,
     );
     let resolved_path = super::helpers::resolve_record_path(&output_path)?;
-    super::encoders::recording_format(&resolved_path)?;
+    let started = start_recording_to(runtime, &resolved_path, config);
+    if started.is_err() {
+        super::helpers::release_reserved_file(&resolved_path);
+    }
+    started
+}
+
+/// Space a recording may not eat into: the rest of the system needs it, and a
+/// full disk truncates the file mid-write.
+pub const MIN_FREE_BYTES: u64 = 256 * 1024 * 1024;
+
+fn check_free_space(path: &std::path::Path) -> Result<(), String> {
+    match crate::utils::fs::free_space(path) {
+        Some(free) if free < MIN_FREE_BYTES => Err(format!(
+            "only {} MiB are free on the recording disk",
+            free / (1024 * 1024)
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Stops a recording that is about to fill the disk, while it can still be
+/// finalized. Returns the reason when it did.
+pub fn stop_if_disk_full(runtime: &mut crate::ObsRuntime) -> Option<String> {
+    let path = runtime
+        .last_record_path
+        .clone()
+        .filter(|_| !runtime.output_record.is_null())?;
+    let error = check_free_space(&path).err()?;
+    super::helpers::stop_recording_internal(runtime);
+    let message = format!("recording stopped: {error}");
+    runtime.record_failure = Some(message.clone());
+    Some(message)
+}
+
+fn start_recording_to(
+    runtime: &mut crate::ObsRuntime,
+    resolved_path: &std::path::Path,
+    config: crate::settings::output_config::EncoderConfig,
+) -> Result<String, String> {
+    check_free_space(resolved_path)?;
     eprintln!("[record] path={:?}", resolved_path);
     let output = super::encoders::create_muxer_output_with_path(
         resolved_path.to_string_lossy().as_ref(),
@@ -159,7 +199,7 @@ pub fn start_recording(
         runtime.record_monitor = Some(monitor);
         runtime.record_video_encoder = pending_video_encoder;
         runtime.record_audio_encoder = pending_audio_encoder;
-        runtime.last_record_path = Some(resolved_path.clone());
+        runtime.last_record_path = Some(resolved_path.to_path_buf());
         return Ok(format!(
             "Recording started: {}",
             resolved_path.to_string_lossy()
@@ -170,7 +210,7 @@ pub fn start_recording(
     runtime.record_monitor = Some(monitor);
     runtime.record_video_encoder = pending_video_encoder;
     runtime.record_audio_encoder = pending_audio_encoder;
-    runtime.last_record_path = Some(resolved_path.clone());
+    runtime.last_record_path = Some(resolved_path.to_path_buf());
     Ok(format!(
         "Recording started: {}",
         resolved_path.to_string_lossy()

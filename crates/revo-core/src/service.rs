@@ -281,6 +281,38 @@ impl OutputState {
     }
 }
 
+/// Performance counters since OBS started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineStats {
+    pub uptime_s: u64,
+    pub rendered_frames: u64,
+    /// Rendered too late: the GPU is overloaded.
+    pub lagged_frames: u64,
+    pub encoded_frames: u64,
+    /// Not encoded in time: the encoder is overloaded.
+    pub skipped_frames: u64,
+    /// Not sent in time: the connection is too slow.
+    pub stream_dropped: u64,
+    pub stream_bytes: u64,
+    pub record_bytes: u64,
+}
+
+impl EngineStats {
+    /// One line for people.
+    pub fn summary(&self) -> String {
+        let share = |part: u64, whole: u64| match whole {
+            0 => 0.0,
+            whole => part as f64 / whole as f64 * 100.0,
+        };
+        format!(
+            "render lag {:.1}% · encoder skips {:.1}% · network drops {}",
+            share(self.lagged_frames, self.rendered_frames),
+            share(self.skipped_frames, self.encoded_frames),
+            self.stream_dropped
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BackendSnapshot {
     pub obs_running: bool,
@@ -330,6 +362,8 @@ pub struct BackendSnapshot {
     /// published by the engine; `None` until the engine supplies one
     /// (plan §6–8). The UI falls back to its static const lists then.
     pub select_options: Option<SnapshotSelectOptions>,
+    #[serde(default)]
+    pub stats: Option<EngineStats>,
 }
 
 impl Default for BackendSnapshot {
@@ -367,6 +401,7 @@ impl Default for BackendSnapshot {
             plugin_profile_states: Vec::new(),
             available_source_types: Vec::new(),
             select_options: None,
+            stats: None,
         }
     }
 }
@@ -829,6 +864,17 @@ mod tests {
             service.execute(BackendCommand::StartObs),
             Err(BackendError::Runtime("expected failure".into()))
         );
+    }
+
+    #[test]
+    fn stats_summaries_show_shares_and_survive_zero() {
+        assert!(EngineStats::default().summary().contains("lag 0.0%"));
+        let stats = EngineStats {
+            rendered_frames: 200,
+            lagged_frames: 5,
+            ..EngineStats::default()
+        };
+        assert!(stats.summary().contains("lag 2.5%"));
     }
 
     #[test]

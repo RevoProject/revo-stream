@@ -12,9 +12,27 @@ pub fn reset_scenes(runtime: &mut crate::ObsRuntime) {
                         Some(crate::scenes::scene_items::remove_scene_item_cb),
                         std::ptr::null_mut(),
                     );
+                    // Since OBS 31 the canvas keeps its own reference until this.
+                    revo_lib::obs::obs_source_remove(state.scene_source);
                     revo_lib::obs::obs_scene_release(state.scene);
                 }
             }
+        }
+    }
+    // SAFETY: libobs is running, the graphics context is not held here, and both
+    // objects belong to the runtime.
+    unsafe {
+        // The preview and the transition hold references of their own, and
+        // libobs destroys sources later, on its own thread. Until all are gone
+        // their names are taken and the new sources would be renamed "x 2".
+        if !runtime.preview_view.is_null() {
+            revo_lib::obs::obs_view_set_source(runtime.preview_view, 0, std::ptr::null_mut());
+        }
+        if !runtime.transition_source.is_null() {
+            revo_lib::obs::obs_transition_clear(runtime.transition_source);
+        }
+        if runtime.initialized {
+            while revo_lib::obs::obs_wait_for_destroy_queue() {}
         }
     }
     runtime.current_scene = None;
@@ -219,6 +237,12 @@ fn apply_imported_item_state(
         if source.is_null() {
             return;
         }
+        if let Some(locked) = src.get("locked").and_then(|v| v.as_bool()) {
+            revo_lib::obs::obs_sceneitem_set_locked(item, locked);
+        }
+        if let Some(locked) = src.get("volume_locked").and_then(|v| v.as_bool()) {
+            crate::sources::source_ops::set_volume_locked(source, locked);
+        }
         if let Some(volume) = src.get("volume").and_then(|v| v.as_f64()) {
             revo_lib::obs::obs_source_set_volume(source, volume as f32);
         }
@@ -321,6 +345,8 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
 					"volume": revo_lib::obs::obs_source_get_volume(source),
 					"muted": revo_lib::obs::obs_source_muted(source),
 					"visible": revo_lib::obs::obs_sceneitem_visible(item),
+					"locked": revo_lib::obs::obs_sceneitem_locked(item),
+					"volume_locked": crate::sources::source_ops::volume_locked(source),
 					"transform": {
 						"pos": {"x": pos.__bindgen_anon_1.__bindgen_anon_1.x, "y": pos.__bindgen_anon_1.__bindgen_anon_1.y},
 						"scale": {"x": scale.__bindgen_anon_1.__bindgen_anon_1.x, "y": scale.__bindgen_anon_1.__bindgen_anon_1.y},
@@ -333,6 +359,7 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
         }
         scenes_json.push(serde_json::json!({
             "name": name,
+            "locked": runtime.locked_scenes.contains(name),
             "sources": sources_json
         }));
     }
@@ -380,80 +407,21 @@ pub fn export_scene_collection_obs(runtime: &crate::ObsRuntime) -> Result<String
         .or_else(|| scene_names.first().cloned())
         .unwrap_or_else(|| "Scene".to_string());
 
-    unsafe {
-        let sources = revo_lib::obs::obs_save_sources();
-        if sources.is_null() {
-            return Err("failed to save sources".to_string());
-        }
-
-        let doc = revo_lib::obs::obs_data_create();
-        if doc.is_null() {
-            revo_lib::obs::obs_data_array_release(sources);
-            return Err("failed to create obs_data".to_string());
-        }
-
-        let scene_order = revo_lib::obs::obs_data_array_create();
-        if scene_order.is_null() {
-            revo_lib::obs::obs_data_array_release(sources);
-            revo_lib::obs::obs_data_release(doc);
-            return Err("failed to create scene_order".to_string());
-        }
-
-        for name in &scene_names {
-            let obj = revo_lib::obs::obs_data_create();
-            if obj.is_null() {
-                continue;
-            }
-            let name_key = std::ffi::CString::new("name").unwrap();
-            let name_val = std::ffi::CString::new(name.as_str())
-                .map_err(|_| "scene name invalid".to_string())?;
-            revo_lib::obs::obs_data_set_string(obj, name_key.as_ptr(), name_val.as_ptr());
-            revo_lib::obs::obs_data_array_push_back(scene_order, obj);
-            revo_lib::obs::obs_data_release(obj);
-        }
-
-        let sources_key = std::ffi::CString::new("sources").unwrap();
-        revo_lib::obs::obs_data_set_array(doc, sources_key.as_ptr(), sources);
-
-        let scene_order_key = std::ffi::CString::new("scene_order").unwrap();
-        revo_lib::obs::obs_data_set_array(doc, scene_order_key.as_ptr(), scene_order);
-
-        let current_key = std::ffi::CString::new("current_scene").unwrap();
-        let current_val = std::ffi::CString::new(current_scene.clone())
-            .map_err(|_| "current scene invalid".to_string())?;
-        revo_lib::obs::obs_data_set_string(doc, current_key.as_ptr(), current_val.as_ptr());
-
-        let current_prog_key = std::ffi::CString::new("current_program_scene").unwrap();
-        let current_prog_val = std::ffi::CString::new(current_scene.clone())
-            .map_err(|_| "current scene invalid".to_string())?;
-        revo_lib::obs::obs_data_set_string(
-            doc,
-            current_prog_key.as_ptr(),
-            current_prog_val.as_ptr(),
-        );
-
-        let name_key = std::ffi::CString::new("name").unwrap();
-        let name_val = std::ffi::CString::new("RevoStream").unwrap();
-        revo_lib::obs::obs_data_set_string(doc, name_key.as_ptr(), name_val.as_ptr());
-
-        let version_key = std::ffi::CString::new("version").unwrap();
-        revo_lib::obs::obs_data_set_int(doc, version_key.as_ptr(), 1);
-
-        let json_ptr = revo_lib::obs::obs_data_get_json(doc);
-        let json = if json_ptr.is_null() {
-            Err("failed to serialize obs data".to_string())
-        } else {
-            Ok(std::ffi::CStr::from_ptr(json_ptr)
-                .to_string_lossy()
-                .to_string())
-        };
-
-        revo_lib::obs::obs_data_array_release(scene_order);
-        revo_lib::obs::obs_data_array_release(sources);
-        revo_lib::obs::obs_data_release(doc);
-
-        json
+    use crate::utils::obs_data::{ObsData, ObsDataArray};
+    let order = ObsDataArray::new()?;
+    for name in &scene_names {
+        let scene = ObsData::new()?;
+        scene.set_string(c"name", name);
+        order.push(&scene);
     }
+    let doc = ObsData::new()?;
+    doc.set_array(c"sources", &ObsDataArray::saved_sources()?);
+    doc.set_array(c"scene_order", &order);
+    doc.set_string(c"current_scene", &current_scene);
+    doc.set_string(c"current_program_scene", &current_scene);
+    doc.set_string(c"name", "RevoStream");
+    doc.set_int(c"version", 1);
+    doc.to_json()
 }
 
 /// Filesystem part of `export_scene_collection_obs_to_file`: receives the
@@ -523,13 +491,32 @@ pub fn import_scene_collection(
     runtime: &mut crate::ObsRuntime,
     json: String,
 ) -> Result<String, String> {
+    // Everything that can be checked is checked before the current scenes go,
+    // and they come back if the rest fails.
+    let plan = parse_collection(&json)?;
+    let backup = build_collection_json(runtime)?;
+    let imported = apply_collection(runtime, plan, true).and_then(|loaded| {
+        if loaded.created == 0 {
+            return Err("no sources imported (unsupported types?)".to_string());
+        }
+        Ok(loaded)
+    });
     let Loaded {
-        created,
+        created: _,
         skipped,
         held_back,
-    } = load_collection(runtime, json, true)?;
-    if created == 0 {
-        return Err("no sources imported (unsupported types?)".to_string());
+    } = match imported {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            return Err(match load_collection(runtime, backup, false) {
+                Ok(_) => format!("{error}; your scenes are unchanged"),
+                Err(rollback) => format!("{error}; restoring your scenes failed too: {rollback}"),
+            });
+        }
+    };
+    // Kept in case the import turns out to be unwanted.
+    if let Ok(path) = autosave_path() {
+        let _ = crate::utils::atomic::write_private(path.with_extension("before-import"), backup);
     }
     let mut message = "scene collection imported".to_string();
     if skipped > 0 {
@@ -568,8 +555,21 @@ fn load_collection(
     json: String,
     untrusted: bool,
 ) -> Result<Loaded, String> {
+    let plan = parse_collection(&json)?;
+    apply_collection(runtime, plan, untrusted)
+}
+
+/// A collection that was read completely and can be applied.
+struct Plan {
+    doc: serde_json::Value,
+    scenes: Vec<serde_json::Value>,
+    source_catalog: std::collections::HashMap<String, (String, serde_json::Value)>,
+}
+
+/// Reads and checks a collection without touching anything.
+fn parse_collection(json: &str) -> Result<Plan, String> {
     let doc: serde_json::Value =
-        serde_json::from_str(&json).map_err(|e| format!("invalid JSON: {e}"))?;
+        serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
     let mut scenes: Vec<serde_json::Value> = Vec::new();
 
     let mut source_catalog: std::collections::HashMap<String, (String, serde_json::Value)> =
@@ -613,6 +613,38 @@ fn load_collection(
         return Err("missing scenes array".to_string());
     }
 
+    let mut names = std::collections::HashSet::new();
+    for scene in &scenes {
+        let name = scene
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Scene");
+        if name.trim().is_empty() || name.contains('\0') {
+            return Err("a scene has no usable name".to_string());
+        }
+        if !names.insert(name.to_string()) {
+            return Err(format!("two scenes are called '{name}'"));
+        }
+    }
+    Ok(Plan {
+        doc,
+        scenes,
+        source_catalog,
+    })
+}
+
+/// Replaces all scenes. A failure leaves a partial state for the caller to roll
+/// back.
+fn apply_collection(
+    runtime: &mut crate::ObsRuntime,
+    plan: Plan,
+    untrusted: bool,
+) -> Result<Loaded, String> {
+    let Plan {
+        doc,
+        scenes,
+        source_catalog,
+    } = plan;
     reset_scenes(runtime);
     runtime.scene_order.clear();
 
@@ -641,6 +673,9 @@ fn load_collection(
         let state = crate::SceneState::new(scene_name.clone(), scene_ptr, scene_source);
         runtime.scenes.insert(scene_name.clone(), state);
         runtime.scene_order.push(scene_name.clone());
+        if scene_val.get("locked").and_then(|v| v.as_bool()) == Some(true) {
+            runtime.locked_scenes.insert(scene_name.clone());
+        }
 
         let sources = scene_val
             .get("sources")
@@ -816,4 +851,27 @@ fn load_collection(
         skipped,
         held_back,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_collections_are_refused_before_anything_changes() {
+        let mut runtime = crate::ObsRuntime::default();
+        runtime.scene_order.push("mine".into());
+        for (json, reason) in [
+            ("{", "invalid JSON"),
+            ("{}", "missing scenes"),
+            (r#"{"scenes":[]}"#, "missing scenes"),
+            (r#"{"scenes":[{"name":"a"},{"name":"a"}]}"#, "two scenes"),
+            (r#"{"scenes":[{"name":" "}]}"#, "no usable name"),
+            (r#"{"scenes":[{"name":"a\u0000"}]}"#, "no usable name"),
+        ] {
+            let error = import_scene_collection(&mut runtime, json.to_string()).unwrap_err();
+            assert!(error.contains(reason), "{json}: {error}");
+            assert_eq!(runtime.scene_order, ["mine"]);
+        }
+    }
 }
