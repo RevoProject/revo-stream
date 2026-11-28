@@ -101,8 +101,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Naprawa:** osobny wątek czytający w UI, kanał zapisu w silniku z newest-wins dla podglądu i `set_write_timeout`.
   Alternatywnie ramki tylko na żądanie (zob. PERF-03).
 
-### STAB-09 (P1) [K] Canvas 8K zrywa połączenie
-- **Częściowo (seria 2):** za duża ramka nie zrywa już połączenia. Pozostaje skalowanie podglądu 8K.
+### STAB-09 (P1) [K] Canvas 8K zrywa połączenie — PATCHED
+- **PATCHED:** ramki są skalowane do rozmiaru podglądu, a za duża nie zrywa połączenia. Canvas 8K sprawdzony tylko testem jednostkowym obliczeń.
 - **Gdzie:** `core/ipc.rs:43,103`, `backend/runtime/preview.rs:271`, `gpui/services/engine.rs:410`
 - **Problem:** 7680x4320 RGBA to ok. 127 MiB przy limicie 64 MiB. Koder nie sprawdza limitu, klient odrzuca ramkę i zamyka strumień.
 - **Naprawa:** skalować podgląd do rozmiaru widoku; `encode_preview_frame` powinien zwracać `Result`.
@@ -121,7 +121,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   porzuca komendę. Kolejna udana operacja czyści `last_error`. Błąd w `SourceFilters` jest zwracany jako pusta lista.
 - **Naprawa:** skorelowany wynik każdej komendy; retry lub koalescencja suwaków; start/stop nie może zostać cicho porzucony.
 
-### STAB-12 (P1) [K] Podgląd może zwrócić klatkę innego źródła
+### STAB-12 (P1) [K] Podgląd może zwrócić klatkę innego źródła — PATCHED
+- **PATCHED:** tylko zrzut sceny trafia do zachowanej klatki i tylko scena z niej korzysta (test).
 - **Gdzie:** `backend/runtime/preview.rs:308-316,376-380`
 - **Problem:** zrzut pojedynczego źródła trafia do wspólnego `last_preview_frame`. Freeze sceny może go pokazać,
   a nieudany zrzut źródła może zwrócić klatkę sceny. To także ryzyko prywatności.
@@ -145,12 +146,14 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   na ten sam mutex. `close_session` może blokować do 15 s.
 - **Naprawa:** klonować `Arc<InteractSession>` i zwalniać mapę przed I/O; aktor na sesję; limity connect/write.
 
-### STAB-16 (P1) [K] Nieskończona nawigacja po zmianie URL
+### STAB-16 (P1) [K] Nieskończona nawigacja po zmianie URL — PATCHED
+- **PATCHED:** `page_url` jest aktualizowane po udanej nawigacji, URL przechodzi `validate_url`. Pomiar w 14 s: 4 przeładowania przed, 1 po. Nie objęte: `sleep` po nawigacji (STAB-15).
 - **Gdzie:** `backend/sources/browser.rs:372-378`, `browser_interact.rs:251,701`
 - **Problem:** `page_url` jest niemutowalne, a `navigate_session` go nie aktualizuje. Porównanie pozostaje różne, więc strona ładuje się w każdym cyklu.
 - **Naprawa:** `page_url` pod mutexem, aktualizowane po sukcesie. Użyć `validate_url` i zdarzenia load zamiast `sleep`.
 
-### STAB-17 (P1) [K] Procesy Chromium po nieudanym starcie
+### STAB-17 (P1) [K] Procesy Chromium po nieudanym starcie — PATCHED
+- **PATCHED:** proces Chromium jest opakowany od razu po starcie, bezczynne sesje czyszczone co 30 s; po `kill -9` silnika nie zostaje żaden proces (Linux). Nie objęte: Job Object na Windows.
 - **Gdzie:** `backend/sources/browser_interact.rs:536-541`
 - **Problem:** przy timeoutcie jest tylko `child.kill()`, bez `wait()` i bez zabicia grupy: zombie i procesy potomne.
   `reap_idle` działa wyłącznie przy kolejnym `ensure_session`.
@@ -193,10 +196,17 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Problem:** komentarz opiera bezpieczeństwo na mutexie, ale silnik używa `ObsRuntime` bez niego (bezpiecznie dzięki jednemu wątkowi).
 - **Naprawa:** usunąć `Sync`, jeśli Tauri na to pozwoli; dodać `SAFETY:` i clippy `undocumented_unsafe_blocks`.
 
-### STAB-25 (P3) [K] Możliwa panika parsera chunked HTTP
+### STAB-25 (P3) [K] Możliwa panika parsera chunked HTTP — PATCHED
+- **PATCHED:** parser działa na bajtach, test obcięć na każdej pozycji; używany już tylko poza Unix.
 - **Gdzie:** `backend/sources/browser_interact.rs:382-396`
 - **Problem:** indeksowanie `&str` bajtami może trafić poza granicę UTF-8 (a `start` poza koniec). Panika pod mutexem zatruwa go.
 - **Naprawa:** operować na `&[u8]` albo odczytać endpoint z pliku `DevToolsActivePort`.
+
+### STAB-26 (P1) [K] Zrzuty mniejsze niż scena były przycinane — PATCHED
+- **Gdzie:** `backend/runtime/preview.rs` (`capture_view_pixels`)
+- **Problem:** znalezione w serii 3. `gs_ortho` używało rozmiaru wyjścia, więc miniatury scen i podgląd studio
+  pokazywały lewy górny fragment sceny zamiast całości.
+- **PATCHED:** rzutowanie w rozmiarze źródła, z zachowaniem proporcji. Potwierdzone pomiarem pikseli przed i po.
 
 ---
 
@@ -224,7 +234,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Problem:** długość u32 powoduje `vec![0; len]` (do ok. 4 GiB) **przed** kontrolą w `decode_frame`. Klient sprawdza limit poprawnie.
 - **Naprawa:** sprawdzić `MAX_FRAME_BYTES` przed alokacją (dla żądań UI wystarczy mniejszy limit). Dodać fuzzing dekoderów.
 
-### SEC-04 (P0) [K] Szeroko otwarty Chrome DevTools
+### SEC-04 (P0) [K] Szeroko otwarty Chrome DevTools — PATCHED
+- **PATCHED:** Unix: `--remote-debugging-pipe`, zero nasłuchujących portów (sprawdzone z Chromium 149). Windows: bez `--remote-allow-origins`, ale nadal port TCP, niesprawdzone. Profile w katalogu danych z trybem 0700.
 - **Gdzie:** `backend/sources/browser_interact.rs:467-491`
 - **Problem:** `--remote-allow-origins=*` wyłącza ochronę Origin, a port TCP nie ma uwierzytelniania. Profil z cookies
   leży w przewidywalnym katalogu `/tmp` zależnym od id źródła.
@@ -259,7 +270,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Naprawa:** nowe pluginy domyślnie wyłączone i zatwierdzane po SHA-256; `Path::starts_with` po canonicalize;
   odmowa dla katalogów zapisywalnych przez innych. Po awarii tryb safe-mode.
 
-### SEC-10 (P1) [K] Mylące ustawienie obs-websocket
+### SEC-10 (P1) [K] Mylące ustawienie obs-websocket — PATCHED
+- **PATCHED:** opcja usunięta z ustawień, hasło nie jest zapisywane, a stara sekcja w `global.ini` jest usuwana przy starcie. Hasło zapisane wcześniej w profilu pozostaje (SEC-05).
 - **Gdzie:** `backend/runtime/init.rs:172-210,459,556-573`
 - **Problem:** moduł jest zawsze blokowany, ale włączenie opcji zapisuje hasło, a puste hasło daje `AuthRequired=false`.
 - **Naprawa:** ukryć opcję i nie pisać pliku; jeśli wróci, wymagać silnego hasła i loopback.
@@ -298,7 +310,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Problem:** publikowane są sumy tylko dla Linuksa; w przeczytanych krokach nie widać podpisu Windows ani attestacji.
 - **Naprawa:** sumy i podpisy wszystkich plików, GitHub attestations, Authenticode, notaryzacja macOS.
 
-### SEC-17 (P2) [K] Lokalny `.env` z tokenem
+### SEC-17 (P2) [K] Lokalny `.env` z tokenem — PATCHED
+- **PATCHED:** lokalny `.env` ma tryb 0600. Nie objęte: skan sekretów w CI.
 - **Problem:** zawiera `GITHUB_TOKEN` i ma tryb 0644. Plik jest ignorowany przez Git i nie znaleziono go w historii
   (wartości nie odczytywano).
 - **Naprawa:** `chmod 600 .env` albo `gh auth`/keyring; token o minimalnym zakresie. Dodać skan sekretów w CI.
@@ -307,7 +320,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 
 ## 3. Wydajność
 
-### PERF-01 (P0) [K/W] Prawdopodobny wyciek tekstur podglądu
+### PERF-01 (P0) [K/W] Prawdopodobny wyciek tekstur podglądu — PATCHED
+- **PATCHED:** `FrameRetirement` zwalnia tekstury po 3 renderach bez użycia. Pomiar okna UI: bez poprawki 273 → 568 MiB RSS w 45 s (ok. 7 MiB/s), z poprawką 191 → 190 MiB przez 5 min (w 6. minucie 212 MiB), VRAM na poziomie bazowym. Test 60 min niewykonany.
 - **Gdzie:** `gpui/services/mod.rs:28-40`, `gpui/app.rs:1645-1655`, `gpui/windows/preview.rs:134`
 - **Problem:** każda klatka tworzy `RenderImage` z nowym ID, a `revo-gpui` nigdzie nie wywołuje `Window::drop_image` [K].
   Atlas GPUI 0.2.2 usuwa wpis przez jawne `remove`, więc tekstury mogą narastać [W]. Skala: 1080p = 7,9 MiB na klatkę;
@@ -316,7 +330,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   aktualizowana w miejscu. Sprawdzić też obrazy `GpuiImage` w `windows/interact.rs:527`.
 - **Kryterium:** stabilne RSS i VRAM przez 60 min podglądu.
 
-### PERF-02 (P1) [K] Podgląd zawsze w pełnej rozdzielczości
+### PERF-02 (P1) [K] Podgląd zawsze w pełnej rozdzielczości — PATCHED
+- **PATCHED:** rozmiar podglądu wynika z okna, skali ekranu i `preview_quality`; miniatury 160x90 zamiast 640x360.
 - **Gdzie:** `backend/obs_service.rs:186-192`, `backend/runtime/preview.rs:241-273`
 - **Problem:** `capture_screenshot` dostaje `None, None`, więc kod skalowania do okna nie działa, a `preview_quality` nie jest uwzględniane.
 - **Naprawa:** rozmiar widoku w żądaniu. 960x540 zamiast 1080p to 4x mniej danych na każdym etapie.
