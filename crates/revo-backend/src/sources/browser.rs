@@ -13,7 +13,7 @@ use std::{
 };
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
-const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 static BUILT_IN_BROWSER_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_enabled(enabled: bool) {
@@ -339,6 +339,49 @@ unsafe fn config(settings: *mut obs::obs_data_t) -> Config {
     }
 }
 
+/// Frame of the source's own page, opening or updating it as needed.
+fn session_frame(name: &str, config: &Config) -> Result<Vec<u8>, String> {
+    use super::browser_interact as interact;
+    let url = config.url.trim();
+    if interact::has_session(name) && interact::session_url(name).as_deref() != Some(url) {
+        interact::navigate_session(name, url)?;
+    }
+    interact::ensure_session(
+        name,
+        url,
+        &config.user_agent,
+        &config.custom_css,
+        &config.custom_js,
+        (config.width, config.height),
+    )?;
+    let frame = interact::frame_png(name);
+    if frame.is_err() {
+        // A crashed or hung page: the next cycle starts a fresh browser.
+        interact::close_session(name);
+    }
+    frame
+}
+
+/// Whether a visible source draws its frames from this session.
+pub fn renders_from_session(name: &str) -> bool {
+    let Ok(entries) = sources().lock() else {
+        return false;
+    };
+    entries.iter().any(|(address, shared)| {
+        let visible = shared.upgrade().is_some_and(|shared| {
+            let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.visible && !shared.stop.load(Ordering::Acquire)
+        });
+        // SAFETY: sources leave the map before they are destroyed, and the map
+        // is locked.
+        visible
+            && unsafe {
+                let found = obs::obs_source_get_name(*address as *const obs::obs_source_t);
+                !found.is_null() && CStr::from_ptr(found).to_bytes() == name.as_bytes()
+            }
+    })
+}
+
 fn worker(shared: Arc<Shared>, source_address: usize) {
     let source = source_address as *mut obs::obs_source_t;
     while !shared.stop.load(Ordering::Acquire) {
@@ -366,27 +409,12 @@ fn worker(shared: Arc<Shared>, source_address: usize) {
                     .into_owned()
             }
         };
-        let result = if !source_name.is_empty()
-            && crate::sources::browser_interact::has_session(&source_name)
-        {
-            // An active Interact session owns the browser state: render its
-            // live page so user interactions show up in the source output.
-            if crate::sources::browser_interact::session_url(&source_name)
-                .map(|session_url| session_url != config.url)
-                .unwrap_or(false)
-            {
-                let _ =
-                    crate::sources::browser_interact::navigate_session(&source_name, &config.url);
-            }
-            crate::sources::browser_interact::frame_png(&source_name)
+        // One browser stays open per source: starting one for every frame costs
+        // seconds of CPU and loses the page's state.
+        let result = if source_name.is_empty() {
+            Err("the source has no name yet".to_string())
         } else {
-            capture_png(
-                &config.url,
-                config.width,
-                config.height,
-                &config.user_agent,
-                &shared.stop,
-            )
+            session_frame(&source_name, &config)
         }
         .and_then(|png| {
             image::load_from_memory_with_format(&png, image::ImageFormat::Png)
@@ -425,7 +453,7 @@ fn worker(shared: Arc<Shared>, source_address: usize) {
                 frame.full_range = true;
                 // libobs copies the pixels during this call; source lives until destroy joins us.
                 obs::obs_source_output_video(source, &frame);
-                state.status = "Snapshot ready (video-only; page reloads on every refresh)".into();
+                state.status = "Snapshot ready (video-only)".into();
             },
             Err(error) => {
                 unsafe {
@@ -508,6 +536,27 @@ unsafe extern "C" fn destroy(data: *mut c_void) {
         browser.shared.stop.store(true, Ordering::Release);
         browser.shared.wake.notify_all();
     }
+    // SAFETY: libobs destroys the source only after this returns.
+    let name = obs::obs_source_get_name(browser.source_address as *const obs::obs_source_t);
+    if !name.is_null() {
+        let name = CStr::from_ptr(name).to_string_lossy().into_owned();
+        if let Some(worker) = browser.worker.take() {
+            // A worker in the middle of a frame finishes it; one waiting for a
+            // hung page loses its browser instead of blocking libobs.
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !worker.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if !worker.is_finished() {
+                super::browser_interact::abort_session(&name);
+            }
+            let _ = worker.join();
+        }
+        // Closing waits for the browser; whoever removed the source should not.
+        let _ = std::thread::Builder::new()
+            .name("browser-close".into())
+            .spawn(move || super::browser_interact::close_session(&name));
+    }
     if let Some(worker) = browser.worker.take() {
         let _ = worker.join();
     }
@@ -569,7 +618,7 @@ unsafe extern "C" fn properties(data: *mut c_void) -> *mut obs::obs_properties_t
     );
     obs::obs_properties_add_int(props, c"width".as_ptr(), c"Width".as_ptr(), 64, 4096, 1);
     obs::obs_properties_add_int(props, c"height".as_ptr(), c"Height".as_ptr(), 64, 4096, 1);
-    let mut status = "Video-only snapshots; reloads every capture, no audio, interaction or persistent page state. Refresh interval: capture time + 2 seconds.".to_string();
+    let mut status = "Video-only snapshots of one open page, no audio. Refresh interval: capture time + 0.5 seconds.".to_string();
     if !data.is_null() {
         let browser = &*(data as *mut Browser);
         status.push_str(" Status: ");

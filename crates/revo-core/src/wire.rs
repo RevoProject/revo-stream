@@ -17,7 +17,7 @@ use crate::transport::EngineStream;
 
 /// Bumped on every incompatible protocol change. The two binaries ship
 /// together, so a mismatch means a broken installation.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 /// Largest request the engine accepts from a client.
 pub const MAX_REQUEST_BYTES: u32 = 8 * 1024 * 1024;
 /// Largest frame accepted before the peer has authenticated.
@@ -59,6 +59,8 @@ pub struct FrameReader {
     max_control: u32,
     accept_preview: bool,
     buffer: Vec<u8>,
+    /// Pixels of the preview frame being received.
+    pixels: Vec<u8>,
 }
 
 impl FrameReader {
@@ -77,6 +79,7 @@ impl FrameReader {
             max_control,
             accept_preview,
             buffer: Vec::new(),
+            pixels: Vec::new(),
         }
     }
 
@@ -118,16 +121,25 @@ impl FrameReader {
                 return Err(truncated());
             }
             let header = decode_preview_header(&self.buffer)?;
-            if !self.fill(stream, PREVIEW_FRAME_HEADER_BYTES + header.rgba_len)? {
+            // The pixels get their own buffer, read in place: no zeroing, no
+            // moving megabytes to strip the header.
+            let mut pixels = std::mem::take(&mut self.pixels);
+            if pixels.capacity() < header.pixel_len {
+                pixels.reserve_exact(header.pixel_len - pixels.len());
+            }
+            let missing = (header.pixel_len - pixels.len()) as u64;
+            let read = Read::take(&mut *stream, missing).read_to_end(&mut pixels);
+            if pixels.len() < header.pixel_len {
+                self.pixels = pixels;
+                read?;
                 return Err(truncated());
             }
-            let mut rgba = std::mem::take(&mut self.buffer);
-            rgba.drain(..PREVIEW_FRAME_HEADER_BYTES);
+            self.buffer.clear();
             return Ok(Some(WireFrame::Preview(PreviewFrame {
                 request_id: header.request_id,
                 width: header.width,
                 height: header.height,
-                rgba,
+                pixels,
             })));
         }
         let length = u32::from_le_bytes([
@@ -289,7 +301,7 @@ fn same_secret(left: &str, right: &str) -> bool {
 /// Pixels queued for sending without copying them.
 pub trait PreviewPixels: Send + Sync {
     fn dimensions(&self) -> (u32, u32);
-    fn rgba(&self) -> &[u8];
+    fn pixels(&self) -> &[u8];
 }
 
 enum Outgoing {
@@ -370,13 +382,13 @@ impl FrameWriter {
     }
 
     pub fn reply_preview(&self, request_id: u64, frame: Arc<dyn PreviewPixels>) -> io::Result<()> {
-        encode_preview_header(request_id, frame.dimensions(), frame.rgba().len())?;
+        encode_preview_header(request_id, frame.dimensions(), frame.pixels().len())?;
         self.queue(Outgoing::Preview(request_id, frame))
     }
 
     /// Replaces the pending pushed frame.
     pub fn push_preview(&self, frame: Arc<dyn PreviewPixels>) -> io::Result<()> {
-        encode_preview_header(0, frame.dimensions(), frame.rgba().len())?;
+        encode_preview_header(0, frame.dimensions(), frame.pixels().len())?;
         let mut state = self.shared.lock();
         if state.failed || state.closing {
             return Err(ErrorKind::BrokenPipe.into());
@@ -385,6 +397,11 @@ impl FrameWriter {
         drop(state);
         self.shared.wake.notify_one();
         Ok(())
+    }
+
+    /// Whether replies are piling up; optional messages should wait.
+    pub fn congested(&self) -> bool {
+        self.shared.lock().replies.len() > 8
     }
 
     /// Whether the peer has not taken the last pushed frame yet; capturing
@@ -433,9 +450,9 @@ fn write_loop(stream: &mut Box<dyn EngineStream + Send>, shared: &WriterShared) 
             Outgoing::Control(bytes) => stream.write_all(&bytes)?,
             Outgoing::Preview(request_id, frame) => {
                 let header =
-                    encode_preview_header(request_id, frame.dimensions(), frame.rgba().len())?;
+                    encode_preview_header(request_id, frame.dimensions(), frame.pixels().len())?;
                 stream.write_all(&header)?;
-                stream.write_all(frame.rgba())?;
+                stream.write_all(frame.pixels())?;
             }
         }
         stream.flush()?;
@@ -453,7 +470,7 @@ mod tests {
         fn dimensions(&self) -> (u32, u32) {
             (self.0, self.1)
         }
-        fn rgba(&self) -> &[u8] {
+        fn pixels(&self) -> &[u8] {
             &self.2
         }
     }
@@ -483,7 +500,7 @@ mod tests {
         };
         let request: UiToEngine = next().unwrap().decode().unwrap();
         assert_eq!(request, UiToEngine::RequestSnapshot { request_id: 3 });
-        assert!(matches!(next(), Some(WireFrame::Preview(frame)) if frame.rgba == vec![7; 8]));
+        assert!(matches!(next(), Some(WireFrame::Preview(frame)) if frame.pixels == vec![7; 8]));
         assert!(next().is_none());
         assert!(timeouts > 0, "the test must exercise timeouts");
         sender.join().unwrap();
@@ -563,7 +580,7 @@ mod tests {
             match frame {
                 WireFrame::Preview(frame) => {
                     frames += 1;
-                    last = frame.rgba[0];
+                    last = frame.pixels[0];
                 }
                 WireFrame::Control(_) => replied = true,
             }

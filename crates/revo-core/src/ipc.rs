@@ -15,7 +15,7 @@
 //! primitives so both processes stay byte-compatible.
 //!
 //! Scene preview frames are the one exception: they travel as binary frames
-//! ([`PREVIEW_FRAME_MAGIC`] header + raw RGBA pixels) because a JSON payload
+//! ([`PREVIEW_FRAME_MAGIC`] header + raw BGRA pixels) because a JSON payload
 //! would have to expand every pixel into a decimal array and every capture
 //! would be PNG-encoded and base64-expanded on the engine side only to be
 //! decoded again in the UI. [`is_preview_frame`] lets a reader tell the two
@@ -42,7 +42,7 @@ pub const PREVIEW_FRAME_HEADER_BYTES: usize = 4 + 8 + 4 + 4 + 4;
 /// ~33 MiB, so this covers every preview size the capture path can request.
 pub const MAX_PREVIEW_FRAME_BYTES: u32 = 64 * 1024 * 1024;
 
-/// One captured preview frame in raw RGBA.
+/// One captured preview frame in raw BGRA, the order GPU textures use.
 ///
 /// Transported as a binary frame ([`encode_preview_frame`] /
 /// [`decode_preview_frame`]) so the engine never PNG-encodes or base64
@@ -54,18 +54,18 @@ pub struct PreviewFrame {
     pub request_id: u64,
     pub width: u32,
     pub height: u32,
-    /// Row-major RGBA8 pixels, `width * height * 4` bytes.
-    pub rgba: Vec<u8>,
+    /// Row-major BGRA8 pixels, `width * height * 4` bytes.
+    pub pixels: Vec<u8>,
 }
 
 impl PreviewFrame {
     /// A push frame (`request_id` 0).
-    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+    pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Self {
         Self {
             request_id: 0,
             width,
             height,
-            rgba,
+            pixels,
         }
     }
 
@@ -76,7 +76,7 @@ impl PreviewFrame {
     }
 
     /// Byte length the RGBA payload must have for the declared dimensions.
-    pub fn expected_rgba_len(&self) -> Option<usize> {
+    pub fn expected_len(&self) -> Option<usize> {
         (self.width as usize)
             .checked_mul(self.height as usize)?
             .checked_mul(4)
@@ -87,11 +87,11 @@ impl PreviewFrame {
         if self.width == 0 || self.height == 0 {
             return Err("preview frame has empty dimensions".to_string());
         }
-        match self.expected_rgba_len() {
-            Some(expected) if expected == self.rgba.len() => Ok(()),
+        match self.expected_len() {
+            Some(expected) if expected == self.pixels.len() => Ok(()),
             Some(expected) => Err(format!(
                 "preview frame payload is {} bytes, expected {expected}",
-                self.rgba.len()
+                self.pixels.len()
             )),
             None => Err("preview frame dimensions overflow".to_string()),
         }
@@ -103,20 +103,20 @@ pub struct PreviewHeader {
     pub request_id: u64,
     pub width: u32,
     pub height: u32,
-    pub rgba_len: usize,
+    pub pixel_len: usize,
 }
 
-fn check_preview(width: u32, height: u32, rgba_len: usize) -> io::Result<()> {
+fn check_preview(width: u32, height: u32, pixel_len: usize) -> io::Result<()> {
     let invalid = |message: String| Err(io::Error::new(io::ErrorKind::InvalidData, message));
-    if rgba_len > MAX_PREVIEW_FRAME_BYTES as usize {
+    if pixel_len > MAX_PREVIEW_FRAME_BYTES as usize {
         return invalid(format!(
             "preview frame payload exceeds {MAX_PREVIEW_FRAME_BYTES} bytes"
         ));
     }
     let expected = u64::from(width) * u64::from(height);
-    if expected == 0 || expected.checked_mul(4) != Some(rgba_len as u64) {
+    if expected == 0 || expected.checked_mul(4) != Some(pixel_len as u64) {
         return invalid(format!(
-            "preview frame payload is {rgba_len} bytes for {width}x{height}"
+            "preview frame payload is {pixel_len} bytes for {width}x{height}"
         ));
     }
     Ok(())
@@ -127,15 +127,15 @@ fn check_preview(width: u32, height: u32, rgba_len: usize) -> io::Result<()> {
 pub fn encode_preview_header(
     request_id: u64,
     (width, height): (u32, u32),
-    rgba_len: usize,
+    pixel_len: usize,
 ) -> io::Result<[u8; PREVIEW_FRAME_HEADER_BYTES]> {
-    check_preview(width, height, rgba_len)?;
+    check_preview(width, height, pixel_len)?;
     let mut out = [0u8; PREVIEW_FRAME_HEADER_BYTES];
     out[..4].copy_from_slice(&PREVIEW_FRAME_MAGIC);
     out[4..12].copy_from_slice(&request_id.to_le_bytes());
     out[12..16].copy_from_slice(&width.to_le_bytes());
     out[16..20].copy_from_slice(&height.to_le_bytes());
-    out[20..24].copy_from_slice(&(rgba_len as u32).to_le_bytes());
+    out[20..24].copy_from_slice(&(pixel_len as u32).to_le_bytes());
     Ok(out)
 }
 
@@ -152,9 +152,9 @@ pub fn decode_preview_header(buffer: &[u8]) -> io::Result<PreviewHeader> {
         request_id: u64::from_le_bytes(buffer[4..12].try_into().expect("8 bytes")),
         width: word(12),
         height: word(16),
-        rgba_len: word(20) as usize,
+        pixel_len: word(20) as usize,
     };
-    check_preview(header.width, header.height, header.rgba_len)?;
+    check_preview(header.width, header.height, header.pixel_len)?;
     Ok(header)
 }
 
@@ -164,11 +164,11 @@ pub fn encode_preview_frame(frame: &PreviewFrame) -> io::Result<Vec<u8>> {
     let header = encode_preview_header(
         frame.request_id,
         (frame.width, frame.height),
-        frame.rgba.len(),
+        frame.pixels.len(),
     )?;
-    let mut out = Vec::with_capacity(header.len() + frame.rgba.len());
+    let mut out = Vec::with_capacity(header.len() + frame.pixels.len());
     out.extend_from_slice(&header);
-    out.extend_from_slice(&frame.rgba);
+    out.extend_from_slice(&frame.pixels);
     Ok(out)
 }
 
@@ -199,14 +199,14 @@ pub fn decode_preview_frame(buffer: &[u8]) -> io::Result<(PreviewFrame, usize)> 
     let request_id = u64::from_le_bytes(request_id_bytes);
     let width = u32::from_le_bytes([buffer[12], buffer[13], buffer[14], buffer[15]]);
     let height = u32::from_le_bytes([buffer[16], buffer[17], buffer[18], buffer[19]]);
-    let rgba_len = u32::from_le_bytes([buffer[20], buffer[21], buffer[22], buffer[23]]) as usize;
-    if rgba_len > MAX_PREVIEW_FRAME_BYTES as usize {
+    let pixel_len = u32::from_le_bytes([buffer[20], buffer[21], buffer[22], buffer[23]]) as usize;
+    if pixel_len > MAX_PREVIEW_FRAME_BYTES as usize {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("preview frame payload exceeds {MAX_PREVIEW_FRAME_BYTES} bytes"),
         ));
     }
-    let total = PREVIEW_FRAME_HEADER_BYTES + rgba_len;
+    let total = PREVIEW_FRAME_HEADER_BYTES + pixel_len;
     if buffer.len() < total {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -217,7 +217,7 @@ pub fn decode_preview_frame(buffer: &[u8]) -> io::Result<(PreviewFrame, usize)> 
         request_id,
         width,
         height,
-        rgba: buffer[PREVIEW_FRAME_HEADER_BYTES..total].to_vec(),
+        pixels: buffer[PREVIEW_FRAME_HEADER_BYTES..total].to_vec(),
     };
     frame
         .validate()
@@ -233,6 +233,10 @@ pub struct DebugLogEntry {
     pub timestamp_ms: u64,
     pub action: String,
     pub detail_json: Option<String>,
+}
+
+fn default_preview_interval() -> u32 {
+    150
 }
 
 /// Requests sent from the UI client to the engine process.
@@ -264,7 +268,13 @@ pub enum UiToEngine {
     },
     /// Box every pushed scene frame must fit in from now on. Frames are never
     /// upscaled past the canvas.
-    SetPreviewSize { width: u32, height: u32 },
+    SetPreviewSize {
+        width: u32,
+        height: u32,
+        /// Time between pushed frames.
+        #[serde(default = "default_preview_interval")]
+        interval_ms: u32,
+    },
     /// Open the browser-interaction CDP session for one source.
     InteractOpen { request_id: u64, source_id: String },
     /// Capture the newest browser-source frame; answered with
@@ -349,6 +359,9 @@ pub enum EngineToUi {
     /// Pushed when an output changes state on its own: connected, lost its
     /// connection, or ended.
     StateChanged(crate::service::BackendSnapshot),
+    /// Pushed while meters move: level in percent by source id, for the sources
+    /// whose level changed.
+    AudioLevels(Vec<(String, u32)>),
     /// Correlated reply to [`UiToEngine::Command`].
     CommandResult {
         request_id: u64,
@@ -419,7 +432,7 @@ impl EngineToUi {
     /// The request this message answers; `None` for pushes.
     pub fn request_id(&self) -> Option<u64> {
         match self {
-            Self::Snapshot(_) | Self::StateChanged(_) => None,
+            Self::Snapshot(_) | Self::StateChanged(_) | Self::AudioLevels(_) => None,
             Self::CommandResult { request_id, .. }
             | Self::SnapshotData { request_id, .. }
             | Self::ShutdownComplete { request_id }
@@ -533,7 +546,7 @@ mod tests {
         let encoded = encode_preview_frame(&reply).expect("preview encodes");
         let (decoded, _) = decode_preview_frame(&encoded).expect("reply decodes");
         assert_eq!(decoded.request_id, 41);
-        assert_eq!(decoded.rgba, reply.rgba);
+        assert_eq!(decoded.pixels, reply.pixels);
     }
 
     #[test]

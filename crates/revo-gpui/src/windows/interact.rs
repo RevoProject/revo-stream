@@ -504,8 +504,9 @@ impl InteractWindow {
             let frame = cx
                 .background_executor()
                 .spawn(async move {
-                    interact_frame_png(&backend, &source_id)
-                        .map(|data_uri| crate::services::decode_png_data_uri(&data_uri))
+                    interact_frame_png(&backend, &source_id).map(|data_uri| {
+                        data_uri.and_then(|uri| crate::services::decode_png_data_uri(&uri))
+                    })
                 })
                 .await;
             let alive = window

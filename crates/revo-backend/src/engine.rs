@@ -17,15 +17,21 @@ use revo_core::service::{BackendError, BackendRuntime};
 use revo_core::transport::EngineStream;
 use revo_core::wire::{FrameReader, FrameWriter, PreviewPixels};
 
-use crate::obs_service::{ObsBackendRuntime, PREVIEW_CAPTURE_INTERVAL_MS};
-use crate::runtime::preview::CapturedPreviewFrame;
+use crate::obs_service::ObsBackendRuntime;
+use crate::runtime::preview::{CapturedPreviewFrame, PendingSceneFrame};
 use crate::sources::browser_interact;
 
 /// Requests parsed but not yet executed.
 const REQUEST_QUEUE: usize = 64;
 
-/// Browser requests waiting for the page; more means it is not keeping up.
-const BROWSER_QUEUE: usize = 64;
+/// Jobs waiting for their thread; more means it is not keeping up.
+const JOB_QUEUE: usize = 64;
+/// Meters move about 20 times a second.
+const LEVELS_INTERVAL: Duration = Duration::from_millis(50);
+/// Time the GPU gets to copy a frame before it is read.
+const READBACK_DELAY: Duration = Duration::from_millis(8);
+/// Accepted range of the preview interval.
+const PREVIEW_INTERVAL_MS: std::ops::RangeInclusive<u32> = 16..=1000;
 /// How often idle browser sessions are looked for.
 const BROWSER_REAP_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -90,31 +96,31 @@ fn serve_requests(
     if let Ok(snapshot) = backend.snapshot() {
         writer.send(&EngineToUi::Snapshot(snapshot))?;
     }
-    let browser = BrowserJobs::spawn(&writer)?;
-    run_loop(&writer, &browser, &requests, backend)
+    let browser = Jobs::spawn("revo-browser", &writer)?;
+    let background = Jobs::spawn("revo-background", &writer)?;
+    run_loop(&writer, &browser, &background, &requests, backend)
 }
 
-type BrowserResult = Result<Option<String>, String>;
-type BrowserJob = (u64, Box<dyn FnOnce() -> BrowserResult + Send>);
+type Job = (u64, Box<dyn FnOnce() -> Result<EngineToUi, String> + Send>);
 
-/// Browser work runs on its own thread: a hung page may take 15 s to answer,
-/// and the libobs thread has outputs to stop and frames to capture meanwhile.
-struct BrowserJobs {
-    sender: SyncSender<BrowserJob>,
+/// Slow work gets its own thread: a hung page may take 15 s to answer, and the
+/// libobs thread has outputs to stop and frames to capture meanwhile.
+struct Jobs {
+    sender: SyncSender<Job>,
     writer: Weak<FrameWriter>,
 }
 
-impl BrowserJobs {
-    fn spawn(writer: &Arc<FrameWriter>) -> std::io::Result<Self> {
-        let (sender, jobs) = sync_channel::<BrowserJob>(BROWSER_QUEUE);
+impl Jobs {
+    fn spawn(name: &str, writer: &Arc<FrameWriter>) -> std::io::Result<Self> {
+        let (sender, jobs) = sync_channel::<Job>(JOB_QUEUE);
         // Weak: a job still running must not keep the connection open.
         let replies = Arc::downgrade(writer);
         std::thread::Builder::new()
-            .name("revo-browser".into())
+            .name(name.into())
             .spawn(move || {
                 for (request_id, job) in jobs {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
-                        .unwrap_or_else(|_| Err("browser request failed".into()));
+                        .unwrap_or_else(|_| Err("the request failed".into()));
                     Self::reply(&replies, request_id, result);
                 }
             })?;
@@ -124,27 +130,39 @@ impl BrowserJobs {
         })
     }
 
-    /// Queues one job; request id 0 expects no reply.
-    fn run(&self, request_id: u64, job: impl FnOnce() -> BrowserResult + Send + 'static) {
+    /// Queues one job answering with any message; id 0 expects no reply.
+    fn run(
+        &self,
+        request_id: u64,
+        job: impl FnOnce() -> Result<EngineToUi, String> + Send + 'static,
+    ) {
         if self.sender.try_send((request_id, Box::new(job))).is_err() {
-            Self::reply(&self.writer, request_id, Err("the browser is busy".into()));
+            Self::reply(&self.writer, request_id, Err("the engine is busy".into()));
         }
     }
 
-    fn reply(writer: &Weak<FrameWriter>, request_id: u64, result: BrowserResult) {
+    /// Queues one browser interaction.
+    fn interact(
+        &self,
+        request_id: u64,
+        job: impl FnOnce() -> Result<Option<String>, String> + Send + 'static,
+    ) {
+        self.run(request_id, move || {
+            job().map(|data_uri| EngineToUi::InteractReply {
+                request_id,
+                data_uri,
+            })
+        });
+    }
+
+    fn reply(writer: &Weak<FrameWriter>, request_id: u64, result: Result<EngineToUi, String>) {
         let Some(writer) = writer.upgrade().filter(|_| request_id != 0) else {
             return;
         };
-        let _ = writer.send(&match result {
-            Ok(data_uri) => EngineToUi::InteractReply {
-                request_id,
-                data_uri,
-            },
-            Err(message) => EngineToUi::Error {
-                request_id,
-                message,
-            },
-        });
+        let _ = writer.send(&result.unwrap_or_else(|message| EngineToUi::Error {
+            request_id,
+            message,
+        }));
     }
 }
 
@@ -164,13 +182,15 @@ fn read_requests(mut stream: Box<dyn EngineStream + Send>, requests: SyncSender<
 
 fn run_loop(
     writer: &FrameWriter,
-    browser: &BrowserJobs,
+    browser: &Jobs,
+    background: &Jobs,
     requests: &Receiver<UiToEngine>,
     backend: &mut ObsBackendRuntime,
 ) -> std::io::Result<()> {
-    let interval = Duration::from_millis(PREVIEW_CAPTURE_INTERVAL_MS);
     // An absolute deadline: requests delay a frame, they never cancel it.
-    let mut next_preview = Instant::now() + interval;
+    let mut next_preview = Instant::now() + backend.preview_interval;
+    let mut pending: Option<(Instant, PendingSceneFrame)> = None;
+    let mut next_levels = Instant::now() + LEVELS_INTERVAL;
     let mut next_reap = Instant::now() + BROWSER_REAP_INTERVAL;
     while !STOP_REQUESTED.load(Ordering::Acquire) {
         backend.autosave_if_due();
@@ -183,11 +203,40 @@ fn run_loop(
             browser_interact::reap_idle();
             next_reap = Instant::now() + BROWSER_REAP_INTERVAL;
         }
-        let wait = next_preview.saturating_duration_since(Instant::now());
+        if Instant::now() >= next_levels {
+            let changed = backend.changed_levels();
+            if !changed.is_empty() && !writer.congested() {
+                writer.send(&EngineToUi::AudioLevels(changed))?;
+            }
+            next_levels = Instant::now() + LEVELS_INTERVAL;
+        }
+        // Reading a frame shortly after staging it spares waiting for the GPU
+        // with the graphics lock held, which would delay the output's frames.
+        if pending
+            .as_ref()
+            .is_some_and(|(ready, _)| Instant::now() >= *ready)
+        {
+            if let Some((_, frame)) = pending.take() {
+                if let Ok(frame) =
+                    crate::runtime::preview::finish_scene_frame(&mut backend.runtime, frame)
+                {
+                    // Refusals (oversized canvas, closing connection) only cost
+                    // this frame.
+                    let _ = writer.push_preview(frame as Arc<dyn PreviewPixels>);
+                }
+            }
+        }
+        // A changed interval takes effect at once instead of after the old one.
+        next_preview = next_preview.min(Instant::now() + backend.preview_interval);
+        let due = pending
+            .as_ref()
+            .map_or(next_preview, |(ready, _)| *ready)
+            .min(next_levels);
+        let wait = due.saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             match requests.recv_timeout(wait) {
                 Ok(request) => {
-                    if !apply_request(writer, browser, backend, request)? {
+                    if !apply_request(writer, browser, background, backend, request)? {
                         return Ok(());
                     }
                 }
@@ -196,13 +245,21 @@ fn run_loop(
             }
             continue;
         }
-        push_preview_frame(writer, backend);
-        next_preview += interval;
-        let now = Instant::now();
-        if next_preview <= now {
-            // Behind schedule: skip the missed frames instead of bursting, and
-            // leave time for requests between two slow captures.
-            next_preview = now + interval;
+        if pending.is_none() && Instant::now() >= next_preview {
+            // A client that has not taken the previous frame gets no new one.
+            if backend.runtime.initialized && !writer.preview_pending() {
+                let size = backend.preview_size;
+                pending = crate::runtime::preview::begin_scene_frame(&mut backend.runtime, size)
+                    .ok()
+                    .map(|frame| (Instant::now() + READBACK_DELAY, frame));
+            }
+            next_preview += backend.preview_interval;
+            let now = Instant::now();
+            if next_preview <= now {
+                // Behind schedule: skip the missed frames instead of bursting,
+                // and leave time for requests between two slow captures.
+                next_preview = now + backend.preview_interval;
+            }
         }
     }
     Ok(())
@@ -212,7 +269,8 @@ fn run_loop(
 /// when the client can no longer be answered.
 fn apply_request(
     writer: &FrameWriter,
-    browser: &BrowserJobs,
+    browser: &Jobs,
+    background: &Jobs,
     backend: &mut ObsBackendRuntime,
     request: UiToEngine,
 ) -> std::io::Result<bool> {
@@ -239,8 +297,15 @@ fn apply_request(
             };
             writer.send(&reply)?;
         }
-        UiToEngine::SetPreviewSize { width, height } => {
+        UiToEngine::SetPreviewSize {
+            width,
+            height,
+            interval_ms,
+        } => {
             backend.preview_size = (width, height);
+            let interval =
+                interval_ms.clamp(*PREVIEW_INTERVAL_MS.start(), *PREVIEW_INTERVAL_MS.end());
+            backend.preview_interval = Duration::from_millis(interval.into());
         }
         UiToEngine::PreviewFrameOnce {
             request_id,
@@ -265,19 +330,24 @@ fn apply_request(
             request_id,
             source_id,
         } => match backend.interact_open_job(&source_id) {
-            Ok(open) => browser.run(request_id, move || open().map(|()| None)),
+            Ok(open) => browser.interact(request_id, move || {
+                open()?;
+                browser_interact::reset_shown(&source_id);
+                Ok(None)
+            }),
             Err(error) => writer.send(&error_to_reply(request_id, error))?,
         },
         UiToEngine::InteractFrame {
             request_id,
             source_id,
-        } => browser.run(request_id, move || {
+        } => browser.interact(request_id, move || {
             use base64::Engine as _;
-            let png = browser_interact::frame_png(&source_id)?;
-            Ok(Some(format!(
-                "data:image/png;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(png)
-            )))
+            Ok(browser_interact::changed_frame_png(&source_id)?.map(|png| {
+                format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(png)
+                )
+            }))
         }),
         UiToEngine::InteractMouse {
             request_id,
@@ -290,7 +360,7 @@ fn apply_request(
             click_count,
             delta_x,
             delta_y,
-        } => browser.run(request_id, move || {
+        } => browser.interact(request_id, move || {
             browser_interact::dispatch_mouse(
                 &source_id,
                 &kind,
@@ -312,18 +382,21 @@ fn apply_request(
             code,
             key_code,
             text,
-        } => browser.run(request_id, move || {
+        } => browser.interact(request_id, move || {
             browser_interact::dispatch_key(&source_id, &kind, &key, &code, key_code, &text)
                 .map(|()| None)
         }),
         UiToEngine::InteractReapply {
             request_id,
             source_id,
-        } => browser.run(request_id, move || {
+        } => browser.interact(request_id, move || {
             browser_interact::reapply_code(&source_id).map(|()| None)
         }),
-        UiToEngine::InteractClose { source_id } => browser.run(0, move || {
-            browser_interact::close_session(&source_id);
+        UiToEngine::InteractClose { source_id } => browser.interact(0, move || {
+            // A visible source keeps rendering from the same page.
+            if !crate::sources::browser::renders_from_session(&source_id) {
+                browser_interact::close_session(&source_id);
+            }
             Ok(None)
         }),
         UiToEngine::StreamKey { request_id } => {
@@ -398,21 +471,21 @@ fn apply_request(
                 settings,
             })?;
         }
-        UiToEngine::SystemFonts { request_id } => {
+        UiToEngine::SystemFonts { request_id } => background.run(request_id, move || {
             let fonts = crate::sources::fonts::list_system_fonts().unwrap_or_default();
-            writer.send(&EngineToUi::SystemFontsData { request_id, fonts })?;
-        }
+            Ok(EngineToUi::SystemFontsData { request_id, fonts })
+        }),
         UiToEngine::SourceDevices {
             request_id,
             source_type,
-        } => {
+        } => background.run(request_id, move || {
             let devices = crate::sources::device_catalog::list_device_catalog(&source_type)
                 .unwrap_or_default();
-            writer.send(&EngineToUi::SourceDevicesData {
+            Ok(EngineToUi::SourceDevicesData {
                 request_id,
                 devices,
-            })?;
-        }
+            })
+        }),
     }
     Ok(true)
 }
@@ -439,19 +512,8 @@ impl PreviewPixels for CapturedPreviewFrame {
         (self.width(), self.height())
     }
 
-    fn rgba(&self) -> &[u8] {
-        self.pixels()
-    }
-}
-
-fn push_preview_frame(writer: &FrameWriter, backend: &mut ObsBackendRuntime) {
-    // A client that has not taken the previous frame gets no new capture.
-    if !backend.runtime.initialized || writer.preview_pending() {
-        return;
-    }
-    if let Ok(frame) = backend.capture_preview_frame(None, Some(backend.preview_size)) {
-        // Refusals (oversized canvas, closing connection) only cost this frame.
-        let _ = writer.push_preview(frame as Arc<dyn PreviewPixels>);
+    fn pixels(&self) -> &[u8] {
+        CapturedPreviewFrame::pixels(self)
     }
 }
 
@@ -576,7 +638,9 @@ mod tests {
         let (second, third) = rest.split_at(5);
         for part in [first, second, third] {
             client.stream.write_all(part).unwrap();
-            std::thread::sleep(Duration::from_millis(PREVIEW_CAPTURE_INTERVAL_MS + 50));
+            std::thread::sleep(Duration::from_millis(
+                crate::obs_service::PREVIEW_CAPTURE_INTERVAL_MS + 50,
+            ));
         }
         assert_eq!(client.read().request_id(), Some(7));
         client.shut_down();
@@ -615,14 +679,14 @@ mod tests {
     fn a_hung_browser_job_delays_neither_other_replies_nor_shutdown() {
         let (near, mut far) = test_pair().unwrap();
         let writer = Arc::new(FrameWriter::spawn(near).unwrap());
-        let browser = BrowserJobs::spawn(&writer).unwrap();
+        let browser = Jobs::spawn("test", &writer).unwrap();
         let (release, hang) = sync_channel::<()>(0);
-        browser.run(1, move || {
+        browser.interact(1, move || {
             let _ = hang.recv();
             Ok(None)
         });
-        for request_id in 2..=(BROWSER_QUEUE as u64 + 10) {
-            browser.run(request_id, || Ok(None));
+        for request_id in 2..=(JOB_QUEUE as u64 + 10) {
+            browser.interact(request_id, || Ok(None));
         }
         writer
             .send(&EngineToUi::DebugLogCleared { request_id: 500 })
@@ -635,7 +699,9 @@ mod tests {
             ids.push(frame.decode::<EngineToUi>().unwrap().request_id().unwrap());
         }
         assert!(ids.contains(&500), "{ids:?}");
-        assert!(ids.contains(&(BROWSER_QUEUE as u64 + 10)), "busy reply");
+        // Which ones are refused depends on when the thread took the first job.
+        let refused = |id: &u64| (2..=JOB_QUEUE as u64 + 10).contains(id);
+        assert!(ids.iter().any(refused), "busy reply");
         assert!(!ids.contains(&1));
         drop(release);
     }

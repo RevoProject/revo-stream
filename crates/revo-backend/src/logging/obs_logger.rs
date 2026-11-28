@@ -58,8 +58,15 @@ pub unsafe extern "C" fn obs_log_handler(
         return;
     }
 
-    let mut buf = vec![0u8; 16384];
-    let message = format_message(msg, args, &mut buf);
+    thread_local! {
+        static BUFFER: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0; 16384]);
+    }
+    let message = BUFFER
+        .try_with(|buffer| match buffer.try_borrow_mut() {
+            Ok(mut buffer) => format_message(msg, args, &mut buffer),
+            Err(_) => String::new(),
+        })
+        .unwrap_or_default();
     if message.is_empty() {
         return;
     }

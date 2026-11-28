@@ -1,10 +1,11 @@
-static DEBUG_LOG_ENTRIES: std::sync::OnceLock<std::sync::Mutex<Vec<crate::LibObsActionEvent>>> =
-    std::sync::OnceLock::new();
-static DEBUG_LOG_FILE_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static DEBUG_LOG_ENTRIES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::VecDeque<crate::LibObsActionEvent>>,
+> = std::sync::OnceLock::new();
 static DEBUG_START_TS_SECS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
-fn debug_log_entries() -> &'static std::sync::Mutex<Vec<crate::LibObsActionEvent>> {
-    DEBUG_LOG_ENTRIES.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+fn debug_log_entries(
+) -> &'static std::sync::Mutex<std::collections::VecDeque<crate::LibObsActionEvent>> {
+    DEBUG_LOG_ENTRIES.get_or_init(|| std::sync::Mutex::default())
 }
 
 fn sensitive_placeholder(key: &str) -> Option<&'static str> {
@@ -115,30 +116,146 @@ pub fn init_debug_log_file() -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
-pub fn write_debug_log_to_file(event: &crate::LibObsActionEvent) {
-    let path = if let Some(existing) = DEBUG_LOG_FILE_PATH.get() {
-        existing.clone()
-    } else {
-        match init_debug_log_file() {
-            Ok(p) => {
-                let _ = DEBUG_LOG_FILE_PATH.set(p.clone());
-                p
-            }
-            Err(_) => return,
-        }
-    };
+/// Lines waiting for the writer. libobs logs from its render and audio threads,
+/// which must not wait for a disk: when it is this far behind, lines are lost
+/// and counted instead.
+const LOG_QUEUE: usize = 4096;
+const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
+/// Log files kept per year directory.
+const KEPT_LOG_FILES: usize = 20;
 
+enum LogMessage {
+    Line(String),
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+struct LogWriter {
+    sender: std::sync::mpsc::SyncSender<LogMessage>,
+    lost: std::sync::atomic::AtomicU64,
+}
+
+static LOG_WRITER: std::sync::OnceLock<Option<LogWriter>> = std::sync::OnceLock::new();
+
+fn log_writer() -> Option<&'static LogWriter> {
+    LOG_WRITER
+        .get_or_init(|| {
+            let (sender, lines) = std::sync::mpsc::sync_channel(LOG_QUEUE);
+            std::thread::Builder::new()
+                .name("revo-log".into())
+                .spawn(move || write_log(lines))
+                .ok()?;
+            Some(LogWriter {
+                sender,
+                lost: std::sync::atomic::AtomicU64::new(0),
+            })
+        })
+        .as_ref()
+}
+
+fn open_log(path: &std::path::Path) -> Option<std::io::BufWriter<std::fs::File>> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+        .map(std::io::BufWriter::new)
+}
+
+/// Deletes the oldest files beyond the limit. Names sort by start time.
+fn prune_logs(dir: &std::path::Path) {
+    let mut logs: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.starts_with("logs_") && name.ends_with(".log"))
+        })
+        .collect();
+    logs.sort();
+    let surplus = logs.len().saturating_sub(KEPT_LOG_FILES);
+    for path in &logs[..surplus] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn write_log(lines: std::sync::mpsc::Receiver<LogMessage>) {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    let mut file = None;
+    let mut path = std::path::PathBuf::new();
+    let mut written = 0u64;
+    while let Ok(first) = lines.recv() {
+        // Everything already queued goes out with one flush.
+        for message in std::iter::once(first).chain(lines.try_iter()) {
+            let line = match message {
+                LogMessage::Line(line) => line,
+                LogMessage::Flush(done) => {
+                    if let Some(file) = &mut file {
+                        let _ = std::io::BufWriter::flush(file);
+                    }
+                    let _ = done.send(());
+                    continue;
+                }
+            };
+            if file.is_none() {
+                let Ok(first_path) = init_debug_log_file() else {
+                    continue;
+                };
+                if let Some(dir) = first_path.parent() {
+                    prune_logs(dir);
+                }
+                written = std::fs::metadata(&first_path).map_or(0, |meta| meta.len());
+                file = open_log(&first_path);
+                path = first_path;
+            }
+            if written > MAX_LOG_BYTES {
+                // One previous part is kept; a crash loop cannot fill the disk.
+                let _ = std::fs::rename(&path, path.with_extension("old"));
+                let _ = crate::utils::atomic::write_private(&path, b"");
+                file = open_log(&path);
+                written = 0;
+            }
+            let Some(file) = &mut file else { continue };
+            let lost = log_writer().map_or(0, |writer| writer.lost.swap(0, Ordering::Relaxed));
+            if lost > 0 {
+                let _ = writeln!(file, "0 | log | {lost} lines lost");
+            }
+            let _ = file.write_all(line.as_bytes());
+            written += line.len() as u64;
+        }
+        if let Some(file) = &mut file {
+            let _ = file.flush();
+        }
+    }
+}
+
+pub fn write_debug_log_to_file(event: &crate::LibObsActionEvent) {
     let detail = event
         .detail
         .as_ref()
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".to_string());
     let line = format!("{} | {} | {}\n", event.timestamp_ms, event.action, detail);
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    if let Some(writer) = log_writer() {
+        if writer.sender.try_send(LogMessage::Line(line)).is_err() {
+            writer
+                .lost
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Waits, briefly, until everything logged so far is on disk. Call before the
+/// process exits.
+pub fn flush() {
+    if let Some(Some(writer)) = LOG_WRITER.get() {
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        if writer.sender.try_send(LogMessage::Flush(done)).is_ok() {
+            let _ = finished.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
 }
 
 pub fn push_debug_log_entry(action: String, detail: Option<serde_json::Value>) {
@@ -158,11 +275,10 @@ pub fn push_debug_log_entry(action: String, detail: Option<serde_json::Value>) {
     write_debug_log_to_file(&event);
 
     if let Ok(mut entries) = debug_log_entries().lock() {
-        entries.push(event.clone());
-        if entries.len() > 1000 {
-            let keep_from = entries.len().saturating_sub(1000);
-            entries.drain(0..keep_from);
+        if entries.len() >= 1000 {
+            entries.pop_front();
         }
+        entries.push_back(event);
     }
 }
 
@@ -179,7 +295,7 @@ pub fn debug_console_history() -> Result<Vec<crate::LibObsActionEvent>, String> 
     let entries = debug_log_entries()
         .lock()
         .map_err(|_| "state poisoned".to_string())?;
-    Ok(entries.clone())
+    Ok(entries.iter().cloned().collect())
 }
 
 pub fn debug_console_clear() -> Result<(), String> {
@@ -196,10 +312,7 @@ pub fn debug_console_clear() -> Result<(), String> {
 pub fn get_debug_log_entries() -> Vec<crate::LibObsActionEvent> {
     debug_log_entries()
         .lock()
-        .map(|entries| {
-            let keep_from = entries.len().saturating_sub(1000);
-            entries[keep_from..].to_vec()
-        })
+        .map(|entries| entries.iter().cloned().collect())
         .unwrap_or_default()
 }
 

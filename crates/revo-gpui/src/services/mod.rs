@@ -14,29 +14,31 @@ pub use mock::MockBackendRuntime;
 pub use obs::{
     capture_preview_frame, capture_scene_frame, decode_png_data_uri, interact_close_session,
     interact_dispatch_key, interact_dispatch_mouse, interact_frame_png, interact_reapply,
-    open_interaction_session, UI_PREVIEW_INTERVAL_MS,
+    open_interaction_session,
 };
 pub use revo_core::service::{BackendCommand, BackendError, BackendRuntime, BackendSnapshot};
 
-/// Uploads one raw RGBA frame as a GPUI texture.
-///
-/// Engine captures are already RGBA8 row-major, but [`gpui::RenderImage`]
-/// frames hold BGRA (the same conversion gpui applies to every decoded
-/// bitmap), so the red and blue channels are swapped here once, off the
-/// foreground executor. Frames whose dimensions disagree with their payload
-/// are rejected rather than uploaded as garbage.
+/// Wraps one raw BGRA frame, the order [`gpui::RenderImage`] uses, without
+/// touching its pixels. Frames whose dimensions disagree with their payload are
+/// rejected rather than uploaded as garbage.
 pub fn preview_frame_image(
     frame: revo_core::ipc::PreviewFrame,
 ) -> Option<std::sync::Arc<gpui::RenderImage>> {
-    let width = frame.width;
-    let height = frame.height;
-    let mut buffer = image::RgbaImage::from_raw(width, height, frame.rgba)?;
-    for pixel in buffer.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
+    // `RgbaImage` only names the container; GPUI reads the bytes as BGRA.
+    let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)?;
     Some(std::sync::Arc::new(gpui::RenderImage::new(vec![
         image::Frame::new(buffer),
     ])))
+}
+
+/// Time between preview frames for a quality setting, in milliseconds.
+pub fn preview_interval_ms(quality: Option<&str>) -> u32 {
+    match quality {
+        Some("very_low") => 150,
+        Some("low") => 100,
+        Some("high") => 33,
+        _ => 66,
+    }
 }
 
 /// Pixels to request for a preview shown in a `width` x `height` box (logical

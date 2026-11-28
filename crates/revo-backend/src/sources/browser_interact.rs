@@ -50,17 +50,6 @@ pub fn debug_stats() -> serde_json::Value {
             serde_json::json!(map
                 .iter()
                 .map(|(source_id, session)| {
-                    let frame_age_ms =
-                        session
-                            .latest_frame
-                            .lock()
-                            .ok()
-                            .and_then(|slot| {
-                                slot.as_ref().map(|(at, png)| serde_json::json!({
-						"age_ms": at.elapsed().as_millis() as u64, "bytes": png.len()
-					}))
-                            })
-                            .unwrap_or(serde_json::Value::Null);
                     let idle_ms = session
                         .last_used
                         .lock()
@@ -68,7 +57,7 @@ pub fn debug_stats() -> serde_json::Value {
                         .map(|last| now.duration_since(*last).as_millis() as u64)
                         .unwrap_or(0);
                     serde_json::json!({ "source_id": source_id, "url": session.page_url.lock().map(|url| url.clone()).unwrap_or_default(),
-					"viewport": session.viewport, "idle_ms": idle_ms, "latest_frame": frame_age_ms })
+					"viewport": session.viewport, "idle_ms": idle_ms })
                 })
                 .collect::<Vec<_>>())
         }
@@ -83,10 +72,11 @@ pub fn debug_stats() -> serde_json::Value {
 }
 
 struct InteractSession {
-    _process: cdp::BrowserProcess,
+    process: cdp::BrowserProcess,
     connection: Mutex<cdp::Connection>,
     next_id: Mutex<u64>,
-    latest_frame: Mutex<Option<(Instant, Vec<u8>)>>,
+    /// Digest of the frame last handed to the interaction window.
+    shown: Mutex<Option<u64>>,
     /// Configured URL the page was last sent to.
     page_url: Mutex<String>,
     user_agent: String,
@@ -124,29 +114,6 @@ impl InteractSession {
         connection.send(request)?;
         loop {
             let value = connection.receive(deadline)?;
-            if value.get("method").and_then(|v| v.as_str()) == Some("Page.screencastFrame") {
-                let session_id = value
-                    .pointer("/params/sessionId")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0);
-                if let Some(data_b64) = value.pointer("/params/data").and_then(|v| v.as_str()) {
-                    if let Ok(png) = base64_decode(data_b64) {
-                        interact_stats(|stats| {
-                            stats.screencast_frames += 1;
-                            stats.screencast_bytes_total += png.len() as u64;
-                        });
-                        if let Ok(mut slot) = self.latest_frame.lock() {
-                            *slot = Some((Instant::now(), png));
-                        }
-                    }
-                }
-                let _ = connection.send(&serde_json::json!({
-                    "id": self.next_rpc_id(),
-                    "method": "Page.screencastFrameAck",
-                    "params": { "sessionId": session_id }
-                }));
-                continue;
-            }
             if value.get("id") == request.get("id") {
                 if let Some(error) = value.get("error") {
                     return Err(format!("cdp error: {error}"));
@@ -188,11 +155,6 @@ impl InteractSession {
             "method": "Page.addScriptToEvaluateOnNewDocument",
             "params": { "source": script }
         }))?;
-        self.send_only(&serde_json::json!({
-            "id": self.next_rpc_id(),
-            "method": "Page.startScreencast",
-            "params": { "format": "png", "everyNthFrame": 1 }
-        }))?;
         Ok(())
     }
 
@@ -227,44 +189,17 @@ impl InteractSession {
     }
 
     fn screenshot_png(&self) -> Result<Vec<u8>, String> {
-        // Screencast drives the compositor: frames arrive on content damage.
-        // A fresh captured frame (<= 400 ms old) is preferred; otherwise
-        // trigger Page.captureScreenshot and wait briefly for the screencast
-        // to deliver the updated frame.
-        if let Ok(slot) = self.latest_frame.lock() {
-            if let Some((captured_at, png)) = slot.as_ref() {
-                if captured_at.elapsed() < Duration::from_millis(400) {
-                    interact_stats(|stats| stats.frame_fast_hits += 1);
-                    return Ok(png.clone());
-                }
-            }
-        }
-
         interact_stats(|stats| stats.frame_forced_captures += 1);
-        let request_time = Instant::now();
         let response = self.rpc(&serde_json::json!({
             "id": self.next_rpc_id(),
             "method": "Page.captureScreenshot",
-            "params": { "format": "png", "fromSurface": true }
+            "params": { "format": "png", "fromSurface": true, "optimizeForSpeed": true }
         }))?;
         let data = response
             .get("data")
             .and_then(|v| v.as_str())
             .ok_or("cdp screenshot missing data")?;
-        let immediate = base64_decode(data)?;
-
-        let deadline = request_time + Duration::from_millis(700);
-        while Instant::now() < deadline {
-            if let Ok(slot) = self.latest_frame.lock() {
-                if let Some((captured_at, png)) = slot.as_ref() {
-                    if *captured_at > request_time {
-                        return Ok(png.clone());
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_millis(40));
-        }
-        Ok(immediate)
+        base64_decode(data)
     }
 
     fn dispatch_mouse(&self, params: &serde_json::Value) -> Result<(), String> {
@@ -374,8 +309,6 @@ fn ensure_session_inner(
             "--no-first-run",
             "--no-default-browser-check",
             "--hide-scrollbars",
-            "--disable-frame-rate-limit",
-            "--disable-gpu-vsync",
             "--window-size=1280,720",
         ])
         .arg(format!("--user-data-dir={}", profile_dir.display()));
@@ -389,10 +322,10 @@ fn ensure_session_inner(
     std::thread::sleep(Duration::from_millis(400));
 
     let session = InteractSession {
-        _process: process,
+        process,
         connection: Mutex::new(connection),
         next_id: Mutex::new(0),
-        latest_frame: Mutex::new(None),
+        shown: Mutex::new(None),
         page_url: Mutex::new(url.clone()),
         user_agent: normalized_user_agent.to_string(),
         css: css.to_string(),
@@ -455,6 +388,32 @@ pub fn frame_png(source_id: &str) -> Result<Vec<u8>, String> {
         stats.frame_us_max = stats.frame_us_max.max(elapsed_us);
     });
     result
+}
+
+/// [`frame_png`] for the interaction window; `None` when the page looks the same
+/// as in the previous call.
+pub fn changed_frame_png(source_id: &str) -> Result<Option<Vec<u8>>, String> {
+    use std::hash::{Hash, Hasher};
+    let png = frame_png(source_id)?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    png.hash(&mut hasher);
+    let digest = hasher.finish();
+    let session = session(source_id)?;
+    let mut shown = session
+        .shown
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok((shown.replace(digest) != Some(digest)).then_some(png))
+}
+
+/// Forgets what the interaction window has seen, so a new one starts with a
+/// picture.
+pub fn reset_shown(source_id: &str) {
+    if let Ok(session) = session(source_id) {
+        if let Ok(mut shown) = session.shown.lock() {
+            *shown = None;
+        }
+    }
 }
 
 pub fn has_session(source_id: &str) -> bool {
@@ -561,13 +520,28 @@ pub fn close_session(source_id: &str) {
     }
 }
 
+/// Ends every browser at once; used when OBS stops.
 pub fn close_all() {
     let removed: Vec<_> =
         match crate::logging::mutex_probe::probe_lock(sessions(), "interact.close_all") {
             Ok(mut map) => map.drain().collect(),
             Err(_) => return,
         };
-    drop(removed);
+    // A worker may be inside a call and keep its session alive; without this it
+    // would hold up the shutdown until the page answers.
+    for (_, session) in &removed {
+        session.process.kill();
+    }
+}
+
+/// Ends one source's browser without giving the page a say.
+pub fn abort_session(source_id: &str) {
+    let removed = crate::logging::mutex_probe::probe_lock(sessions(), "interact.abort_session")
+        .ok()
+        .and_then(|mut map| map.remove(source_id));
+    if let Some(session) = removed {
+        session.process.kill();
+    }
 }
 
 /// Ends sessions nobody used for a while. Skipped while a session is busy: the

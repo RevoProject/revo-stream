@@ -185,6 +185,7 @@ fn main() {
         Box::new(revo_backend::obs_service::NativeObsPlatform),
     );
     revo_backend::engine::serve_connection(stream, &mut backend);
+    revo_backend::logging::debug::flush();
     eprintln!("[engine] client disconnected; exiting");
 }
 

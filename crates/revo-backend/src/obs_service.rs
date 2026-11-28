@@ -10,8 +10,10 @@
 //! state. Selection, mute, volume, and lock flags have no libobs equivalent
 //! yet, so this adapter holds them until those features migrate.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use revo_core::models::{PluginProfile, PluginProfileState};
 use revo_core::service::{
@@ -32,7 +34,7 @@ pub const PREVIEW_CAPTURE_INTERVAL_MS: u64 = 150;
 const DEFAULT_PREVIEW_SIZE: (u32, u32) = (1280, 720);
 
 /// Scene edits settle this long before the collection is written.
-const AUTOSAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+const AUTOSAVE_DELAY: Duration = Duration::from_secs(2);
 
 /// Commands whose effect is part of the saved scene collection.
 fn changes_collection(command: &BackendCommand) -> bool {
@@ -112,8 +114,9 @@ pub struct ObsBackendRuntime {
     preview_resolution_requests: u64,
     /// Box pushed preview frames must fit in.
     pub(crate) preview_size: (u32, u32),
+    pub(crate) preview_interval: Duration,
     /// When the oldest unsaved scene edit happened.
-    collection_dirty_since: Option<std::time::Instant>,
+    collection_dirty_since: Option<Instant>,
     /// Cleared when a saved collection could neither be restored nor copied
     /// aside, so this session cannot overwrite it.
     autosave_allowed: bool,
@@ -123,12 +126,104 @@ pub struct ObsBackendRuntime {
     plugin_modules: HashMap<String, bool>,
     plugin_profiles: Vec<PluginProfileState>,
     active_plugin_profile: Option<String>,
+    /// What snapshots report from disk and from the module list.
+    catalog: RefCell<Option<(Instant, Catalog)>>,
+    /// Levels last pushed, by source id.
+    pushed_levels: HashMap<String, u32>,
     /// Live Settings option catalog (encoders/formats/devices) refreshed on
     /// `StartObs`; surfaced verbatim through every snapshot (plan §6–8).
     select_options: Option<revo_core::service::SnapshotSelectOptions>,
 }
 
+/// Reading this takes many file operations, so snapshots share it for a while.
+/// Commands that change any of it drop it at once; the age limit covers files
+/// added by hand.
+#[derive(Clone)]
+struct Catalog {
+    plugins: Vec<revo_core::models::PluginInfo>,
+    plugin_profiles: Vec<String>,
+    plugin_profile_states: Vec<PluginProfileState>,
+    source_types: Vec<revo_core::models::SourceTypeItem>,
+}
+
+const CATALOG_MAX_AGE: Duration = Duration::from_secs(5);
+
+fn changes_catalog(command: &BackendCommand) -> bool {
+    use BackendCommand::*;
+    matches!(
+        command,
+        StartObs
+            | StopObs
+            | SetPluginProfile { .. }
+            | SetActivePluginProfile(_)
+            | SaveSettings { .. }
+            | ImportProfile { .. }
+            | RefreshSelectOptions
+    )
+}
+
+/// Meters know source names; the UI addresses sources by id.
+fn levels_by_id(sources: &[crate::SourceInfo]) -> Vec<(String, u32)> {
+    let levels: HashMap<String, f64> = crate::devices::levels::levels().into_iter().collect();
+    let mut by_id: Vec<(String, u32)> = sources
+        .iter()
+        .filter_map(|source| {
+            let level = levels.get(&source.name)?;
+            Some((source.id.clone(), level.round().clamp(0.0, 100.0) as u32))
+        })
+        .collect();
+    by_id.sort();
+    by_id
+}
+
 impl ObsBackendRuntime {
+    fn catalog(&self) -> Catalog {
+        use crate::settings::plugins_profiles as profiles;
+        let mut cached = self.catalog.borrow_mut();
+        if let Some((read_at, catalog)) = cached.as_ref() {
+            if read_at.elapsed() < CATALOG_MAX_AGE {
+                return catalog.clone();
+            }
+        }
+        let plugin_profiles = profiles::plugin_profiles_list().unwrap_or_default();
+        let catalog = Catalog {
+            plugins: profiles::list_runtime_plugins_internal().unwrap_or_default(),
+            plugin_profile_states: plugin_profiles
+                .iter()
+                .filter_map(|name| {
+                    let profile = profiles::plugin_profile_get_internal(name).ok()?;
+                    Some(PluginProfileState {
+                        profile_name: name.clone(),
+                        enabled_modules: profile.enabled_modules,
+                    })
+                })
+                .collect(),
+            plugin_profiles,
+            source_types: if self.runtime.initialized {
+                source_ops::list_external_source_types(&self.runtime).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+        };
+        *cached = Some((Instant::now(), catalog.clone()));
+        catalog
+    }
+
+    /// Levels that changed since the last call; empty while nothing moves.
+    pub(crate) fn changed_levels(&mut self) -> Vec<(String, u32)> {
+        if !self.runtime.initialized {
+            return Vec::new();
+        }
+        let current = levels_by_id(&crate::collect_sources(&self.runtime));
+        let changed: Vec<(String, u32)> = current
+            .iter()
+            .filter(|(id, level)| self.pushed_levels.get(id) != Some(level))
+            .cloned()
+            .collect();
+        self.pushed_levels = current.into_iter().collect();
+        changed
+    }
+
     pub fn new(root_dir: Option<String>, platform: Box<dyn ObsPlatform + Send>) -> Self {
         Self {
             runtime: ObsRuntime::default(),
@@ -147,6 +242,7 @@ impl ObsBackendRuntime {
             realtime_refresh: true,
             preview_resolution_requests: 0,
             preview_size: DEFAULT_PREVIEW_SIZE,
+            preview_interval: Duration::from_millis(PREVIEW_CAPTURE_INTERVAL_MS),
             collection_dirty_since: None,
             autosave_allowed: true,
             plugin_modules: HashMap::new(),
@@ -154,6 +250,8 @@ impl ObsBackendRuntime {
             active_plugin_profile:
                 crate::settings::plugins_profiles::plugin_profile_active_name_internal().ok(),
             select_options: None,
+            catalog: RefCell::new(None),
+            pushed_levels: HashMap::new(),
         }
     }
 
@@ -195,7 +293,13 @@ impl ObsBackendRuntime {
     /// to all-enabled until a profile is applied).
     fn enabled_modules_snapshot(&self) -> Vec<String> {
         if self.plugin_modules.is_empty() {
-            return crate::settings::plugins_profiles::default_enabled_modules();
+            let catalog = self.catalog();
+            return catalog
+                .plugin_profile_states
+                .iter()
+                .find(|state| Some(&state.profile_name) == self.active_plugin_profile.as_ref())
+                .map(|state| state.enabled_modules.clone())
+                .unwrap_or_else(crate::settings::plugins_profiles::default_enabled_modules);
         }
         let mut enabled: Vec<String> = self
             .plugin_modules
@@ -286,10 +390,13 @@ impl ObsBackendRuntime {
 impl BackendRuntime for ObsBackendRuntime {
     fn execute(&mut self, command: BackendCommand) -> Result<(), BackendError> {
         let collection_changed = changes_collection(&command);
+        let catalog_changed = changes_catalog(&command);
         let result = self.apply(command);
+        if catalog_changed {
+            *self.catalog.borrow_mut() = None;
+        }
         if collection_changed && result.is_ok() && self.runtime.initialized {
-            self.collection_dirty_since
-                .get_or_insert_with(std::time::Instant::now);
+            self.collection_dirty_since.get_or_insert_with(Instant::now);
         }
         if let Err(message) = &result {
             self.last_error = Some(message.clone());
@@ -331,17 +438,8 @@ impl BackendRuntime for ObsBackendRuntime {
             .and_then(|value| transform_value_to_placed_sources(&value).ok())
             .unwrap_or_default();
 
-        let audio_levels = crate::devices::levels::get_levels()
-            .lock()
-            .map(|levels| {
-                let mut levels: Vec<(String, u32)> = levels
-                    .iter()
-                    .map(|(id, level)| (id.clone(), level.round().clamp(0.0, 100.0) as u32))
-                    .collect();
-                levels.sort_by(|a, b| a.0.cmp(&b.0));
-                levels
-            })
-            .unwrap_or_default();
+        let audio_levels = levels_by_id(&sources);
+        let catalog = self.catalog();
 
         use crate::runtime::output_monitor;
         let record_state = output_monitor::state(&runtime.record_monitor, &runtime.record_failure);
@@ -383,27 +481,10 @@ impl BackendRuntime for ObsBackendRuntime {
                 .settings
                 .as_ref()
                 .map(crate::settings::core::redact_settings),
-            plugins: crate::settings::plugins_profiles::list_runtime_plugins_internal()
-                .unwrap_or_default(),
-            plugin_profiles: crate::settings::plugins_profiles::plugin_profiles_list()
-                .unwrap_or_default(),
-            plugin_profile_states: crate::settings::plugins_profiles::plugin_profiles_list()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|name| {
-                    crate::settings::plugins_profiles::plugin_profile_get_internal(name)
-                        .ok()
-                        .map(|profile| crate::models::PluginProfileState {
-                            profile_name: name.clone(),
-                            enabled_modules: profile.enabled_modules,
-                        })
-                })
-                .collect(),
-            available_source_types: if runtime.initialized {
-                source_ops::list_external_source_types(runtime).unwrap_or_default()
-            } else {
-                Vec::new()
-            },
+            plugins: catalog.plugins,
+            plugin_profiles: catalog.plugin_profiles,
+            plugin_profile_states: catalog.plugin_profile_states,
+            available_source_types: catalog.source_types,
             active_plugin_profile: self.active_plugin_profile.clone(),
             enabled_plugin_modules: self.enabled_modules_snapshot(),
             select_options: self.select_options.clone(),
@@ -801,7 +882,7 @@ impl ObsBackendRuntime {
             Ok(_) => self.collection_dirty_since = None,
             Err(error) => {
                 // Retry after another delay instead of on every loop turn.
-                self.collection_dirty_since = Some(std::time::Instant::now());
+                self.collection_dirty_since = Some(Instant::now());
                 self.last_error = Some(format!("scene autosave failed: {error}"));
             }
         }

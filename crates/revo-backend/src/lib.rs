@@ -47,6 +47,7 @@ pub struct ObsRuntime {
     pub stream_audio_encoder: *mut obs::obs_encoder,
     pub preview_view: *mut obs::obs_view,
     pub preview_texrender: *mut obs::gs_texrender_t,
+    pub preview_stage: [runtime::preview::StageSurface; 2],
     /// When true, scene-level preview captures serve the retained last good
     /// frame instead of rendering. Used by the Add Source workflow so source
     /// creation does not contend with preview rendering. Recording and
@@ -99,6 +100,7 @@ impl Default for ObsRuntime {
             stream_audio_encoder: std::ptr::null_mut(),
             preview_view: std::ptr::null_mut(),
             preview_texrender: std::ptr::null_mut(),
+            preview_stage: Default::default(),
             preview_freeze: false,
             preview_freeze_reason: None,
             preview_freeze_requests: 0,

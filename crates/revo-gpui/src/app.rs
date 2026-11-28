@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
+#[cfg(feature = "obs-backend")]
+use std::time::Instant;
 
 use gpui::{
     div, prelude::*, px, rgb, size, svg, App, Application, AssetSource, Bounds, Context, Entity,
@@ -733,6 +735,8 @@ pub struct Workspace {
     /// Studio-mode Preview column frame (the preview scene, not program).
     #[cfg(feature = "obs-backend")]
     studio_preview_frame: Option<std::sync::Arc<RenderImage>>,
+    refresh_in_flight: bool,
+    refresh_queued: bool,
     #[cfg(feature = "obs-backend")]
     frame_retirement: crate::components::frame_retirement::FrameRetirement,
     /// Display scale measured on the last render.
@@ -1170,6 +1174,8 @@ impl Workspace {
             preview_frame: None,
             #[cfg(feature = "obs-backend")]
             studio_preview_frame: None,
+            refresh_in_flight: false,
+            refresh_queued: false,
             #[cfg(feature = "obs-backend")]
             frame_retirement: Default::default(),
             #[cfg(feature = "obs-backend")]
@@ -1239,6 +1245,13 @@ impl Workspace {
     /// the result back on the foreground context. The backend service call
     /// blocks only the background thread, never the UI executor.
     fn refresh_snapshot(&mut self, cx: &mut Context<'_, Self>) {
+        // One request in flight and at most one queued behind it: a burst of
+        // slider steps needs the state after the last one, not after each.
+        if self.refresh_in_flight {
+            self.refresh_queued = true;
+            return;
+        }
+        self.refresh_in_flight = true;
         let backend = self.backend.clone();
         cx.spawn(async move |workspace, cx| {
             let snapshot = cx
@@ -1246,9 +1259,13 @@ impl Workspace {
                 .spawn(async move { backend.snapshot() })
                 .await;
             let _ = workspace.update(cx, |workspace, cx| {
+                workspace.refresh_in_flight = false;
                 match snapshot {
                     Ok(snapshot) => workspace.apply_snapshot(snapshot, cx),
                     Err(error) => workspace.handle_snapshot_error(error, cx),
+                }
+                if std::mem::take(&mut workspace.refresh_queued) {
+                    workspace.refresh_snapshot(cx);
                 }
                 // The worker is FIFO, so commands dispatched before this
                 // snapshot have settled; a later success must not hide them.
@@ -1665,6 +1682,14 @@ impl Workspace {
                 if let Some(snapshot) = events.snapshot {
                     self.apply_snapshot(snapshot, cx);
                 }
+                if !events.levels.is_empty() {
+                    self.tools_mixer.update(cx, |mixer, cx| {
+                        for (id, level) in &events.levels {
+                            mixer.set_level(id, *level as f32);
+                        }
+                        cx.notify();
+                    });
+                }
                 if let Some(notice) = events.notice {
                     // The new engine knows nothing the old one had cached.
                     self.source_settings_cache.clear();
@@ -1717,12 +1742,15 @@ impl Workspace {
         let shown = container.get().map_or((960., 540.), |size| {
             (f32::from(size.width), f32::from(size.height))
         });
-        let quality = self
-            .state
+        crate::services::preview_request_size(shown, self.preview_scale, self.preview_quality())
+    }
+
+    #[cfg(feature = "obs-backend")]
+    fn preview_quality(&self) -> Option<&str> {
+        self.state
             .settings
             .as_ref()
-            .and_then(|settings| settings.preview_quality.as_deref());
-        crate::services::preview_request_size(shown, self.preview_scale, quality)
+            .and_then(|settings| settings.preview_quality.as_deref())
     }
 
     #[cfg(feature = "obs-backend")]
@@ -1732,30 +1760,31 @@ impl Workspace {
     /// Terminates by failing `weak.update` once the Workspace entity drops.
     fn spawn_preview_loop(&mut self, cx: &mut Context<'_, Self>) {
         let _backend = self.backend.clone();
-        let mut tick: u64 = 0;
+        let mut interval_ms = crate::services::preview_interval_ms(None);
+        let (mut next_thumbnail, mut next_filters) = (Instant::now(), Instant::now());
         cx.spawn(async move |workspace, cx| loop {
-            tick = tick.wrapping_add(1);
             cx.background_executor()
-                .timer(Duration::from_millis(
-                    crate::services::obs::UI_PREVIEW_INTERVAL_MS,
-                ))
+                .timer(Duration::from_millis(interval_ms.into()))
                 .await;
             // Studio mode adds a second capture: the preview scene alongside
             // the program composite.
-            let (backend, preview_scene, size) = match workspace.update(cx, |workspace, cx| {
-                let (studio, scene) = {
-                    let panel = workspace.scenes.read(cx);
-                    (panel.studio_mode, panel.preview_scene.clone())
+            let (backend, preview_scene, size, interval) =
+                match workspace.update(cx, |workspace, cx| {
+                    let (studio, scene) = {
+                        let panel = workspace.scenes.read(cx);
+                        (panel.studio_mode, panel.preview_scene.clone())
+                    };
+                    (
+                        workspace.backend.clone(),
+                        if studio { scene } else { None },
+                        workspace.preview_request_size(studio),
+                        crate::services::preview_interval_ms(workspace.preview_quality()),
+                    )
+                }) {
+                    Ok(value) => value,
+                    Err(_) => return,
                 };
-                (
-                    workspace.backend.clone(),
-                    if studio { scene } else { None },
-                    workspace.preview_request_size(studio),
-                )
-            }) {
-                Ok(value) => value,
-                Err(_) => return,
-            };
+            interval_ms = interval;
             let events = cx
                 .background_executor()
                 .spawn({
@@ -1775,7 +1804,7 @@ impl Workspace {
             let backend_for_program = backend.clone();
             let program = cx
                 .background_executor()
-                .spawn(async move { capture_scene_frame(&backend_for_program, size) })
+                .spawn(async move { capture_scene_frame(&backend_for_program, size, interval) })
                 .await;
             let program = program.ok().and_then(preview_frame_image);
             let studio_preview = match &preview_scene {
@@ -1790,6 +1819,7 @@ impl Workspace {
                 }
                 None => None,
             };
+            let changed = program.is_some() || studio_preview.is_some();
             let alive = workspace
                 .update(cx, |workspace, cx| {
                     // Plan §16: keep the last good frame when a capture
@@ -1801,7 +1831,10 @@ impl Workspace {
                     if studio_preview.is_some() {
                         workspace.studio_preview_frame = studio_preview;
                     }
-                    cx.notify();
+                    // Redrawing the whole window for nothing is expensive.
+                    if changed {
+                        cx.notify();
+                    }
                 })
                 .is_ok();
             if !alive {
@@ -1809,7 +1842,8 @@ impl Workspace {
             }
             // Scene thumbnails: one slow round-robin capture per cycle so the
             // panel previews never contend with the live preview loop.
-            if tick % SCENE_THUMBNAIL_EVERY_TICKS == 0 {
+            if Instant::now() >= next_thumbnail {
+                next_thumbnail = Instant::now() + SCENE_THUMBNAIL_INTERVAL;
                 let (backend, scene) = match workspace.update(cx, |workspace, cx| {
                     let target = workspace
                         .scenes
@@ -1841,7 +1875,8 @@ impl Workspace {
             // Mixer filter badges (plan §17.3): one channel's filter list per
             // cycle, on its own slow cadence, so the badges stay current
             // without contending with the preview loop.
-            if tick % MIXER_FILTER_EVERY_TICKS == 0 {
+            if Instant::now() >= next_filters {
+                next_filters = Instant::now() + MIXER_FILTER_INTERVAL;
                 let (backend, channel) = match workspace.update(cx, |workspace, cx| {
                     let channel = workspace
                         .tools_mixer
@@ -4508,7 +4543,7 @@ impl Workspace {
 const SCENE_THUMBNAIL_SIZE: (u32, u32) = (160, 90);
 
 #[cfg(feature = "obs-backend")]
-const SCENE_THUMBNAIL_EVERY_TICKS: u64 = 16;
+const SCENE_THUMBNAIL_INTERVAL: Duration = Duration::from_millis(2400);
 
 /// Base UI text size the accessibility font-size multiplier scales (plan §10).
 const BASE_TEXT_PX: f32 = 13.;
@@ -4516,7 +4551,7 @@ const BASE_TEXT_PX: f32 = 13.;
 /// Mixer filter badges refresh one channel per 32 preview ticks, well behind
 /// the live preview loop (plan §17.3).
 #[cfg(feature = "obs-backend")]
-const MIXER_FILTER_EVERY_TICKS: u64 = 32;
+const MIXER_FILTER_INTERVAL: Duration = Duration::from_millis(4800);
 
 /// Vertical space a studio column reserves for its caption so the caption sits
 /// within 10px of the frame instead of over centred empty band space (§19.1).

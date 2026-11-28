@@ -7,6 +7,7 @@
 
 use serde_json::Value;
 use std::process::{Child, Command};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -15,17 +16,41 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
 
 /// A browser and its helper processes; dropping it ends all of them.
-pub struct BrowserProcess(Child);
+pub struct BrowserProcess(Mutex<Child>);
 
-impl Drop for BrowserProcess {
-    fn drop(&mut self) {
+impl BrowserProcess {
+    fn new(child: Child) -> Self {
+        Self(Mutex::new(child))
+    }
+
+    /// Kills the browser without waiting for it. Calls in progress fail at once
+    /// because their connection closes.
+    pub fn kill(&self) {
+        let mut child = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // Still ours until it has been waited for, so the group id is not reused.
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
         // SAFETY: the child leads its own process group (see `isolate`).
         #[cfg(unix)]
         unsafe {
-            libc::kill(-(self.0.id() as i32), libc::SIGKILL);
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = child.kill();
+    }
+}
+
+impl Drop for BrowserProcess {
+    fn drop(&mut self) {
+        let child = self.0.get_mut().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: as above; helpers may outlive a browser that exited by itself,
+        // and the group cannot be reused before the wait below.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -93,7 +118,7 @@ mod pipe {
                 Ok(())
             });
         }
-        let process = BrowserProcess(
+        let process = BrowserProcess::new(
             command
                 .spawn()
                 .map_err(|e| format!("launch interact browser: {e}"))?,
@@ -277,12 +302,18 @@ mod websocket {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         isolate(&mut command);
-        let mut process = BrowserProcess(
+        let mut process = BrowserProcess::new(
             command
                 .spawn()
                 .map_err(|e| format!("launch interact browser: {e}"))?,
         );
-        let stderr = process.0.stderr.take().ok_or("interact browser stderr")?;
+        let stderr = process
+            .0
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .stderr
+            .take()
+            .ok_or("interact browser stderr")?;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             // Keeps draining after the port is known: the browser must not

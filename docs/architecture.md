@@ -33,8 +33,8 @@ Dedicated engine process (revo-engine, libobs)
 6. The UI receives the snapshot and renders state.
 
 ## Preview frames
-- Current: PNG data URI in a bounded newest-wins slot.
-- Target: raw RGBA / native textures (TODO).
+- Raw BGRA in a bounded newest-wins slot, sized to the visible box and pushed on
+  the engine's own clock (33 to 150 ms by preview quality).
 
 ## State and settings
 - `BackendSnapshot` is the source of truth for the UI (scenes, sources, audio, outputs, settings).

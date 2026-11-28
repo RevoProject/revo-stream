@@ -1,176 +1,152 @@
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+//! Audio meters. The callbacks run on libobs' audio thread, so they only store
+//! one number; names and ids are resolved when somebody reads.
+
+use std::os::raw::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use revo_lib::obs;
 
-static OBS_AUDIO_LEVELS: OnceLock<Mutex<HashMap<String, f64>>> = OnceLock::new();
-static VOLTETERS: OnceLock<Mutex<Vec<VolmeterEntry>>> = OnceLock::new();
+static VOLMETERS: OnceLock<Mutex<Vec<VolmeterEntry>>> = OnceLock::new();
 
-/// (source, volmeter) pair tracked so the volmeter can be detached before its
-/// source is destroyed. Raw pointers are only ever used under the global
-/// `VOLTETERS` mutex on the OBS command threads.
+/// Quietest level a meter shows.
+const FLOOR_DB: f32 = -60.0;
+
+/// Peak level, stored as the bits of an `f32` in dB.
+struct Meter(AtomicU32);
+
+/// One attached meter, tracked so it can be detached before its source is
+/// destroyed.
 struct VolmeterEntry {
     source: *mut obs::obs_source_t,
     volmeter: *mut obs::obs_volmeter_t,
+    meter: Arc<Meter>,
 }
 
-// SAFETY: entries are only accessed while holding the VOLTETERS mutex, and
+// SAFETY: entries are only accessed while holding the VOLMETERS mutex, and
 // libobs calls serialize the pointer use.
 unsafe impl Send for VolmeterEntry {}
 
-fn levels_map() -> &'static Mutex<HashMap<String, f64>> {
-    OBS_AUDIO_LEVELS.get_or_init(|| Mutex::new(HashMap::new()))
+fn volmeters() -> MutexGuard<'static, Vec<VolmeterEntry>> {
+    VOLMETERS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn volmeters() -> &'static Mutex<Vec<VolmeterEntry>> {
-    VOLTETERS.get_or_init(|| Mutex::new(Vec::new()))
+/// Percent of the meter's range for a peak in dB.
+fn percent(db: f32) -> f64 {
+    if db.is_nan() {
+        return 0.0;
+    }
+    f64::from(((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0) * 100.0)
 }
 
-pub fn get_levels() -> &'static Mutex<HashMap<String, f64>> {
-    levels_map()
+/// Current level of every metered source, by source name.
+pub fn levels() -> Vec<(String, f64)> {
+    volmeters()
+        .iter()
+        .filter_map(|entry| {
+            // SAFETY: entries are removed before their source is destroyed.
+            let name = unsafe { obs::obs_source_get_name(entry.source) };
+            if name.is_null() {
+                return None;
+            }
+            // SAFETY: libobs returned a string owned by the living source.
+            let name = unsafe { std::ffi::CStr::from_ptr(name) };
+            let db = f32::from_bits(entry.meter.0.load(Ordering::Relaxed));
+            Some((name.to_string_lossy().into_owned(), percent(db)))
+        })
+        .collect()
 }
 
 pub fn init_audio_volmeters() {
-    if let Ok(mut levels) = levels_map().lock() {
-        levels.clear();
-    }
-
     unsafe {
         obs::obs_enum_sources(Some(enum_sources_callback), std::ptr::null_mut());
     }
 }
 
 pub fn cleanup_audio_volmeters() {
-    let drained: Vec<VolmeterEntry> = if let Ok(mut list) = volmeters().lock() {
-        list.drain(..).collect()
-    } else {
-        Vec::new()
-    };
+    let drained: Vec<VolmeterEntry> = volmeters().drain(..).collect();
     for entry in drained {
-        unsafe {
-            destroy_volmeter(entry.source, entry.volmeter);
-        }
-    }
-    if let Ok(mut levels) = levels_map().lock() {
-        levels.clear();
+        unsafe { destroy_volmeter(entry) };
     }
 }
 
 /// Detach and destroy every volmeter bound to `source`. Must be called before
-/// the source is destroyed: the volmeter callback keeps a raw pointer to it.
+/// the source is destroyed.
 pub unsafe fn detach_volmeters_for_source(source: *mut obs::obs_source_t) {
     if source.is_null() {
         return;
     }
-
-    let removed: Vec<VolmeterEntry> = if let Ok(mut list) = volmeters().lock() {
-        let mut i = 0;
-        let mut removed = Vec::new();
-        while i < list.len() {
-            if list[i].source == source {
-                removed.push(list.remove(i));
+    let mut removed = Vec::new();
+    {
+        let mut entries = volmeters();
+        let mut index = 0;
+        while index < entries.len() {
+            if entries[index].source == source {
+                removed.push(entries.swap_remove(index));
             } else {
-                i += 1;
+                index += 1;
             }
         }
-        removed
-    } else {
-        Vec::new()
-    };
-
-    if removed.is_empty() {
-        return;
     }
-
-    let name_ptr = obs::obs_source_get_name(source);
-    if !name_ptr.is_null() {
-        let name = std::ffi::CStr::from_ptr(name_ptr)
-            .to_string_lossy()
-            .to_string();
-        if let Ok(mut levels) = levels_map().lock() {
-            levels.remove(&name);
-        }
-    }
-
     for entry in removed {
-        destroy_volmeter(entry.source, entry.volmeter);
+        destroy_volmeter(entry);
     }
 }
 
-unsafe fn destroy_volmeter(source: *mut obs::obs_source_t, volmeter: *mut obs::obs_volmeter_t) {
-    if volmeter.is_null() {
-        return;
-    }
+/// Removing the callback waits for a running one, so the meter it writes to can
+/// be dropped afterwards.
+unsafe fn destroy_volmeter(entry: VolmeterEntry) {
     obs::obs_volmeter_remove_callback(
-        volmeter,
+        entry.volmeter,
         Some(volmeter_updated_callback),
-        source as *mut std::os::raw::c_void,
+        Arc::as_ptr(&entry.meter) as *mut c_void,
     );
-    obs::obs_volmeter_detach_source(volmeter);
-    obs::obs_volmeter_destroy(volmeter);
+    obs::obs_volmeter_detach_source(entry.volmeter);
+    obs::obs_volmeter_destroy(entry.volmeter);
 }
 
 pub unsafe fn attach_volmeter(source: *mut obs::obs_source_t) {
-    if source.is_null() {
+    if source.is_null()
+        || obs::obs_source_get_output_flags(source) & obs::OBS_SOURCE_AUDIO == 0
+        || volmeters().iter().any(|entry| entry.source == source)
+    {
         return;
     }
-
-    let flags = obs::obs_source_get_output_flags(source);
-    if flags & obs::OBS_SOURCE_AUDIO == 0 {
-        return;
-    }
-
-    if let Ok(list) = volmeters().lock() {
-        if list.iter().any(|e| e.source == source) {
-            return;
-        }
-    }
-
     let volmeter = obs::obs_volmeter_create(obs::obs_fader_type_OBS_FADER_LOG);
     if volmeter.is_null() {
         return;
     }
-
     obs::obs_volmeter_set_peak_meter_type(volmeter, obs::obs_peak_meter_type_SAMPLE_PEAK_METER);
-
+    let entry = VolmeterEntry {
+        source,
+        volmeter,
+        meter: Arc::new(Meter(AtomicU32::new(f32::NEG_INFINITY.to_bits()))),
+    };
     obs::obs_volmeter_add_callback(
         volmeter,
         Some(volmeter_updated_callback),
-        source as *mut std::os::raw::c_void,
+        Arc::as_ptr(&entry.meter) as *mut c_void,
     );
-
-    if !obs::obs_volmeter_attach_source(volmeter, source) {
-        obs::obs_volmeter_remove_callback(
-            volmeter,
-            Some(volmeter_updated_callback),
-            source as *mut std::os::raw::c_void,
-        );
-        obs::obs_volmeter_destroy(volmeter);
-        return;
-    }
-
-    if let Ok(mut list) = volmeters().lock() {
-        list.push(VolmeterEntry { source, volmeter });
+    if obs::obs_volmeter_attach_source(volmeter, source) {
+        volmeters().push(entry);
     } else {
-        destroy_volmeter(source, volmeter);
+        destroy_volmeter(entry);
     }
 }
 
 unsafe extern "C" fn enum_sources_callback(
-    _param: *mut std::os::raw::c_void,
+    _param: *mut c_void,
     source: *mut obs::obs_source_t,
 ) -> bool {
-    if source.is_null() {
-        return true;
-    }
-
     attach_volmeter(source);
-
     true
 }
 
 unsafe extern "C" fn volmeter_updated_callback(
-    param: *mut std::os::raw::c_void,
+    param: *mut c_void,
     _magnitude: *const f32,
     peak: *const f32,
     _input_peak: *const f32,
@@ -178,38 +154,27 @@ unsafe extern "C" fn volmeter_updated_callback(
     if param.is_null() || peak.is_null() {
         return;
     }
-
-    let source = param as *mut obs::obs_source_t;
-
-    // Guard against a callback racing with detach/destroy of the source.
-    let registered = volmeters()
-        .lock()
-        .map(|list| list.iter().any(|e| e.source == source))
-        .unwrap_or(false);
-    if !registered {
-        return;
+    // Peaks are in dB, at most 0; silent channels report -inf.
+    let mut loudest = f32::NEG_INFINITY;
+    for channel in 0..obs::MAX_AUDIO_CHANNELS as usize {
+        loudest = loudest.max(*peak.add(channel));
     }
+    (*(param as *const Meter))
+        .0
+        .store(loudest.to_bits(), Ordering::Relaxed);
+}
 
-    let name_ptr = obs::obs_source_get_name(source);
-    if name_ptr.is_null() {
-        return;
-    }
+#[cfg(test)]
+mod tests {
+    use super::percent;
 
-    let name = std::ffi::CStr::from_ptr(name_ptr)
-        .to_string_lossy()
-        .to_string();
-
-    let mut max_peak = 0.0f32;
-    for i in 0..obs::MAX_AUDIO_CHANNELS as usize {
-        let val = *peak.add(i);
-        if val > max_peak {
-            max_peak = val;
-        }
-    }
-
-    let percent = (max_peak * 100.0) as f64;
-
-    if let Ok(mut levels) = levels_map().lock() {
-        levels.insert(name, percent);
+    #[test]
+    fn decibels_map_onto_the_meter_range() {
+        assert_eq!(percent(0.0), 100.0);
+        assert_eq!(percent(-30.0), 50.0);
+        assert_eq!(percent(-60.0), 0.0);
+        assert_eq!(percent(f32::NEG_INFINITY), 0.0);
+        assert_eq!(percent(f32::NAN), 0.0);
+        assert_eq!(percent(6.0), 100.0);
     }
 }

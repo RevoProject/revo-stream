@@ -34,9 +34,6 @@ use revo_core::service::{BackendCommand, BackendError, BackendRuntime, BackendSn
 use revo_core::transport::{connect, EngineEndpoint, EngineStream};
 use revo_core::wire::{client_handshake, FrameReader, WireFrame, MAX_REQUEST_BYTES, WRITE_TIMEOUT};
 
-/// UI-side preview poll cadence; the engine pushes frames on its own clock.
-pub const UI_PREVIEW_INTERVAL_MS: u64 = 150;
-
 /// Plain state reads.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Commands; stopping an output alone may take 12 s (flush, then force).
@@ -71,6 +68,8 @@ struct Inbound {
     preview_frame: Mutex<Option<PreviewFrame>>,
     /// Newest state the engine reported on its own.
     state: Mutex<Option<BackendSnapshot>>,
+    /// Meter levels not collected yet, newest per source.
+    levels: Mutex<HashMap<String, u32>>,
 }
 
 impl Inbound {
@@ -110,6 +109,8 @@ fn read_replies(mut stream: Box<dyn EngineStream + Send>, inbound: Arc<Inbound>)
                 // The boot snapshot is ignored: the workspace asks for its own.
                 if let EngineToUi::StateChanged(snapshot) = message {
                     *lock(&inbound.state) = Some(snapshot);
+                } else if let EngineToUi::AudioLevels(levels) = message {
+                    lock(&inbound.levels).extend(levels);
                 } else if let Some(request_id) = message.request_id() {
                     inbound.deliver(request_id, Reply::Control(message));
                 }
@@ -128,7 +129,7 @@ struct Connection {
     /// Starts at 1: id 0 marks pushed preview frames.
     next_request_id: AtomicU64,
     /// Size last announced for pushed frames.
-    preview_size: Mutex<Option<(u32, u32)>>,
+    preview_size: Mutex<Option<((u32, u32), u32)>>,
 }
 
 impl Connection {
@@ -324,6 +325,8 @@ impl Supervisor {
 pub struct EngineEvents {
     pub snapshot: Option<BackendSnapshot>,
     pub notice: Option<String>,
+    /// Meter levels that changed, by source id.
+    pub levels: Vec<(String, u32)>,
 }
 
 /// UI-side handle to the engine process, replacing the process when it dies.
@@ -427,6 +430,7 @@ impl EngineClient {
                 return Ok(EngineEvents {
                     snapshot: lock(&connection.inbound.state).take(),
                     notice: None,
+                    levels: lock(&connection.inbound.levels).drain().collect(),
                 })
             }
             Err(error) => error,
@@ -455,6 +459,7 @@ impl EngineClient {
         Ok(EngineEvents {
             snapshot: Some(self.snapshot()?),
             notice: Some(notice),
+            levels: Vec::new(),
         })
     }
 
@@ -478,16 +483,18 @@ impl EngineClient {
     pub fn capture_scene_frame(
         &mut self,
         max_size: (u32, u32),
+        interval_ms: u32,
     ) -> Result<PreviewFrame, BackendError> {
         let connection = self.connection()?;
         {
             let mut announced = lock(&connection.preview_size);
-            if *announced != Some(max_size) {
+            if *announced != Some((max_size, interval_ms)) {
                 connection.send(&UiToEngine::SetPreviewSize {
                     width: max_size.0,
                     height: max_size.1,
+                    interval_ms,
                 })?;
-                *announced = Some(max_size);
+                *announced = Some((max_size, interval_ms));
             }
         }
         if let Some(frame) = lock(&connection.inbound.preview_frame).take() {
@@ -1013,7 +1020,7 @@ mod tests {
         for size in [(640, 368), (640, 368), (800, 464)] {
             stub.preview(&PreviewFrame::new(2, 2, vec![9; 16]));
             wait_for_push(&client);
-            let frame = client.capture_scene_frame(size).expect("pushed frame");
+            let frame = client.capture_scene_frame(size, 66).expect("pushed frame");
             assert_eq!((frame.width, frame.height), (2, 2));
         }
         assert_eq!(
@@ -1024,7 +1031,11 @@ mod tests {
                 .load(Ordering::Relaxed),
             1
         );
-        let announced = |width, height| UiToEngine::SetPreviewSize { width, height };
+        let announced = |width, height| UiToEngine::SetPreviewSize {
+            width,
+            height,
+            interval_ms: 66,
+        };
         assert_eq!(stub.request(), announced(640, 368));
         assert_eq!(stub.request(), announced(800, 464));
     }

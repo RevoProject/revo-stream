@@ -925,10 +925,7 @@ fn obs_set_encoder_preference(
 // Polled every 100ms by the audio mixer; keep off the main thread.
 #[tauri::command(async)]
 fn obs_get_audio_levels() -> Result<HashMap<String, f64>, String> {
-    let levels = devices::levels::get_levels()
-        .lock()
-        .map_err(|e| format!("poisoned: {e}"))?;
-    Ok(levels.clone())
+    Ok(devices::levels::levels().into_iter().collect())
 }
 
 #[tauri::command]

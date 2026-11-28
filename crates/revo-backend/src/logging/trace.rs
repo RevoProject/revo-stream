@@ -23,6 +23,13 @@ fn with_scopes<T>(f: impl FnOnce(&mut HashMap<String, ScopeState>) -> T) -> T {
     f(&mut guard)
 }
 
+/// The trace fills the log several times a second, so it has to be asked for.
+/// The last step of every scope is recorded either way.
+fn enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("REVO_TRACE").is_some())
+}
+
 pub fn step(scope: &'static str, step: &'static str) {
     let now = Instant::now();
     let should_log = with_scopes(|map| {
@@ -39,7 +46,7 @@ pub fn step(scope: &'static str, step: &'static str) {
         state.at = now;
         emit
     });
-    if should_log {
+    if should_log && enabled() {
         crate::logging::debug::push_debug_log_entry(
             "libobs-trace".to_string(),
             Some(serde_json::json!({ "scope": scope, "step": step })),

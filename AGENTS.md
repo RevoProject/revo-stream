@@ -54,7 +54,7 @@
   Interaction windows. Default builds run `MockBackendRuntime`;
   `--features obs-backend` selects the engine-backed `AnyBackend::Obs`, which
   reaches libobs through `services/engine.rs::EngineClient` and the separate
-  `revo-engine` process. Preview frames arrive as raw RGBA in a bounded
+  `revo-engine` process. Preview frames arrive as raw BGRA in a bounded
   newest-wins slot and upload as `gpui::RenderImage` textures. The
   settings modal persists through `SaveSettings` with a typed draft state
   machine (dirty tracking, URL/resolution validation, option cycling). A
@@ -82,7 +82,7 @@
   the writer thread (ADR-008), and the engine derives its own
   resource/data paths (`utils::fs::init_standalone_app_paths`) because no GUI
   adapter injects them.
-- Preview frames travel as binary raw-RGBA IPC frames (`revo_core::ipc`
+- Preview frames travel as binary raw-BGRA IPC frames (`revo_core::ipc`
   `PreviewFrame`, `RVPF` magic + header + pixels) and are uploaded as
   `gpui::RenderImage` textures; no capture is PNG-encoded or base64-expanded on
   the engine or UI side. The retained-frame freeze/stale fallback stores the raw

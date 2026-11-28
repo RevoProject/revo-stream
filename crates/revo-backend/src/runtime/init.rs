@@ -779,8 +779,9 @@ pub fn shutdown_with_platform(
     }
     super::helpers::stop_recording_internal(runtime);
     super::helpers::stop_streaming_internal(runtime);
-    crate::sources::browser_interact::close_all();
+    // Disabled first, so no source reopens a browser that was just closed.
     crate::sources::browser::set_enabled(false);
+    crate::sources::browser_interact::close_all();
     cleanup_scene(runtime);
     crate::sources::browser::shutdown_all();
     crate::devices::levels::cleanup_audio_volmeters();

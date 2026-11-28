@@ -11,7 +11,7 @@
 use revo_core::ipc::{DebugLogEntry, PreviewFrame};
 use revo_core::service::{BackendError, BackendService};
 
-pub use crate::services::engine::{EngineClient, EngineEvents, UI_PREVIEW_INTERVAL_MS};
+pub use crate::services::engine::{EngineClient, EngineEvents};
 
 /// Collects what the engine reported on its own and lets a crashed one be
 /// restarted.
@@ -39,11 +39,12 @@ fn detached<T>(
 pub fn capture_scene_frame(
     backend: &super::AnyBackend,
     max_size: (u32, u32),
+    interval_ms: u32,
 ) -> Result<PreviewFrame, BackendError> {
     match backend {
-        super::AnyBackend::Obs(service) => {
-            service.call(move |client: &mut EngineClient| client.capture_scene_frame(max_size))
-        }
+        super::AnyBackend::Obs(service) => service.call(move |client: &mut EngineClient| {
+            client.capture_scene_frame(max_size, interval_ms)
+        }),
         super::AnyBackend::Mock(_) => Err(mock_has_no_frames()),
     }
 }
@@ -155,9 +156,12 @@ pub fn decode_png_data_uri(data_uri: &str) -> Option<std::sync::Arc<gpui::Render
     let png = base64::engine::general_purpose::STANDARD
         .decode(payload)
         .ok()?;
-    let pixels = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+    let mut pixels = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
         .ok()?
         .into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
     super::preview_frame_image(PreviewFrame::new(
         pixels.width(),
         pixels.height(),
@@ -183,20 +187,18 @@ pub fn open_interaction_session(
     }
 }
 
-/// Fetches the newest browser-source frame as a data-URI string from the
-/// source's CDP session (backend worker thread; blocks on the engine's
-/// screencast wait, never on the GPUI foreground executor).
+/// Newest frame of the source's browser session as a data URI; `None` when the
+/// page looks the same as last time. Blocks on the browser, so background
+/// threads only.
 pub fn interact_frame_png(
     backend: &super::AnyBackend,
     source_id: &str,
-) -> Result<String, BackendError> {
+) -> Result<Option<String>, BackendError> {
     let source_id = source_id.to_owned();
     match backend {
-        super::AnyBackend::Obs(service) => detached(service, move |client| {
-            client
-                .interact_frame(&source_id)?
-                .ok_or_else(|| BackendError::Runtime("no interaction frame yet".into()))
-        }),
+        super::AnyBackend::Obs(service) => {
+            detached(service, move |client| client.interact_frame(&source_id))
+        }
         super::AnyBackend::Mock(_) => Err(BackendError::Runtime(
             "interaction frames require the obs backend".into(),
         )),
