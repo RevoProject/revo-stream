@@ -399,7 +399,10 @@ pub fn themes_import_archive(
             continue;
         }
 
-        let name = entry.name().replace('\\', "/");
+        let name = entry
+            .name()
+            .map_err(|e| format!("invalid .revotheme entry name: {e}"))?
+            .replace('\\', "/");
         if name.starts_with('/') || name.contains("../") {
             return Err("invalid .revotheme archive path".to_string());
         }

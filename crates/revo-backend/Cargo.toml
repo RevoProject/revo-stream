@@ -14,7 +14,7 @@ libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # Same URL parser that tauri re-exports; used for browser URL validation.
 url = "2"
 sha2 = "0.10"
