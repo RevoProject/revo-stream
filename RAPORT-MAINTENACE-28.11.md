@@ -47,7 +47,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   nagrywać do MKV lub hybrid/fragmented MP4. Rozważyć okno na ponowne połączenie UI podczas transmisji.
 - **Kryterium:** po `kill -9` UI podczas nagrywania plik się odtwarza.
 
-### STAB-02 (P0) [K] Timeout 150 ms może zakończyć sesję albo rozsynchronizować protokół
+### STAB-02 (P0) [K] Timeout 150 ms może zakończyć sesję albo rozsynchronizować protokół — PATCHED
+- **PATCHED:** inkrementalny `FrameReader` (`core/wire.rs`) zachowuje odebrane bajty po timeoutcie; testy fragmentacji po 1 bajcie i przerw dłuższych niż interwał podglądu.
 - **Gdzie:** `backend/engine.rs` (`read_request`), `gpui/services/engine.rs:186-205`
 - **Problem:** timeout podglądu obejmuje też `read_exact`. Przerwa w trakcie *payloadu* daje `Ok(None)`, czyli
   rozłączenie. Timeout po odczytaniu 1-3 bajtów *nagłówka* gubi te bajty i kolejny odczyt jest przesunięty.
@@ -92,7 +93,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Naprawa:** fabryka zwracająca `Result`, `catch_unwind` na granicy żądania, restart z backoffem i limitem,
   odtworzenie scen, ekran „silnik zatrzymany, uruchom ponownie".
 
-### STAB-08 (P1) [K] Możliwy deadlock obu procesów przy dużym żądaniu
+### STAB-08 (P1) [K] Możliwy deadlock obu procesów przy dużym żądaniu — PATCHED
+- **PATCHED:** osobne wątki czytania i pisania po obu stronach, limit zapisu 10 s, podgląd newest-wins; test dużych transferów w obie strony.
 - **Gdzie:** `backend/engine.rs` (`send_preview_frame`), `gpui/services/engine.rs:150-172`
 - **Problem:** silnik wypycha ramki blokująco, a UI czyta tylko w trakcie własnych żądań. Jeśli silnik stoi
   w `write_all`, a UI wysyła żądanie większe niż bufor gniazda, obie strony czekają. Brak write timeout.
@@ -100,17 +102,20 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   Alternatywnie ramki tylko na żądanie (zob. PERF-03).
 
 ### STAB-09 (P1) [K] Canvas 8K zrywa połączenie
+- **Częściowo (seria 2):** za duża ramka nie zrywa już połączenia. Pozostaje skalowanie podglądu 8K.
 - **Gdzie:** `core/ipc.rs:43,103`, `backend/runtime/preview.rs:271`, `gpui/services/engine.rs:410`
 - **Problem:** 7680x4320 RGBA to ok. 127 MiB przy limicie 64 MiB. Koder nie sprawdza limitu, klient odrzuca ramkę i zamyka strumień.
 - **Naprawa:** skalować podgląd do rozmiaru widoku; `encode_preview_frame` powinien zwracać `Result`.
 
-### STAB-10 (P1) [K] Limit 10 s traktuje wolną operację jak utratę silnika
+### STAB-10 (P1) [K] Limit 10 s traktuje wolną operację jak utratę silnika — PATCHED
+- **PATCHED:** ID w każdym żądaniu, limity per operacja, osobny błąd `Timeout`; spóźnione odpowiedzi są odrzucane (test).
 - **Gdzie:** `gpui/services/engine.rs:43,247-281`
 - **Problem:** `StartObs` (ładowanie modułów), otwarcie przeglądarki (do 15 s) i RPC (15 s) mogą go przekroczyć. Strumień
   pozostaje otwarty, a komendy nie mają id. Spóźniony snapshot może więc potwierdzić *następną* komendę.
 - **Naprawa:** `request_id` w każdej komendzie i odpowiedzi, limity per operacja, odróżnić `Timeout` od `Disconnected`.
 
-### STAB-11 (P1) [K] Błędy komend są gubione
+### STAB-11 (P1) [K] Błędy komend są gubione — PATCHED
+- **PATCHED:** komendy zwracają wynik, błędy z `try_dispatch` trafiają do statusu UI, start/stop nie ginie przy pełnej kolejce (128), błąd odczytu filtrów nie jest już pustą listą. Nie objęte: koalescencja suwaków.
 - **Gdzie:** `backend/obs_service.rs:321-329`, `core/service.rs:606-608`, `gpui/app.rs:1735-1747`, `backend/engine.rs`
 - **Problem:** `execute` zawsze zwraca `Ok(())`, `Dispatch` ignoruje wynik, kolejka OBS ma 8 miejsc i `QueueFull`
   porzuca komendę. Kolejna udana operacja czyści `last_error`. Błąd w `SourceFilters` jest zwracany jako pusta lista.
@@ -151,7 +156,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   `reap_idle` działa wyłącznie przy kolejnym `ensure_session`.
 - **Naprawa:** opakować dziecko w `InteractProcess` zaraz po `spawn`, czyścić okresowo, na Windows użyć Job Object.
 
-### STAB-18 (P1) [K] Osierocony silnik czekający na `accept`
+### STAB-18 (P1) [K] Osierocony silnik czekający na `accept` — PATCHED
+- **PATCHED:** silnik uruchomiony przez UI ma limit 30 s (Windows), a na Unix nie czeka na `accept`; tryb zewnętrzny czeka bezterminowo z założenia.
 - **Gdzie:** `backend/bin/revo-engine.rs:74`
 - **Naprawa:** limit czasu accept (np. 15 s) i powiązanie życia z rodzicem (`PR_SET_PDEATHSIG` lub pipe, Job Object).
 
@@ -196,21 +202,24 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 
 ## 2. Zabezpieczenia
 
-### SEC-01 (P0) [K] Brak uwierzytelniania IPC
+### SEC-01 (P0) [K] Brak uwierzytelniania IPC — PATCHED
+- **PATCHED:** Unix: dziedziczony `socketpair`; Windows i tryb zewnętrzny: token 256-bit i handshake z wersją przed pierwszym snapshotem. Sprawdzone na Linuksie, także transport TCP; na Windows niesprawdzone. Named pipe z ACL pozostaje opcją.
 - **Gdzie:** `core/transport.rs:173-200`, `backend/bin/revo-engine.rs:74`
 - **Problem:** silnik ufa pierwszemu klientowi. Na TCP (Windows) może nim być dowolny lokalny proces, który zna port.
   Pierwszy snapshot zawiera `AppSettings` z `stream_key`, a komendy Export/Import przyjmują dowolne ścieżki.
 - **Naprawa:** losowy token 256-bit przekazany przez odziedziczony pipe, handshake przed pierwszym snapshotem (także
   silnik wobec UI), `SO_PEERCRED`/`getpeereid` na Unix. Na Windows docelowo named pipe z ACL użytkownika.
 
-### SEC-02 (P0) [K/W] Przewidywalny plik endpointu w `/tmp`
+### SEC-02 (P0) [K/W] Przewidywalny plik endpointu w `/tmp` — PATCHED
+- **PATCHED:** UI nie używa już pliku endpointu. Plik dla narzędzi zewnętrznych powstaje przez `create_new` z trybem 0600.
 - **Gdzie:** `gpui/services/engine.rs:483-500,784-820`, `core/transport.rs:204-220`
 - **Problem:** nazwa zależy tylko od PID, błąd `remove_file` jest ignorowany, a UI czyta plik bez sprawdzenia właściciela.
   Inny użytkownik może go podłożyć (sticky bit uniemożliwi usunięcie), a UI połączy się z fałszywym silnikiem i prześle mu ustawienia.
 - **Naprawa:** endpoint i gniazdo w `$XDG_RUNTIME_DIR/revo-stream` (0700), plik 0600, `create_new`, walidacja właściciela,
   przerwać start przy nieudanym usunięciu. Najprościej: `socketpair` dziedziczony przez dziecko.
 
-### SEC-03 (P0) [K] Brak limitu alokacji po stronie silnika
+### SEC-03 (P0) [K] Brak limitu alokacji po stronie silnika — PATCHED
+- **PATCHED:** limit 8 MiB dla żądań sprawdzany przed alokacją, bufor rośnie z odebranymi danymi. Nie objęte: fuzzing.
 - **Gdzie:** `backend/engine.rs` (`read_request`)
 - **Problem:** długość u32 powoduje `vec![0; len]` (do ok. 4 GiB) **przed** kontrolą w `decode_frame`. Klient sprawdza limit poprawnie.
 - **Naprawa:** sprawdzić `MAX_FRAME_BYTES` przed alokacją (dla żądań UI wystarczy mniejszy limit). Dodać fuzzing dekoderów.
@@ -256,6 +265,7 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Naprawa:** ukryć opcję i nie pisać pliku; jeśli wróci, wymagać silnego hasła i loopback.
 
 ### SEC-11 (P1) [K] Pliki tymczasowe o stałej nazwie
+- **Częściowo (seria 2):** `bind` usuwa tylko gniazda, a gniazdo ma tryb 0600. Pozostaje plik plannera w `/tmp`.
 - **Gdzie:** `backend/runtime/preview.rs:28-50,89-93`, `core/transport.rs:65,133`
 - **Problem:** `/tmp/revostream/graphic_planner_init.json` jest pisany i czytany bez ochrony przed symlinkiem.
   `bind` usuwa *dowolny* istniejący plik spod `--socket`.
@@ -311,13 +321,15 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Problem:** `capture_screenshot` dostaje `None, None`, więc kod skalowania do okna nie działa, a `preview_quality` nie jest uwzględniane.
 - **Naprawa:** rozmiar widoku w żądaniu. 960x540 zamiast 1080p to 4x mniej danych na każdym etapie.
 
-### PERF-03 (P1) [K] Podgląd ograniczony do <6,7 FPS i głodzony przez żądania
+### PERF-03 (P1) [K] Podgląd ograniczony do <6,7 FPS i głodzony przez żądania — PATCHED
+- **PATCHED:** niezależny zegar podglądu; pod zalewem ok. 370 żądań/s zmierzono 6,8 kl./s (nominalnie 6,7). Nie objęte: wyższe FPS, odłożone do PERF-01 i PERF-02, oraz sekwencyjne zrzuty w trybie studio.
 - **Gdzie:** `backend/engine.rs` (`serve_connection`), `gpui/app.rs:1605-1645`
 - **Problem:** push następuje wyłącznie po 150 ms ciszy na gnieździe. UI czeka 150 ms **plus** czas zrzutu, a w trybie
   studio robi dwa zrzuty sekwencyjnie. Wypchnięta wcześniej klatka może być nieaktualna.
 - **Naprawa:** niezależny zegar z absolutnym terminem, newest-wins, konfigurowalne 15/30/60 FPS.
 
 ### PERF-04 (P1) [K] Wielokrotne kopiowanie klatki
+- **Częściowo (seria 2):** kolejka wysyłki nie kopiuje pikseli. Pozostają kopie po stronie UI i zamiana kanałów.
 - **Gdzie:** `backend/engine.rs` (`frame.pixels().to_vec()`), `core/ipc.rs:103`, `gpui/services/engine.rs:416`, `gpui/services/mod.rs:33-36`
 - **Problem:** readback, `to_vec`, bufor enkodera, gniazdo, nowy `Vec`, zamiana kanałów RGBA na BGRA.
 - **Naprawa:** zapis nagłówka i pikseli osobno (`write_vectored`), pula buforów, od razu BGRA. Docelowo pamięć
@@ -345,7 +357,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Problem:** silnik odsyła snapshot po komendzie, a UI zaraz prosi o kolejny; potem `notify` trafia do wszystkich paneli.
 - **Naprawa:** użyć otrzymanego snapshotu, wersjonować sekcje i wysyłać delty; `notify` tylko przy zmianie; koalescować odświeżenia.
 
-### PERF-09 (P1) [K] Stałe 30 ms opóźnienia na żądanie
+### PERF-09 (P1) [K] Stałe 30 ms opóźnienia na żądanie — PATCHED
+- **PATCHED:** usunięto `SETTLE_WINDOW`; test 100 żądań < 1,5 s (wcześniej co najmniej 3 s). Nie objęte: zbiorcze pobieranie ustawień.
 - **Gdzie:** `gpui/services/engine.rs:47,251-280`
 - **Problem:** `SETTLE_WINDOW` po każdej odpowiedzi blokuje worker. 100 źródeł rozgrzewanych w
   `warm_source_settings` (`gpui/app.rs:1258`) to co najmniej ok. 3 s zajętej kolejki.
