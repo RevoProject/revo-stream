@@ -411,6 +411,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     needs: [linux, windows, macos]
     steps:
       - name: Checkout full history
@@ -494,6 +496,10 @@ jobs:
               "${PREFIX}-macos-arm64.dmg" "${PREFIX}-macos-x64.dmg" > "${PREFIX}-SHA256SUMS.txt"
           )
           find "$DEST" -type f -print | sort
+      - name: Attest the dev packages
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-checksums: release/dev/revo-gpui-${{ steps.devtag.outputs.tag }}-SHA256SUMS.txt
       - name: Build release notes
         env:
           DEV_TAG: ${{ steps.devtag.outputs.tag }}
