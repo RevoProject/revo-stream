@@ -58,6 +58,18 @@ pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
     runtime.record_video_encoder = std::ptr::null_mut();
     runtime.record_audio_encoder = std::ptr::null_mut();
     runtime.last_record_path = None;
+    release_free_memory();
+}
+
+/// Hands what an output freed back to the system. Encoders allocate from many
+/// threads, and glibc keeps the holes they leave in each thread's heap, so the
+/// process would grow with every recording.
+fn release_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: may be called at any time, from any thread.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 pub fn stop_streaming_internal(runtime: &mut crate::ObsRuntime) {
@@ -82,6 +94,7 @@ pub fn stop_streaming_internal(runtime: &mut crate::ObsRuntime) {
     runtime.stream_service = std::ptr::null_mut();
     runtime.stream_video_encoder = std::ptr::null_mut();
     runtime.stream_audio_encoder = std::ptr::null_mut();
+    release_free_memory();
 }
 
 pub fn graphics_module() -> std::ffi::CString {
