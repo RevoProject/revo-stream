@@ -321,8 +321,12 @@ if [ -z "$APPIMAGETOOL" ]; then
   cached="$cache/appimagetool-x86_64.AppImage"
   if [ ! -x "$cached" ]; then
     curl -fL --retry 3 \
-      "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+      "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" \
       -o "$cached"
+    echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $cached" | sha256sum -c - || {
+      rm -f "$cached"
+      exit 1
+    }
     chmod +x "$cached"
   fi
   APPIMAGETOOL="$cached"

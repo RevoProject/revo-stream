@@ -46,16 +46,20 @@ download_appimagetool() {
 		return
 	fi
 
-	echo "[build-appimage] Downloading latest official appimagetool..."
+	echo "[build-appimage] Downloading appimagetool 1.9.1..."
 	if ! command -v curl >/dev/null 2>&1; then
 		echo "[build-appimage] ERROR: curl is required to download appimagetool." >&2
 		exit 1
 	fi
 
 	curl -fL --retry 3 \
-		"https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+		"https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" \
 		-o "${APPIMAGETOOL}"
 
+	echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  ${APPIMAGETOOL}" | sha256sum -c - || {
+		rm -f "${APPIMAGETOOL}"
+		exit 1
+	}
 	chmod +x "${APPIMAGETOOL}"
 	echo "[build-appimage] appimagetool ready:"
 	"${APPIMAGETOOL}" --version 2>/dev/null || true

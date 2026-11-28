@@ -190,6 +190,8 @@ commands are kept for parity checks until final cutover.
 - `bash scripts/core/verify.sh`: run the standard validation pipeline for
   `revo-core`/`revo-gpui` (formatting, tests, checks, compatibility metadata)
   without Tauri/GTK/WebKit/libobs host dependencies.
+- `bash scripts/core/verify-backend.sh`: the same for `revo-backend`, the engine,
+  and `revo-gpui --features obs-backend`; needs libobs (use `shell.nix`).
 - `cargo test --manifest-path crates/revo-core/Cargo.toml`: run the extracted
   core tests without Tauri, WebKit, GTK, or libobs system dependencies.
 - `cargo test --manifest-path crates/revo-gpui/Cargo.toml`: run native GPUI

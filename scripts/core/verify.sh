@@ -18,13 +18,13 @@ cargo fmt --manifest-path crates/revo-core/Cargo.toml -- --check
 cargo fmt --manifest-path crates/revo-gpui/Cargo.toml -- --check
 
 step "cargo test (revo-core)"
-cargo test --manifest-path crates/revo-core/Cargo.toml
+cargo test --locked --manifest-path crates/revo-core/Cargo.toml
 
 step "cargo test (revo-gpui)"
-cargo test --manifest-path crates/revo-gpui/Cargo.toml
+cargo test --locked --manifest-path crates/revo-gpui/Cargo.toml
 
 step "cargo check (revo-gpui)"
-cargo check --manifest-path crates/revo-gpui/Cargo.toml
+cargo check --locked --manifest-path crates/revo-gpui/Cargo.toml
 
 step "cargo metadata (src-tauri compatibility seam)"
 cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 >/dev/null

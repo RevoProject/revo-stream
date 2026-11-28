@@ -293,3 +293,10 @@ path from `libobs-rs` so OBS binaries are downloaded at runtime:
 
 On Windows CI, `scripts/windows/patch-libobs-bootstrapper.ps1` patches the
 bootstrapper before `cargo obs-build build` produces the runtime.
+
+## Secrets and plugins
+
+The stream key is kept in the system password store. Set `REVO_SECRET_STORE=file`
+to keep it in `data/secrets.json` (owner-only) instead, for example in tests or
+on systems without a password store. Plugins in `data/plugins` are loaded only
+after they were enabled once; `data/plugins/approved.json` records their SHA-256.

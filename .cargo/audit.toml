@@ -1,0 +1,13 @@
+# Advisories without a usable fix. Every entry needs a reason; remove it as soon
+# as the dependency can be updated.
+[advisories]
+ignore = [
+    # sevenz-rust: path traversal while unpacking. Only libobs-bootstrapper (via
+    # revo-lib) uses it, and RevoStream never calls the bootstrapper's download
+    # path: OBS is staged by our own scripts. No fixed version exists.
+    "RUSTSEC-2026-0245",
+    # quick-xml: denial of service while parsing hostile XML. Build-time only;
+    # it reads the protocol descriptions shipped inside xcb and wayland crates.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+]
