@@ -27,11 +27,6 @@ const PICKER_GAP: f32 = 4.0;
 const ROW_HEIGHT: f32 = 22.0;
 const LIST_MAX_HEIGHT: f32 = 240.0;
 const ANCHOR_DROP: f32 = 24.0;
-const MARGIN: f32 = 8.0;
-/// Rough popup height for the viewport clamp: padding + filter row + gap +
-/// the clamped list.
-const PICKER_MAX_HEIGHT: f32 =
-    2.0 * PICKER_PADDING + ROW_HEIGHT + 2.0 * PICKER_GAP + LIST_MAX_HEIGHT;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FontPickerEvent {
@@ -134,12 +129,7 @@ impl Render for FontPickerPopup {
             return div();
         }
         let theme = self.theme;
-        let viewport = window.viewport_size();
-        let (viewport_w, viewport_h) = (f32::from(viewport.width), f32::from(viewport.height));
-        let x = (self.position.0 - 40.0)
-            .clamp(MARGIN, (viewport_w - FONT_PICKER_WIDTH - MARGIN).max(0.0));
-        let y = (self.position.1 + ANCHOR_DROP)
-            .clamp(MARGIN, (viewport_h - PICKER_MAX_HEIGHT - MARGIN).max(0.0));
+        let at = (self.position.0 - 40.0, self.position.1 + ANCHOR_DROP);
 
         self.caret.set_value(self.filter.clone());
         let filter_focused = self.filter_focused;
@@ -204,6 +194,7 @@ impl Render for FontPickerPopup {
             .flex_col()
             .gap_y(px(1.0))
             .w_full()
+            .min_h_0()
             .max_h(px(LIST_MAX_HEIGHT))
             .overflow_y_scroll()
             .scrollbar_width(px(6.));
@@ -238,6 +229,7 @@ impl Render for FontPickerPopup {
                         )))
                         .cursor_pointer()
                         .h(px(ROW_HEIGHT))
+                        .flex_none()
                         .px_2()
                         .flex()
                         .items_center()
@@ -259,7 +251,8 @@ impl Render for FontPickerPopup {
 
         let mut popup = div()
             .id("font-picker-popup")
-            .absolute()
+            .max_h(crate::components::popup::max_height(window))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .w(px(FONT_PICKER_WIDTH))
@@ -324,7 +317,7 @@ impl Render for FontPickerPopup {
                         }),
                     ),
             )
-            .child(div().absolute().left(px(x)).top(px(y)).child(popup))
+            .child(crate::components::popup::popup_at(at, popup))
     }
 }
 

@@ -15,7 +15,11 @@ use gpui::{
     SharedString, Window,
 };
 
-use crate::{actions::ColorField, theme::RevoTheme};
+use crate::{
+    actions::ColorField,
+    components::popup::{probe, Probe},
+    theme::RevoTheme,
+};
 
 /// Fixed popup geometry; the click→color math depends on these constants
 /// staying in sync with the rendered layout.
@@ -27,25 +31,8 @@ const HUE_HEIGHT: f32 = 12.0;
 const PREVIEW_HEIGHT: f32 = 20.0;
 const PRESETS_HEIGHT: f32 = 20.0;
 const BUTTONS_HEIGHT: f32 = 24.0;
-/// Total popup height (padding + SV + hue + preview + presets + buttons +
-/// the four inter-section gaps).
-pub const PICKER_HEIGHT: f32 = 2.0 * PICKER_PADDING
-    + SV_HEIGHT
-    + PICKER_GAP
-    + HUE_HEIGHT
-    + PICKER_GAP
-    + PREVIEW_HEIGHT
-    + PICKER_GAP
-    + PRESETS_HEIGHT
-    + PICKER_GAP
-    + BUTTONS_HEIGHT;
-/// Vertical offset of the saturation/value area inside the popup.
-const SV_Y_OFFSET: f32 = PICKER_PADDING;
-/// Vertical offset of the hue strip inside the popup.
-const HUE_Y_OFFSET: f32 = PICKER_PADDING + SV_HEIGHT + PICKER_GAP;
 /// The dropdown popups anchor this far below the cursor (settings parity).
 const ANCHOR_DROP: f32 = 24.0;
-const MARGIN: f32 = 8.0;
 
 /// Preset swatches shown under the SV area; the quick-action modal's
 /// recent-colors row stays the history mechanism for that field.
@@ -156,6 +143,9 @@ pub struct ColorPickerPopup {
     pub position: (f32, f32),
     /// The draft color as `#RRGGBB`.
     pub draft: String,
+    /// Painted bounds of the saturation/value area and the hue strip.
+    pub(crate) sv_bounds: Probe,
+    pub(crate) hue_bounds: Probe,
     pub theme: RevoTheme,
 }
 
@@ -166,6 +156,8 @@ impl Default for ColorPickerPopup {
             field: None,
             position: (0.0, 0.0),
             draft: "#FFFFFF".into(),
+            sv_bounds: Probe::default(),
+            hue_bounds: Probe::default(),
             theme: RevoTheme::future(),
         }
     }
@@ -248,22 +240,19 @@ impl Render for ColorPickerPopup {
             return div();
         }
         let theme = self.theme;
-        let viewport = window.viewport_size();
-        let (viewport_w, viewport_h) = (f32::from(viewport.width), f32::from(viewport.height));
-        let x =
-            (self.position.0 - 40.0).clamp(MARGIN, (viewport_w - PICKER_WIDTH - MARGIN).max(0.0));
-        let y = (self.position.1 + ANCHOR_DROP)
-            .clamp(MARGIN, (viewport_h - PICKER_HEIGHT - MARGIN).max(0.0));
+        let at = (self.position.0 - 40.0, self.position.1 + ANCHOR_DROP);
         let draft = self.draft.clone();
         let (hue, saturation, value) = hex_to_hsv(&draft);
         let sv_width = PICKER_WIDTH - 2.0 * PICKER_PADDING;
 
+        // Clicks are read against where the areas were painted: the popup may
+        // have been moved to fit into the window.
         let sv_handler = cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            let (x, y) = (this.position.0 - 40.0, this.position.1 + ANCHOR_DROP);
-            let s =
-                ((f32::from(event.position.x) - (x + PICKER_PADDING)) / sv_width).clamp(0.0, 1.0);
-            let v = 1.0
-                - ((f32::from(event.position.y) - (y + SV_Y_OFFSET)) / SV_HEIGHT).clamp(0.0, 1.0);
+            let Some(area) = this.sv_bounds.get() else {
+                return;
+            };
+            let s = ((event.position.x - area.left()) / area.size.width).clamp(0.0, 1.0);
+            let v = 1.0 - ((event.position.y - area.top()) / area.size.height).clamp(0.0, 1.0);
             if let Some(event) = this.choose(ColorPick::Sv { s, v }) {
                 cx.emit(event);
             }
@@ -271,9 +260,11 @@ impl Render for ColorPickerPopup {
         });
 
         let hue_handler = cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            let y = this.position.1 + ANCHOR_DROP;
-            let h = ((f32::from(event.position.y) - (y + HUE_Y_OFFSET)) / HUE_HEIGHT * 360.0)
-                .clamp(0.0, 359.99);
+            let Some(area) = this.hue_bounds.get() else {
+                return;
+            };
+            let across = (event.position.x - area.left()) / area.size.width;
+            let h = (across * 360.0).clamp(0.0, 359.99);
             if let Some(event) = this.choose(ColorPick::Hue { h }) {
                 cx.emit(event);
             }
@@ -293,7 +284,9 @@ impl Render for ColorPickerPopup {
             .rounded_sm()
             .border_1()
             .border_color(theme.border_strong)
+            .flex_none()
             .on_mouse_down(MouseButton::Left, sv_handler)
+            .child(probe(&self.sv_bounds))
             .child(
                 div()
                     .absolute()
@@ -360,7 +353,9 @@ impl Render for ColorPickerPopup {
             .rounded_sm()
             .border_1()
             .border_color(theme.border_strong)
-            .on_mouse_down(MouseButton::Left, hue_handler);
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, hue_handler)
+            .child(probe(&self.hue_bounds));
         for (index, (from, to)) in hue_stops.iter().enumerate() {
             strip = strip.child(
                 div()
@@ -489,7 +484,8 @@ impl Render for ColorPickerPopup {
 
         let popup = div()
             .id("color-picker-popup")
-            .absolute()
+            .max_h(crate::components::popup::max_height(window))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .w(px(PICKER_WIDTH))
@@ -549,7 +545,7 @@ impl Render for ColorPickerPopup {
                         }),
                     ),
             )
-            .child(div().absolute().left(px(x)).top(px(y)).child(popup))
+            .child(crate::components::popup::popup_at(at, popup))
     }
 }
 
@@ -601,16 +597,48 @@ mod tests {
         assert_eq!(normalize("garbage".into()), "#FFFFFF");
     }
 
-    #[test]
-    fn popup_geometry_constants_match_the_layout() {
-        // The click→color math reads these offsets; they must equal the
-        // rendered column: padding, SV, gap, hue, gap, preview, gap,
-        // presets, gap, buttons, padding.
-        assert_eq!(SV_Y_OFFSET, PICKER_PADDING);
-        assert_eq!(HUE_Y_OFFSET, PICKER_PADDING + SV_HEIGHT + PICKER_GAP);
-        assert_eq!(
-            PICKER_HEIGHT, 240.0,
-            "preview/preset/button rows shifted; re-check the math constants"
-        );
+    #[gpui::test]
+    fn clicks_pick_the_color_under_the_pointer_even_when_moved(cx: &mut gpui::TestAppContext) {
+        let (picker, cx) = cx.add_window_view(|_, _| ColorPickerPopup::default());
+        for (position, window) in [
+            ((200., 100.), (1280., 720.)),
+            ((1279., 719.), (1280., 720.)),
+            ((1., 1.), (300., 420.)),
+        ] {
+            cx.simulate_resize(gpui::size(px(window.0), px(window.1)));
+            picker.update(cx, |picker, cx| {
+                picker.open(
+                    ColorField::QuickAction {
+                        source_id: "a".into(),
+                    },
+                    "#FF0000".into(),
+                    position,
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let (area, strip) = picker.update(cx, |picker, _| {
+                (
+                    picker.sv_bounds.get().unwrap(),
+                    picker.hue_bounds.get().unwrap(),
+                )
+            });
+            assert!(area.left() >= px(0.) && area.right() <= px(window.0));
+            assert!(area.top() >= px(0.) && strip.bottom() <= px(window.1));
+            let none = gpui::Modifiers::default();
+            // A third along the strip is green.
+            let green = gpui::point(strip.left() + strip.size.width / 3., strip.center().y);
+            cx.simulate_mouse_down(green, MouseButton::Left, none);
+            picker.update(cx, |picker, _| {
+                let (hue, saturation, value) = hex_to_hsv(&picker.draft);
+                assert!((hue - 120.).abs() < 2., "{hue} at {position:?}");
+                assert!(saturation > 0.98 && value > 0.98);
+            });
+            cx.simulate_mouse_down(area.center(), MouseButton::Left, none);
+            picker.update(cx, |picker, _| {
+                let (_, saturation, value) = hex_to_hsv(&picker.draft);
+                assert!((saturation - 0.5).abs() < 0.02 && (value - 0.5).abs() < 0.02);
+            });
+        }
     }
 }

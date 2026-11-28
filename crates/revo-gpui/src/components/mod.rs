@@ -11,6 +11,7 @@ pub mod modal;
 pub mod modal_shell;
 pub mod modules;
 pub(crate) mod naming;
+pub mod popup;
 pub mod quick_modal;
 pub mod text_field;
 

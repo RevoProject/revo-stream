@@ -29,6 +29,7 @@ use crate::{
         action_button, close_x_button, modal_shell_with_body, prompt_layer, switch, ButtonKind,
         ModalConfig, ModalSize,
     },
+    components::popup,
     theme::RevoTheme,
 };
 
@@ -916,7 +917,6 @@ impl SettingsModal {
         };
         let mut popup = div()
             .id("settings-dropdown-popup")
-            .absolute()
             .flex()
             .flex_col()
             .w(px(220.))
@@ -986,16 +986,6 @@ impl SettingsModal {
                     })),
             );
         }
-        // Rows, gaps, padding, and border; opens upwards where there is no room.
-        let height = (state.options.len() as f32 * 29. + 10.).min(260.);
-        let viewport = window.viewport_size();
-        let (right, bottom) = (f32::from(viewport.width), f32::from(viewport.height));
-        let left = (state.x - 40.).clamp(8., (right - 228.).max(8.));
-        let top = if state.y + 16. + height <= bottom - 8. {
-            state.y + 16.
-        } else {
-            (state.y - 16. - height).max(8.)
-        };
         Some(
             div()
                 .absolute()
@@ -1015,7 +1005,7 @@ impl SettingsModal {
                             }),
                         ),
                 )
-                .child(div().absolute().left(px(left)).top(px(top)).child(popup))
+                .child(popup::menu_at((state.x - 40., state.y + 16.), popup))
                 .into_any_element(),
         )
     }

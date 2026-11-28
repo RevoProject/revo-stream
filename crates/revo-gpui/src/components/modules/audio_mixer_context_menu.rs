@@ -1,13 +1,8 @@
-use gpui::{div, prelude::*, px, Context, IntoElement, Render, SharedString, Window};
+use gpui::{div, prelude::*, Context, IntoElement, Render, SharedString, Window};
 
-use crate::theme::RevoTheme;
+use crate::{components::popup, theme::RevoTheme};
 
 use super::audio_mixer::MixerEvent;
-
-/// Menu size assumptions for the viewport clamp (plan §17.1).
-const MARGIN: f32 = 8.0;
-const MENU_WIDTH: f32 = 210.0;
-const MENU_HEIGHT: f32 = 96.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextMenuEntry {
@@ -111,19 +106,11 @@ impl Render for AudioMixerContextMenu {
         if self.source_id.is_none() {
             return div();
         }
-        // Plan §17.1: anchor below-right of the click, clamped so the menu
-        // never leaves the viewport (same pattern as the scenes context).
-        let viewport = window.viewport_size();
-        let x = (self.position.0 + 6.0)
-            .min(f32::from(viewport.width) - MENU_WIDTH - MARGIN)
-            .max(MARGIN);
-        let y = (self.position.1 + 8.0)
-            .min(f32::from(viewport.height) - MENU_HEIGHT - MARGIN)
-            .max(MARGIN);
         let mut menu = div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
+            .id("mixer-context-popup")
+            .occlude()
+            .max_h(popup::max_height(window))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
@@ -162,7 +149,7 @@ impl Render for AudioMixerContextMenu {
         }
         div()
             .absolute()
-            .size_full()
+            .inset_0()
             .child(
                 div()
                     .id("mixer-context-overlay")
@@ -176,7 +163,11 @@ impl Render for AudioMixerContextMenu {
                         cx.notify();
                     })),
             )
-            .child(menu)
+            // Plan §17.1: below and right of the click.
+            .child(popup::menu_at(
+                (self.position.0 + 6.0, self.position.1 + 8.0),
+                menu,
+            ))
     }
 }
 

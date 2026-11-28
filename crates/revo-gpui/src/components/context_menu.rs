@@ -12,13 +12,12 @@ use revo_core::service::MoveDirection;
 
 use crate::{
     actions::{ContextMenuAction, ContextMenuTarget},
+    components::popup,
     theme::RevoTheme,
 };
 
 pub const CONTEXT_MENU_WIDTH_PX: f32 = 180.0;
 pub const CONTEXT_MENU_ROW_HEIGHT_PX: f32 = 26.0;
-pub const CONTEXT_MENU_PADDING_PX: f32 = 8.0;
-pub const CONTEXT_MENU_MARGIN_PX: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContextMenuEvent {
@@ -123,22 +122,6 @@ fn move_children() -> Vec<(ContextMenuAction, String)> {
     ]
 }
 
-/// Keeps the menu inside the window: shifts left/up when the cursor sits too
-/// close to the right/bottom edge and never enters the margin band.
-pub fn clamp_position(
-    position: (f32, f32),
-    viewport: (f32, f32),
-    entry_count: usize,
-) -> (f32, f32) {
-    let height = entry_count as f32 * CONTEXT_MENU_ROW_HEIGHT_PX + CONTEXT_MENU_PADDING_PX * 2.0;
-    let max_x = (viewport.0 - CONTEXT_MENU_WIDTH_PX - CONTEXT_MENU_MARGIN_PX).max(0.0);
-    let max_y = (viewport.1 - height - CONTEXT_MENU_MARGIN_PX).max(0.0);
-    (
-        position.0.clamp(CONTEXT_MENU_MARGIN_PX, max_x),
-        position.1.clamp(CONTEXT_MENU_MARGIN_PX, max_y),
-    )
-}
-
 pub struct WorkspaceContextMenu {
     pub open: bool,
     pub target: Option<ContextMenuTarget>,
@@ -150,6 +133,9 @@ pub struct WorkspaceContextMenu {
     /// Zero-based index of the submenu row inside the menu, for flyout
     /// positioning.
     pub submenu_index: usize,
+    /// Painted bounds of the menu and of its submenu row, for the flyout.
+    pub(crate) menu_bounds: popup::Probe,
+    pub(crate) submenu_bounds: popup::Probe,
     /// Inline remove confirmation (OBS-style safety prompt).
     pub confirm_remove: bool,
     pub theme: RevoTheme,
@@ -164,6 +150,8 @@ impl Default for WorkspaceContextMenu {
             selected_index: None,
             submenu_open: false,
             submenu_index: 0,
+            menu_bounds: popup::Probe::default(),
+            submenu_bounds: popup::Probe::default(),
             confirm_remove: false,
             theme: RevoTheme::future(),
         }
@@ -244,18 +232,6 @@ impl Render for WorkspaceContextMenu {
             return div();
         }
         let rows = entries(&target);
-        let submenu_row = rows
-            .iter()
-            .position(|entry| matches!(entry, MenuEntry::Submenu { .. }));
-        let (x, y) = clamp_position(
-            self.position,
-            {
-                let size = window.viewport_size();
-                (f32::from(size.width), f32::from(size.height))
-            },
-            rows.len() + if self.confirm_remove { 3 } else { 0 },
-        );
-
         // Row geometry is fixed so the flyout can align to the submenu row
         // precisely; hover/click live on the stateful row itself.
         let row_base = |id: String| {
@@ -263,6 +239,7 @@ impl Render for WorkspaceContextMenu {
                 .id(SharedString::from(id))
                 .cursor_pointer()
                 .h(px(CONTEXT_MENU_ROW_HEIGHT_PX))
+                .flex_none()
                 .px_2()
                 .flex()
                 .items_center()
@@ -271,7 +248,9 @@ impl Render for WorkspaceContextMenu {
 
         let mut menu = div()
             .id("context-menu-popup")
-            .absolute()
+            .relative()
+            .max_h(popup::max_height(window))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .w(px(CONTEXT_MENU_WIDTH_PX))
@@ -416,6 +395,8 @@ impl Render for WorkspaceContextMenu {
                                 .justify_between()
                                 .child(label)
                                 .child("▸")
+                                .relative()
+                                .child(popup::probe(&self.submenu_bounds))
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                     if *hovered {
                                         // Hover opens the cascading flyout next
@@ -442,12 +423,16 @@ impl Render for WorkspaceContextMenu {
         }
 
         // The cascading flyout: a second panel beside the parent menu.
-        let flyout = if self.submenu_open && !self.confirm_remove {
-            let flyout_index = submenu_row.unwrap_or(0);
+        let parent = self.menu_bounds.get().zip(self.submenu_bounds.get());
+        let flyout = if let Some((parent, row)) =
+            parent.filter(|_| self.submenu_open && !self.confirm_remove)
+        {
             let children = move_children();
             let mut flyout = div()
                 .id("context-menu-flyout")
-                .absolute()
+                .debug_selector(|| "context-menu-flyout".into())
+                .max_h(popup::max_height(window))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .w(px(CONTEXT_MENU_WIDTH_PX))
@@ -470,6 +455,7 @@ impl Render for WorkspaceContextMenu {
                         )))
                         .cursor_pointer()
                         .h(px(CONTEXT_MENU_ROW_HEIGHT_PX))
+                        .flex_none()
                         .px_2()
                         .flex()
                         .items_center()
@@ -497,20 +483,16 @@ impl Render for WorkspaceContextMenu {
                         })),
                 );
             }
-            Some(
-                div()
-                    .absolute()
-                    .left(px(x + CONTEXT_MENU_WIDTH_PX + 2.0))
-                    .top(px(y + flyout_index as f32 * CONTEXT_MENU_ROW_HEIGHT_PX))
-                    .child(flyout),
-            )
+            let window_width = f32::from(window.viewport_size().width);
+            let at = popup::beside(parent, row.top(), CONTEXT_MENU_WIDTH_PX, window_width);
+            Some(popup::popup_at(at, flyout))
         } else {
             None
         };
 
         let mut root = div()
             .absolute()
-            .size_full()
+            .inset_0()
             .child(
                 div()
                     .id("workspace-context-overlay")
@@ -538,7 +520,13 @@ impl Render for WorkspaceContextMenu {
                         }),
                     ),
             )
-            .child(div().absolute().left(px(x)).top(px(y)).child(menu));
+            .child(popup::menu_at(
+                self.position,
+                div()
+                    .relative()
+                    .child(menu)
+                    .child(popup::probe(&self.menu_bounds)),
+            ));
         if let Some(flyout) = flyout {
             root = root.child(flyout);
         }
@@ -650,24 +638,51 @@ mod tests {
         );
     }
 
-    #[test]
-    fn clamp_position_keeps_the_menu_inside_the_window() {
-        assert_eq!(clamp_position((2.0, 2.0), (1280.0, 720.0), 5), (8.0, 8.0));
-        assert_eq!(
-            clamp_position((10.0, 10.0), (1280.0, 720.0), 5),
-            (10.0, 10.0)
-        );
-        assert_eq!(
-            clamp_position((1200.0, 700.0), (1280.0, 720.0), 5),
-            (
-                1280.0 - CONTEXT_MENU_WIDTH_PX - CONTEXT_MENU_MARGIN_PX,
-                720.0
-                    - (5.0 * CONTEXT_MENU_ROW_HEIGHT_PX + CONTEXT_MENU_PADDING_PX * 2.0)
-                    - CONTEXT_MENU_MARGIN_PX
-            )
-        );
+    /// Opens the menu at each corner and checks that all of it, and of its
+    /// submenu, was painted inside the window.
+    #[gpui::test]
+    fn every_part_stays_inside_the_window(cx: &mut gpui::TestAppContext) {
+        let (menu, cx) = cx.add_window_view(|_, _| WorkspaceContextMenu::default());
+        for (width, height) in [(1280., 720.), (420., 260.), (200., 120.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            for position in [
+                (1., 1.),
+                (width - 1., 1.),
+                (1., height - 1.),
+                (width - 1., height - 1.),
+                (width / 2., height / 2.),
+            ] {
+                menu.update(cx, |menu, cx| {
+                    menu.open_menu(source_target(true, false), position);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                menu.update(cx, |menu, cx| {
+                    menu.submenu_open = true;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                menu.update(cx, |menu, _| {
+                    let bounds = menu.menu_bounds.get().expect("painted");
+                    assert!(
+                        bounds.left() >= px(0.)
+                            && bounds.top() >= px(0.)
+                            && bounds.right() <= px(width)
+                            && bounds.bottom() <= px(height),
+                        "{position:?} in {width}x{height}: {bounds:?}"
+                    );
+                });
+                let flyout = cx.debug_bounds("context-menu-flyout").expect("flyout");
+                assert!(
+                    flyout.left() >= px(0.)
+                        && flyout.top() >= px(0.)
+                        && flyout.right() <= px(width)
+                        && flyout.bottom() <= px(height),
+                    "flyout, {position:?} in {width}x{height}: {flyout:?}"
+                );
+            }
+        }
     }
-
     #[test]
     fn choose_and_dismiss_close_and_emit_once() {
         let mut menu = WorkspaceContextMenu::default();
