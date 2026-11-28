@@ -1,0 +1,430 @@
+# Raport maintenance: RevoStream, 28.11.2026
+
+Gałąź `feature/gpui-rewrite`, commit bazowy `cae74c3`, wersja `0.5.0-pre1`.
+
+## Zakres i metoda
+
+Raport powstał przez **statyczną lekturę kodu**. Objęła ona głównie IPC i transport, proces `revo-engine`,
+`revo-backend` (preview, nagrywanie, stream, browser, ustawienia, logi), klienta silnika w `revo-gpui`,
+workflow release i skrypty pakujące Linuksa.
+
+Nie wykonano:
+
+- testów, `cargo check`, clippy, `cargo audit` i profilowania; nie ma tu zmierzonych liczb, a wartości są wyliczone z kodu,
+- pełnej lektury `source_ops.rs`, `sources/helpers.rs`, widoków GPUI i adaptera `src-tauri`,
+- przeglądu niezacommitowanych zmian w `settings_modal.rs` i `settings_state.rs`,
+- weryfikacji na Windows i macOS.
+
+**Priorytety:** P0 = przed wydaniem, P1 = najbliższa iteracja, P2 = planowo, P3 = porządki.
+
+**Pewność:** `[K]` = wynika wprost z przeczytanego kodu. `[W]` = wniosek zależny od zachowania
+libobs/GPUI/systemu, wymaga potwierdzenia w działaniu.
+
+Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/revo-core/src/`,
+`gpui/` = `crates/revo-gpui/src/`.
+
+## Najpierw do zrobienia
+
+| # | Punkt | Skutek |
+|---|---|---|
+| 1 | STAB-01 | utrata lub uszkodzenie nagrania po awarii UI |
+| 2 | STAB-02 | zakończenie silnika (i transmisji) przez krótki timeout odczytu |
+| 3 | STAB-03 | uszkodzony profil zastąpiony domyślnym, utrata klucza streamu |
+| 4 | SEC-01, SEC-02 | przejęcie połączenia UI z silnikiem przez lokalny proces |
+| 5 | PERF-01 | prawdopodobny nieograniczony wzrost pamięci GPU przez podgląd |
+| 6 | STAB-04 | UI pokazuje LIVE/REC po zerwaniu wyjścia |
+
+---
+
+## 1. Stabilność
+
+### STAB-01 (P0) [K/W] Brak kontrolowanego zamknięcia po rozłączeniu UI — PATCHED
+- **PATCHED:** każda ścieżka wyjścia pętli i SIGTERM/SIGINT/SIGHUP zamykają backend; sprawdzone na OBS 32.1.2 (Linux): po zerwaniu gniazda i po SIGTERM MP4 się odtwarza. Nie objęte: twarda awaria samego silnika (format odporny na awarie) i ponowne połączenie UI (STAB-07).
+- **Gdzie:** `backend/engine.rs` (`serve_connection`), `backend/bin/revo-engine.rs:102-106`
+- **Problem:** po EOF pętla kończy się bez `backend.shutdown()`. W crate nie ma `Drop` dla `ObsBackendRuntime`
+  ani `ObsRuntime` [K]. Po awarii UI proces wychodzi z aktywnymi wyjściami, więc MP4 może nie zostać sfinalizowany [W].
+- **Naprawa:** wywołać idempotentne `shutdown()` na każdej ścieżce wyjścia; obsłużyć SIGTERM. Domyślnie
+  nagrywać do MKV lub hybrid/fragmented MP4. Rozważyć okno na ponowne połączenie UI podczas transmisji.
+- **Kryterium:** po `kill -9` UI podczas nagrywania plik się odtwarza.
+
+### STAB-02 (P0) [K] Timeout 150 ms może zakończyć sesję albo rozsynchronizować protokół
+- **Gdzie:** `backend/engine.rs` (`read_request`), `gpui/services/engine.rs:186-205`
+- **Problem:** timeout podglądu obejmuje też `read_exact`. Przerwa w trakcie *payloadu* daje `Ok(None)`, czyli
+  rozłączenie. Timeout po odczytaniu 1-3 bajtów *nagłówka* gubi te bajty i kolejny odczyt jest przesunięty.
+  Klient ma ten sam problem z nagłówkiem.
+- **Naprawa:** trwały bufor odczytu i inkrementalny parser; timeout oznacza tylko „brak pełnej ramki".
+- **Kryterium:** test wysyłający ramkę po 1 bajcie co 200 ms.
+
+### STAB-03 (P0) [K] Nieatomowy zapis i nadpisanie uszkodzonych ustawień — PATCHED
+- **PATCHED:** atomowy zapis, `.bak` ostatniego poprawnego profilu, uszkodzony plik zachowany jako `.corrupt-<czas>`. Nie objęte: powiadomienie w UI (jest wpis w logu).
+- **Gdzie:** `backend/settings/core.rs:104-146,256-269`, `core/settings.rs:248-256`
+- **Problem:** `fs::write` obcina plik przed zapisem. Błędny JSON daje ustawienia domyślne, które
+  `load_settings_from_paths` **od razu zapisuje** na oryginał. Przepada m.in. `stream_key`. Sam odczyt ustawień wykonuje dwa zapisy.
+- **Naprawa:** wspólny `atomic_write` (plik tymczasowy w tym samym katalogu, `sync_all`, `rename`); kopia `.bak`;
+  uszkodzony plik przenieść do `.corrupt-<czas>` i powiadomić użytkownika. Zapisywać tylko przy zmianie.
+- **Dotyczy też:** profili pluginów, kolekcji scen, motywów, `global.ini`.
+
+### STAB-04 (P0) [K] Stan LIVE/REC to „wskaźnik niepusty"
+- **Gdzie:** `backend/obs_service.rs:377-378`
+- **Problem:** snapshot nie sprawdza `obs_output_active`. Po zerwaniu RTMP lub zapełnieniu dysku UI nadal
+  pokaże aktywność, a ponowny start zwróci „already active" (`streaming.rs:5`, `recording.rs:5`).
+- **Naprawa:** sygnały `stop`, `reconnect`, `reconnect_success` i automat stanów
+  Starting/Active/Reconnecting/Stopping/Failed; kod i komunikat błędu w snapshotcie.
+
+### STAB-05 (P0) [K/W] Na Linux/macOS stop nie czeka na zatrzymanie wyjścia — PATCHED
+- **PATCHED:** oczekiwanie do 10 s na wyjście, potem `force_stop` i 2 s; limity UI 30/40 s. Ścieżka `force_stop` i Windows/macOS niesprawdzone w działaniu.
+- **Gdzie:** `backend/runtime/helpers.rs:19-63`
+- **Problem:** `wait_output_stopped` poza Windows jest puste [K]. Po `obs_output_stop` od razu następuje
+  `release`, co może wymusić zatrzymanie i uciąć końcówkę [W]. UI ponadto zabija silnik po 3 s (`gpui/services/engine.rs:433-449`).
+- **Naprawa:** czekać na sygnał `stop` z limitem (np. 10-30 s), potem `force_stop`. Limit UI musi być dłuższy od limitu silnika.
+
+### STAB-06 (P0) [K] Panika na bajcie NUL w ścieżce lub URL — PATCHED
+- **PATCHED:** wartości użytkownika bez `unwrap`; start nagrania/streamu odrzuca NUL z komunikatem.
+- **Gdzie:** `backend/runtime/encoders.rs:329,380,451,455`
+- **Problem:** `CString::new(wartość_użytkownika).unwrap()`. JSON dopuszcza `\u0000`, `trim` go nie usuwa; panika kończy silnik.
+- **Naprawa:** zwracać `Result`, a literały zamienić na `c"..."`. Przejrzeć pozostałe `unwrap` w `encoders.rs`
+  (64 trafienia `unwrap/expect/panic!`, w większości stałe literały) i `helpers.rs`.
+
+### STAB-07 (P1) [K] Awaria silnika jest nieodwracalna w danej sesji
+- **Gdzie:** `gpui/services/mod.rs:104-108`, `core/service.rs:603-625`
+- **Problem:** błąd startu to `expect` w workerze, więc kolejne wywołania dostają tylko `Disconnected` (komentarz
+  o zachowaniu komunikatu jest nieprawdziwy). Brak supervisora i reconnectu; jedna panika kończy worker.
+- **Naprawa:** fabryka zwracająca `Result`, `catch_unwind` na granicy żądania, restart z backoffem i limitem,
+  odtworzenie scen, ekran „silnik zatrzymany, uruchom ponownie".
+
+### STAB-08 (P1) [K] Możliwy deadlock obu procesów przy dużym żądaniu
+- **Gdzie:** `backend/engine.rs` (`send_preview_frame`), `gpui/services/engine.rs:150-172`
+- **Problem:** silnik wypycha ramki blokująco, a UI czyta tylko w trakcie własnych żądań. Jeśli silnik stoi
+  w `write_all`, a UI wysyła żądanie większe niż bufor gniazda, obie strony czekają. Brak write timeout.
+- **Naprawa:** osobny wątek czytający w UI, kanał zapisu w silniku z newest-wins dla podglądu i `set_write_timeout`.
+  Alternatywnie ramki tylko na żądanie (zob. PERF-03).
+
+### STAB-09 (P1) [K] Canvas 8K zrywa połączenie
+- **Gdzie:** `core/ipc.rs:43,103`, `backend/runtime/preview.rs:271`, `gpui/services/engine.rs:410`
+- **Problem:** 7680x4320 RGBA to ok. 127 MiB przy limicie 64 MiB. Koder nie sprawdza limitu, klient odrzuca ramkę i zamyka strumień.
+- **Naprawa:** skalować podgląd do rozmiaru widoku; `encode_preview_frame` powinien zwracać `Result`.
+
+### STAB-10 (P1) [K] Limit 10 s traktuje wolną operację jak utratę silnika
+- **Gdzie:** `gpui/services/engine.rs:43,247-281`
+- **Problem:** `StartObs` (ładowanie modułów), otwarcie przeglądarki (do 15 s) i RPC (15 s) mogą go przekroczyć. Strumień
+  pozostaje otwarty, a komendy nie mają id. Spóźniony snapshot może więc potwierdzić *następną* komendę.
+- **Naprawa:** `request_id` w każdej komendzie i odpowiedzi, limity per operacja, odróżnić `Timeout` od `Disconnected`.
+
+### STAB-11 (P1) [K] Błędy komend są gubione
+- **Gdzie:** `backend/obs_service.rs:321-329`, `core/service.rs:606-608`, `gpui/app.rs:1735-1747`, `backend/engine.rs`
+- **Problem:** `execute` zawsze zwraca `Ok(())`, `Dispatch` ignoruje wynik, kolejka OBS ma 8 miejsc i `QueueFull`
+  porzuca komendę. Kolejna udana operacja czyści `last_error`. Błąd w `SourceFilters` jest zwracany jako pusta lista.
+- **Naprawa:** skorelowany wynik każdej komendy; retry lub koalescencja suwaków; start/stop nie może zostać cicho porzucony.
+
+### STAB-12 (P1) [K] Podgląd może zwrócić klatkę innego źródła
+- **Gdzie:** `backend/runtime/preview.rs:308-316,376-380`
+- **Problem:** zrzut pojedynczego źródła trafia do wspólnego `last_preview_frame`. Freeze sceny może go pokazać,
+  a nieudany zrzut źródła może zwrócić klatkę sceny. To także ryzyko prywatności.
+- **Naprawa:** osobny cache dla programu i dla każdego źródła; publikować w cache sceny tylko przy `capture_scene_output`.
+
+### STAB-13 (P1) [K] Import kolekcji niszczy obecną przed walidacją
+- **Gdzie:** `backend/scenes/collection_io.rs:510-520`
+- **Problem:** po sprawdzeniu, że tablica `scenes` nie jest pusta, następuje `reset_scenes`. Błąd później zostawia częściowy stan.
+- **Naprawa:** pełna walidacja i budowa planu, eksport kopii, podmiana, rollback.
+
+### STAB-14 (P1) [K/W] Brak autozapisu scen na ścieżce GPUI — PATCHED
+- **PATCHED:** autozapis w silniku (2 s debounce, atomowy) i odtwarzanie przy starcie, wraz z widocznością, głośnością, mute, obrotem i kadrowaniem. Niepełne odtworzenie zachowuje oryginał jako `.unrestored-<czas>`. Nie objęte: blokady scen/źródeł i rotacja kopii.
+- **Gdzie:** `backend/scenes/collection_io.rs:307`, `src-tauri/src/lib.rs:389`
+- **Problem:** jedyny znaleziony wywołujący `autosave_scene_collection` jest w Tauri [K]. Utrata scen po restarcie
+  GPUI wymaga potwierdzenia w działaniu [W].
+- **Naprawa:** autozapis w silniku z debounce, atomowy, z rotacją kopii, i odtwarzanie przy `StartObs`.
+
+### STAB-15 (P1) [K] Sesje przeglądarki blokują cały silnik
+- **Gdzie:** `backend/sources/browser_interact.rs:132-204,590-731`
+- **Problem:** globalny mutex mapy jest trzymany podczas RPC (do 15 s) i `sleep(900 ms)`. `touch` z wątku IPC czeka
+  na ten sam mutex. `close_session` może blokować do 15 s.
+- **Naprawa:** klonować `Arc<InteractSession>` i zwalniać mapę przed I/O; aktor na sesję; limity connect/write.
+
+### STAB-16 (P1) [K] Nieskończona nawigacja po zmianie URL
+- **Gdzie:** `backend/sources/browser.rs:372-378`, `browser_interact.rs:251,701`
+- **Problem:** `page_url` jest niemutowalne, a `navigate_session` go nie aktualizuje. Porównanie pozostaje różne, więc strona ładuje się w każdym cyklu.
+- **Naprawa:** `page_url` pod mutexem, aktualizowane po sukcesie. Użyć `validate_url` i zdarzenia load zamiast `sleep`.
+
+### STAB-17 (P1) [K] Procesy Chromium po nieudanym starcie
+- **Gdzie:** `backend/sources/browser_interact.rs:536-541`
+- **Problem:** przy timeoutcie jest tylko `child.kill()`, bez `wait()` i bez zabicia grupy: zombie i procesy potomne.
+  `reap_idle` działa wyłącznie przy kolejnym `ensure_session`.
+- **Naprawa:** opakować dziecko w `InteractProcess` zaraz po `spawn`, czyścić okresowo, na Windows użyć Job Object.
+
+### STAB-18 (P1) [K] Osierocony silnik czekający na `accept`
+- **Gdzie:** `backend/bin/revo-engine.rs:74`
+- **Naprawa:** limit czasu accept (np. 15 s) i powiązanie życia z rodzicem (`PR_SET_PDEATHSIG` lub pipe, Job Object).
+
+### STAB-19 (P2) [K/W] Mierniki audio prawdopodobnie zawsze pokazują 0
+- **Gdzie:** `backend/devices/levels.rs:202-210`
+- **Problem:** maksimum startuje od `0.0` i jest traktowane liniowo [K]; `obs_volmeter` przekazuje dB, zwykle <= 0 [W].
+- **Naprawa:** start od `-inf`, mapowanie zakresu dB (np. -60..0) na procenty, test jednostkowy.
+
+### STAB-20 (P2) [K] Stan adaptera rozjeżdża się z libobs
+- **Gdzie:** `backend/obs_service.rs:600-626,706-715`
+- **Problem:** gałąź `SetSourceVolume` nie aktualizuje `source_volumes`; mute jest zmieniane przed wynikiem operacji;
+  `SetActivePluginProfile` nie wywołuje trwałego `plugin_profile_set_active`; blokady są tylko w pamięci.
+- **Naprawa:** czytać głośność i mute z libobs, zmieniać stan po sukcesie, utrwalać resztę.
+
+### STAB-21 (P2) [K] Błędny fallback FFmpeg i retry streamu
+- **Gdzie:** `backend/runtime/streaming.rs:21-25,52-81`, `encoders.rs:335-340,512`
+- **Problem:** fallback wymusza protokół `rtmp` także dla innych schematów, a `split_rtmp_url` dzieli po ostatnim `/`
+  (klucz zawierający `/` zostanie źle rozdzielony). Nagrywanie ustawia format `mp4` niezależnie od rozszerzenia.
+- **Naprawa:** przekazywać serwer i klucz jako osobne pola; wybierać kontener z rozszerzenia; walidować schemat.
+
+### STAB-22 (P2) [K] Nagranie może nadpisać plik
+- **Gdzie:** `backend/runtime/helpers.rs:182-207`
+- **Problem:** po wyczerpaniu 999 nazw zwracana jest istniejąca ścieżka; między `exists()` a otwarciem jest wyścig.
+- **Naprawa:** zwrócić błąd, dodać sekundy do nazwy. Sprawdzać wolne miejsce przed startem i w trakcie.
+
+### STAB-23 (P2) [K] Wyciek `obs_data` na ścieżkach błędu
+- **Gdzie:** `backend/scenes/collection_io.rs:351-366`
+- **Problem:** `?` po utworzeniu `doc`, `sources`, `scene_order` pomija release.
+- **Naprawa:** wrappery RAII dla `obs_data`, array, source, output, encoder i service; ograniczą też powtarzalny unsafe.
+
+### STAB-24 (P2) [K] `unsafe impl Send + Sync` dla `ObsRuntime`
+- **Gdzie:** `backend/lib.rs:175-178`
+- **Problem:** komentarz opiera bezpieczeństwo na mutexie, ale silnik używa `ObsRuntime` bez niego (bezpiecznie dzięki jednemu wątkowi).
+- **Naprawa:** usunąć `Sync`, jeśli Tauri na to pozwoli; dodać `SAFETY:` i clippy `undocumented_unsafe_blocks`.
+
+### STAB-25 (P3) [K] Możliwa panika parsera chunked HTTP
+- **Gdzie:** `backend/sources/browser_interact.rs:382-396`
+- **Problem:** indeksowanie `&str` bajtami może trafić poza granicę UTF-8 (a `start` poza koniec). Panika pod mutexem zatruwa go.
+- **Naprawa:** operować na `&[u8]` albo odczytać endpoint z pliku `DevToolsActivePort`.
+
+---
+
+## 2. Zabezpieczenia
+
+### SEC-01 (P0) [K] Brak uwierzytelniania IPC
+- **Gdzie:** `core/transport.rs:173-200`, `backend/bin/revo-engine.rs:74`
+- **Problem:** silnik ufa pierwszemu klientowi. Na TCP (Windows) może nim być dowolny lokalny proces, który zna port.
+  Pierwszy snapshot zawiera `AppSettings` z `stream_key`, a komendy Export/Import przyjmują dowolne ścieżki.
+- **Naprawa:** losowy token 256-bit przekazany przez odziedziczony pipe, handshake przed pierwszym snapshotem (także
+  silnik wobec UI), `SO_PEERCRED`/`getpeereid` na Unix. Na Windows docelowo named pipe z ACL użytkownika.
+
+### SEC-02 (P0) [K/W] Przewidywalny plik endpointu w `/tmp`
+- **Gdzie:** `gpui/services/engine.rs:483-500,784-820`, `core/transport.rs:204-220`
+- **Problem:** nazwa zależy tylko od PID, błąd `remove_file` jest ignorowany, a UI czyta plik bez sprawdzenia właściciela.
+  Inny użytkownik może go podłożyć (sticky bit uniemożliwi usunięcie), a UI połączy się z fałszywym silnikiem i prześle mu ustawienia.
+- **Naprawa:** endpoint i gniazdo w `$XDG_RUNTIME_DIR/revo-stream` (0700), plik 0600, `create_new`, walidacja właściciela,
+  przerwać start przy nieudanym usunięciu. Najprościej: `socketpair` dziedziczony przez dziecko.
+
+### SEC-03 (P0) [K] Brak limitu alokacji po stronie silnika
+- **Gdzie:** `backend/engine.rs` (`read_request`)
+- **Problem:** długość u32 powoduje `vec![0; len]` (do ok. 4 GiB) **przed** kontrolą w `decode_frame`. Klient sprawdza limit poprawnie.
+- **Naprawa:** sprawdzić `MAX_FRAME_BYTES` przed alokacją (dla żądań UI wystarczy mniejszy limit). Dodać fuzzing dekoderów.
+
+### SEC-04 (P0) [K] Szeroko otwarty Chrome DevTools
+- **Gdzie:** `backend/sources/browser_interact.rs:467-491`
+- **Problem:** `--remote-allow-origins=*` wyłącza ochronę Origin, a port TCP nie ma uwierzytelniania. Profil z cookies
+  leży w przewidywalnym katalogu `/tmp` zależnym od id źródła.
+- **Naprawa:** `--remote-debugging-pipe`; do tego czasu usunąć `*`. Profil w prywatnym katalogu danych (0700).
+
+### SEC-05 (P0) [K] Sekrety jawnym tekstem
+- **Gdzie:** `backend/settings/core.rs`, `settings/profile_obs.rs:5-8`, `runtime/init.rs:172-210`
+- **Problem:** klucz streamu i hasło websocket są w JSON bez jawnie ustawionych uprawnień (zwykle 0644), w dwóch kopiach.
+  Eksport profilu domyślnie zawiera klucz.
+- **Naprawa:** systemowy magazyn (Secret Service, Keychain, Credential Manager), fallback 0600; eksport bez klucza
+  domyślnie; typ `Secret` z maskowanym `Debug` i zerowaniem pamięci.
+
+### SEC-06 (P1) [K] Klucz krąży w każdym snapshotcie
+- **Gdzie:** `core/service.rs:286`, `backend/obs_service.rs:406`
+- **Naprawa:** w snapshotcie tylko `has_stream_key`; ustawienia osobnym żądaniem, sekret write-only z „Pokaż" na żądanie.
+
+### SEC-07 (P1) [K] Redakcja logów nie obejmuje treści
+- **Gdzie:** `backend/logging/debug.rs:10-51`, `obs_logger.rs:386-394`, `browser.rs:433`
+- **Problem:** maskowane są tylko nazwy pól. Komunikaty libobs (także na stderr) i URL strony z tokenem w query trafiają do logu bez zmian.
+- **Naprawa:** usuwać userinfo, query i znane wartości sekretów; pliki 0600.
+
+### SEC-08 (P1) [K] Root OBS i silnik z niezaufanych lokalizacji
+- **Gdzie:** `backend/settings/core.rs:331-381`, `gpui/services/engine.rs:823-845`
+- **Problem:** fallback przeszukuje przodków CWD oraz ścieżkę `CARGO_MANIFEST_DIR` maszyny budującej, także w release.
+  Z rootu ładowane są biblioteki natywne; podobnie `REVO_ENGINE_BIN` i `REVO_ROOT`.
+- **Naprawa:** fallbacki CWD/manifest tylko w `debug_assertions`; w release ścieżki względem pliku wykonywalnego, override tylko jawnie.
+
+### SEC-09 (P1) [K] Natywne pluginy bez weryfikacji
+- **Gdzie:** `backend/runtime/init.rs:575-656`
+- **Problem:** `.so/.dll/.dylib` działają z pełnymi prawami silnika; blokada jest po nazwie, a zakres katalogu sprawdza
+  tekstowe `starts_with`. Domyślnie bez pliku profilu włączone są wszystkie (`plugins_profiles.rs:119`).
+- **Naprawa:** nowe pluginy domyślnie wyłączone i zatwierdzane po SHA-256; `Path::starts_with` po canonicalize;
+  odmowa dla katalogów zapisywalnych przez innych. Po awarii tryb safe-mode.
+
+### SEC-10 (P1) [K] Mylące ustawienie obs-websocket
+- **Gdzie:** `backend/runtime/init.rs:172-210,459,556-573`
+- **Problem:** moduł jest zawsze blokowany, ale włączenie opcji zapisuje hasło, a puste hasło daje `AuthRequired=false`.
+- **Naprawa:** ukryć opcję i nie pisać pliku; jeśli wróci, wymagać silnego hasła i loopback.
+
+### SEC-11 (P1) [K] Pliki tymczasowe o stałej nazwie
+- **Gdzie:** `backend/runtime/preview.rs:28-50,89-93`, `core/transport.rs:65,133`
+- **Problem:** `/tmp/revostream/graphic_planner_init.json` jest pisany i czytany bez ochrony przed symlinkiem.
+  `bind` usuwa *dowolny* istniejący plik spod `--socket`.
+- **Naprawa:** prywatny katalog runtime; usuwać tylko gniazdo należące do bieżącego użytkownika.
+
+### SEC-12 (P1) [K] Importy bez limitów
+- **Gdzie:** `backend/obs_service.rs:720-766`, `settings/themes.rs:349-454`
+- **Problem:** pliki czytane w całości; w `.revotheme` brak limitu rozpakowania (zip bomb). Import profilu może
+  podmienić URL streamu i `record_path` bez podglądu zmian.
+- **Naprawa:** limit pliku, wpisów i bajtów (`Read::take`); ekran różnic dla URL, ścieżek, custom JS i źródeł.
+
+### SEC-13 (P1) [K] Custom JS i URL z importowanych scen
+- **Gdzie:** `backend/sources/browser_interact.rs:210-242`, `browser.rs:105`
+- **Problem:** importowana kolekcja może zawierać URL i JS. HTTP(S) obejmuje też localhost i LAN.
+- **Naprawa:** po imporcie źródła web wyłączone do zatwierdzenia; ostrzeżenie dla adresów prywatnych; nie wyłączać sandboxa Chromium.
+
+### SEC-14 (P1) [K] Łańcuch dostaw CI
+- **Gdzie:** `.github/workflows/release.yml`, `dco.yml:16`, `scripts/linux/package-gpui-bundles.sh:323`, `scripts/linux/build-obs.sh`
+- **Problem:** akcje na tagach, a `tim-actions/dco@master` z tokenem i `pull-requests: write`. `GITHUB_TOKEN` jest w env
+  całego release, więc widzą go wszystkie skrypty. `appimagetool` z `continuous` bez sumy; OBS po tagu, nie po commicie.
+  Rust `stable` bez pinu; `cargo fetch` na Windows bez `--locked`.
+- **Naprawa:** pin SHA akcji i narzędzi, token per krok, `rust-toolchain.toml`, `--locked`, weryfikacja commitu OBS, Dependabot/Renovate.
+
+### SEC-15 (P1) [K] Brak automatycznego audytu zależności
+- **Problem:** w workflow i katalogu głównym nie ma `cargo-deny`/`cargo-audit`; jest pięć osobnych lockfile'ów (4x Cargo, 1x pnpm).
+- **Naprawa:** audyt wszystkich lockfile'ów w PR i co tydzień, polityka licencji i źródeł, SBOM. Aktualny stan CVE **nie był sprawdzany**.
+
+### SEC-16 (P2) [K/W] Niepełna weryfikowalność wydań
+- **Gdzie:** `.github/workflows/release.yml` (job release dla tagów)
+- **Problem:** publikowane są sumy tylko dla Linuksa; w przeczytanych krokach nie widać podpisu Windows ani attestacji.
+- **Naprawa:** sumy i podpisy wszystkich plików, GitHub attestations, Authenticode, notaryzacja macOS.
+
+### SEC-17 (P2) [K] Lokalny `.env` z tokenem
+- **Problem:** zawiera `GITHUB_TOKEN` i ma tryb 0644. Plik jest ignorowany przez Git i nie znaleziono go w historii
+  (wartości nie odczytywano).
+- **Naprawa:** `chmod 600 .env` albo `gh auth`/keyring; token o minimalnym zakresie. Dodać skan sekretów w CI.
+
+---
+
+## 3. Wydajność
+
+### PERF-01 (P0) [K/W] Prawdopodobny wyciek tekstur podglądu
+- **Gdzie:** `gpui/services/mod.rs:28-40`, `gpui/app.rs:1645-1655`, `gpui/windows/preview.rs:134`
+- **Problem:** każda klatka tworzy `RenderImage` z nowym ID, a `revo-gpui` nigdzie nie wywołuje `Window::drop_image` [K].
+  Atlas GPUI 0.2.2 usuwa wpis przez jawne `remove`, więc tekstury mogą narastać [W]. Skala: 1080p = 7,9 MiB na klatkę;
+  przy maksymalnie ok. 6,7 kl./s to teoretycznie do ok. 53 MiB/s.
+- **Naprawa:** wołać `drop_image` dla zastąpionej klatki (program, studio, miniatury, okna aux); docelowo jedna tekstura
+  aktualizowana w miejscu. Sprawdzić też obrazy `GpuiImage` w `windows/interact.rs:527`.
+- **Kryterium:** stabilne RSS i VRAM przez 60 min podglądu.
+
+### PERF-02 (P1) [K] Podgląd zawsze w pełnej rozdzielczości
+- **Gdzie:** `backend/obs_service.rs:186-192`, `backend/runtime/preview.rs:241-273`
+- **Problem:** `capture_screenshot` dostaje `None, None`, więc kod skalowania do okna nie działa, a `preview_quality` nie jest uwzględniane.
+- **Naprawa:** rozmiar widoku w żądaniu. 960x540 zamiast 1080p to 4x mniej danych na każdym etapie.
+
+### PERF-03 (P1) [K] Podgląd ograniczony do <6,7 FPS i głodzony przez żądania
+- **Gdzie:** `backend/engine.rs` (`serve_connection`), `gpui/app.rs:1605-1645`
+- **Problem:** push następuje wyłącznie po 150 ms ciszy na gnieździe. UI czeka 150 ms **plus** czas zrzutu, a w trybie
+  studio robi dwa zrzuty sekwencyjnie. Wypchnięta wcześniej klatka może być nieaktualna.
+- **Naprawa:** niezależny zegar z absolutnym terminem, newest-wins, konfigurowalne 15/30/60 FPS.
+
+### PERF-04 (P1) [K] Wielokrotne kopiowanie klatki
+- **Gdzie:** `backend/engine.rs` (`frame.pixels().to_vec()`), `core/ipc.rs:103`, `gpui/services/engine.rs:416`, `gpui/services/mod.rs:33-36`
+- **Problem:** readback, `to_vec`, bufor enkodera, gniazdo, nowy `Vec`, zamiana kanałów RGBA na BGRA.
+- **Naprawa:** zapis nagłówka i pikseli osobno (`write_vectored`), pula buforów, od razu BGRA. Docelowo pamięć
+  współdzielona z potrójnym buforem; dmabuf po decyzji ADR.
+
+### PERF-05 (P1) [K/W] Synchroniczny readback w kontekście graficznym OBS
+- **Gdzie:** `backend/runtime/preview.rs:632-767`
+- **Problem:** `stagesurface` tworzone i niszczone co klatkę; `map` zaraz po `gs_stage_texture`; kopiowanie pikseli
+  przed `obs_leave_graphics` [K]. Może to opóźniać render transmisji [W].
+- **Naprawa:** 2-3 wielokrotnie używane powierzchnie i odczyt klatki N-1; kopiować całe wiersze jednym `copy_from_slice`.
+
+### PERF-06 (P1) [K] Jeden wątek silnika na wszystko
+- **Gdzie:** `backend/engine.rs` (`apply_request`)
+- **Problem:** `fc-list`, listy urządzeń, import/eksport, CDP i zrzuty blokują komendy oraz podgląd.
+- **Naprawa:** pula dla I/O i CDP, wątek libobs tylko dla libobs, priorytet start/stop nad podglądem.
+
+### PERF-07 (P1) [K] Każdy snapshot wykonuje I/O na dysku
+- **Gdzie:** `backend/obs_service.rs:407-422`, `settings/plugins_profiles.rs:12-196`, `settings/core.rs:272`
+- **Problem:** tworzenie katalogów, skan pluginów, dwukrotna lista profili, odczyt każdego profilu z ponownym skanem
+  pluginów (koszt profile x pluginy) oraz wpisy do logu.
+- **Naprawa:** cache unieważniany komendą, katalogi raz na start.
+
+### PERF-08 (P1) [K] Pełne snapshoty zamiast delt
+- **Gdzie:** `backend/engine.rs`, `gpui/app.rs:1735-1747,1211-1252`
+- **Problem:** silnik odsyła snapshot po komendzie, a UI zaraz prosi o kolejny; potem `notify` trafia do wszystkich paneli.
+- **Naprawa:** użyć otrzymanego snapshotu, wersjonować sekcje i wysyłać delty; `notify` tylko przy zmianie; koalescować odświeżenia.
+
+### PERF-09 (P1) [K] Stałe 30 ms opóźnienia na żądanie
+- **Gdzie:** `gpui/services/engine.rs:47,251-280`
+- **Problem:** `SETTLE_WINDOW` po każdej odpowiedzi blokuje worker. 100 źródeł rozgrzewanych w
+  `warm_source_settings` (`gpui/app.rs:1258`) to co najmniej ok. 3 s zajętej kolejki.
+- **Naprawa:** po korelacji ID i wątku czytającym usunąć okno; dodać żądanie zbiorcze ustawień lub leniwe pobieranie.
+
+### PERF-10 (P1) [K] Synchroniczne logowanie na wątkach libobs
+- **Gdzie:** `backend/logging/debug.rs:72-121`, `trace.rs`, `obs_logger.rs`
+- **Problem:** każdy wpis otwiera plik, a callback alokuje 16 KiB. `libobs-trace` loguje do 4 wpisów/s na scope nawet
+  bez diagnostyki, wypierając istotne wpisy z bufora 1000. Nie ma rotacji plików.
+- **Naprawa:** ograniczona kolejka i wątek zapisu, `BufWriter`, rotacja i limit rozmiaru, trace opt-in, `VecDeque`.
+
+### PERF-11 (P1) [K] Nowy proces Chromium co ok. 2 s na źródło
+- **Gdzie:** `backend/sources/browser.rs:153-232,340-443`
+- **Problem:** każde widoczne źródło tworzy profil, uruchamia Chromium, zapisuje i dekoduje PNG, usuwa katalog. Strona traci stan.
+- **Naprawa:** do czasu ADR-004: jedna trwała instancja z wieloma kartami i limitem równoległości.
+
+### PERF-12 (P2) [K] Ciężka ścieżka Browser Interaction
+- **Gdzie:** `backend/sources/browser_interact.rs:237-313,484-488`, `gpui/windows/interact.rs:497-530,581-608`
+- **Problem:** PNG, base64, JSON i ponowne dekodowanie co 120 ms. Dodatkowe oczekiwanie do 700 ms na nieruchomej stronie;
+  `--disable-frame-rate-limit` zwiększa obciążenie. Zdarzenia myszy blokują wątki puli.
+- **Naprawa:** JPEG/WebP i ramka binarna, pomijanie identycznych klatek, limit FPS, koalescencja ruchu myszy.
+
+### PERF-13 (P2) [K] Callback audio: dwa mutexy i alokacja
+- **Gdzie:** `backend/devices/levels.rs:172-215`
+- **Problem:** na każdą aktualizację blokada listy, liniowe szukanie, alokacja nazwy i blokada mapy na wątku audio. Kluczem jest nazwa, nie id.
+- **Naprawa:** `AtomicU32` na kanał we własnym kontekście callbacku, bezpiecznie zwalnianym po `remove_callback`;
+  osobny lekki push poziomów 20-30 Hz.
+
+### PERF-14 (P2) [K/W] Start ignoruje skonfigurowane FPS i bitrate
+- **Gdzie:** `backend/runtime/init.rs:889-904`, `runtime/helpers.rs:118-139`, `encoders.rs:351-358`
+- **Problem:** start wideo zawsze 1280x720/30 [K]; zmiana rozdzielczości wymusza 30 FPS. Fallback FFmpeg ma stałe
+  2500/160 kb/s. Czy rozdzielczość jest korygowana później po stronie UI, wymaga potwierdzenia [W].
+- **Naprawa:** jedna konfiguracja wideo przekazywana już w pierwszym `obs_reset_video`; blokada zmian przy aktywnym wyjściu.
+
+### PERF-15 (P3) [K] Profil release i budowanie
+- **Problem:** brak `[profile.release]` w manifestach i wspólnego workspace: osobne `target/` i lockfile'e.
+- **Naprawa:** zmierzyć `lto = "thin"`, `codegen-units = 1`, `strip = "debuginfo"` z zachowaniem symboli osobno.
+  **Nie** włączać `panic = "abort"`, dopóki STAB-07 ma używać `catch_unwind`. Workspace po usunięciu Tauri.
+
+---
+
+## 4. Jakość i obserwowalność
+
+### QA-01 (P0) [K] Brak bramki jakości dla PR
+Workflow obejmują DCO, diagnostykę macOS i release. Dodać job PR: `scripts/core/verify.sh`, clippy oraz testy.
+
+### QA-02 (P1) [K] `verify.sh` pomija krytyczny kod
+Nie sprawdza `revo-backend` ani `revo-gpui --features obs-backend`. Dodać osobny job z libobs; bez niego regresje silnika są
+widoczne dopiero przy wydaniu.
+
+### QA-03 (P1) Testy odporności IPC
+Fragmentacja, ramka za duża, EOF w połowie, wolny odbiorca, `kill -9` każdej ze stron, spóźniona odpowiedź, równoległy duży zapis.
+
+### QA-04 (P1) Testy długotrwałe i sanitizery
+8 h stream i nagranie z pomiarem RSS/VRAM/deskryptorów; zapełniony dysk; zerwana sieć; ASan/TSan dla części FFI; Miri dla czystego Rust.
+
+### QA-05 (P2) Metryki i raport awarii
+Pominięte klatki render/encode, opóźnienie IPC, wiek klatki, stan reconnect, kod wyjścia silnika. Lokalny raport awarii bez sekretów, wysyłany wyłącznie za zgodą.
+
+### QA-06 (P3) [K] Duże moduły
+`gpui/app.rs` ma 5646 linii, `settings_modal.rs` 3011, `source_properties_modal.rs` 2657, `source_ops.rs` 1751.
+Dzielić przy okazji zmian, w osobnych commitach.
+
+---
+
+## 5. Proponowana kolejność
+
+1. **Ochrona danych użytkownika:** STAB-01, 03, 05, 06, 14.
+2. **IPC v2 (jedna spójna przebudowa):** STAB-02, 08, 10, 11, SEC-01, 02, 03, PERF-03, 09. Wersja protokołu w handshake.
+3. **Szybkie poprawki:** STAB-09, 12, 16, 17, 18, SEC-04, 10, 17, PERF-01, 02.
+4. **Niezawodność transmisji:** STAB-04, 07, 15, 21.
+5. **Sekrety i łańcuch dostaw:** SEC-05 do 09, SEC-11 do 16, QA-01, QA-02.
+6. **Wydajność po zmierzeniu bazy:** PERF-04 do 08, PERF-10 do 15.
+
+## 6. Co już jest zrobione dobrze
+
+- libobs jest odseparowany od UI w osobnym procesie, kolejka komend jest ograniczona.
+- Klient IPC ogranicza rozmiar ramek przed alokacją i waliduje wymiary obrazu.
+- Parser endpointów odrzuca adresy TCP inne niż loopback.
+- Nazwy profili i motywów są oczyszczane; URL snapshotów ograniczono do HTTP/HTTPS.
+- Wątek źródła browser jest dołączany (`join`) przed zniszczeniem źródła, a volmetery są śledzone do odpięcia.
+- Buildy release używają `--locked`, a uprawnienia workflow release domyślnie są tylko do odczytu.
