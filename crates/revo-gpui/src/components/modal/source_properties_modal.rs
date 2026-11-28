@@ -1004,7 +1004,6 @@ impl SourcePropertiesModal {
                 window,
                 &session,
                 PROP_FONT_PX,
-                PROP_PAD_PX,
                 self.theme.text,
                 self.theme.accent,
                 selection_bg,

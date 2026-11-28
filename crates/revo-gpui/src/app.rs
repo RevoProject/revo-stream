@@ -741,6 +741,11 @@ pub struct Workspace {
     /// Studio-mode Preview column frame (the preview scene, not program).
     #[cfg(feature = "obs-backend")]
     studio_preview_frame: Option<std::sync::Arc<RenderImage>>,
+    /// Where Settings was left, to open there again.
+    settings_place: Option<(
+        crate::components::modal::SettingsSection,
+        crate::components::modal::OutputTab,
+    )>,
     /// State the backend reported last.
     last_snapshot: BackendSnapshot,
     refresh_in_flight: bool,
@@ -1161,6 +1166,7 @@ impl Workspace {
             preview_frame: None,
             #[cfg(feature = "obs-backend")]
             studio_preview_frame: None,
+            settings_place: None,
             last_snapshot: BackendSnapshot::default(),
             refresh_in_flight: false,
             refresh_queued: false,
@@ -1308,6 +1314,11 @@ impl Workspace {
         // Keep an open Settings modal on the live catalog (plan §6–8).
         if let Some(modal) = self.settings_modal.clone() {
             modal.update(cx, |modal, cx| {
+                let output_active = snapshot.recording || snapshot.streaming;
+                if modal.output_active != output_active {
+                    modal.output_active = output_active;
+                    cx.notify();
+                }
                 modal.set_select_options(snapshot.select_options.clone(), cx);
             });
         }
@@ -2503,6 +2514,8 @@ impl Workspace {
             .clone()
             .unwrap_or_else(revo_core::settings::default_settings);
         let obs_status = self.obs_status_text();
+        let place = self.settings_place;
+        let output_active = self.last_snapshot.recording || self.last_snapshot.streaming;
         let catalog = self.state.select_options.clone();
         let theme = self.theme;
         let entity = cx.new(|cx| {
@@ -2510,6 +2523,11 @@ impl Workspace {
             // Seed the engine catalog so encoders/devices/resolutions render
             // as real dropdowns from the first frame (plan §6–8).
             modal.set_select_options(catalog, cx);
+            if let Some((section, tab)) = place {
+                modal.draft.select_section(section);
+                modal.draft.select_output_tab(tab);
+            }
+            modal.output_active = output_active;
             modal
         });
         // Snapshots carry a placeholder; the key is only fetched for editing.
@@ -2626,6 +2644,10 @@ impl Workspace {
 
     /// Drops the settings entity and closes the modal when it is active.
     fn close_settings_modal(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(modal) = &self.settings_modal {
+            let draft = &modal.read(cx).draft;
+            self.settings_place = Some((draft.active_section, draft.output_tab));
+        }
         self.settings_modal = None;
         if self.state.active_modal == ActiveModal::Settings {
             self.state.close_modal();

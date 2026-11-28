@@ -44,6 +44,8 @@ pub enum TextField {
     RootDir,
     /// Path used by scene import/export actions (not persisted).
     ImportExportPath,
+    /// Filter over all sections (not persisted).
+    Search,
     /// A `ui_profile`-backed key (encoder settings, audio channels,
     /// shortcuts, accessibility…). Stored as strings inside the profile
     /// document so new options persist without schema churn.
@@ -88,6 +90,66 @@ pub enum SettingsEvent {
 
 pub const PREVIEW_QUALITIES: [&str; 3] = ["low", "medium", "high"];
 pub const ENCODER_PREFERENCES: [&str; 4] = ["hardware", "nvenc", "nvenclegacy", "software"];
+
+/// Profile values that are whole numbers, with the range the engine accepts.
+const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 7] = [
+    ("streaming_bitrate", "Bitrate", 100..=100_000),
+    ("streaming_keyframe_interval", "Keyframe interval", 1..=20),
+    (
+        "record_custom_video_bitrate",
+        "Video bitrate",
+        100..=400_000,
+    ),
+    ("record_custom_audio_bitrate", "Audio bitrate", 32..=512),
+    ("video_fps_integer", "FPS", 1..=240),
+    ("video_fps_fraction_numerator", "Numerator", 1..=1_000_000),
+    (
+        "video_fps_fraction_denominator",
+        "Denominator",
+        1..=1_000_000,
+    ),
+];
+
+/// Options that are stored but that neither the engine nor the interface acts on
+/// yet. Rows say so, instead of looking broken.
+const INACTIVE: [&str; 30] = [
+    "a11y_font_family",
+    "a11y_ui_scale",
+    "audio_channels",
+    "audio_desktop_device",
+    "audio_low_latency",
+    "audio_mic_device",
+    "audio_monitor_device",
+    "auto_record_on_stream",
+    "language",
+    "record_audio_encoder",
+    "record_custom_audio_encoder",
+    "record_custom_audio_settings",
+    "record_custom_container",
+    "record_custom_path",
+    "record_custom_type",
+    "record_custom_video_encoder",
+    "record_custom_video_settings",
+    "record_format",
+    "record_muxer_settings",
+    "record_no_spaces",
+    "record_video_encoder",
+    "streaming_audio_encoder",
+    "streaming_cpu_preset",
+    "streaming_extra_options",
+    "streaming_profile",
+    "streaming_rate_control",
+    "streaming_tune",
+    "streaming_video_encoder",
+    // Rows of typed settings go by their element id.
+    "toggle-minimize-tray",
+    "toggle-autorescale",
+];
+
+/// Whether an option has no effect yet.
+pub fn is_inactive(key: &str) -> bool {
+    INACTIVE.contains(&key) || key == "toggle-auto-retry" || key.starts_with("audio_channel_")
+}
 
 /// Rail order, used by [`SettingsDraft::dirty_sections`].
 const SECTION_ORDER: [SettingsSection; 9] = [
@@ -134,6 +196,8 @@ fn profile_key_section(key: &str) -> SettingsSection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidationIssue {
     pub section: SettingsSection,
+    /// Field to mark, when one is to blame.
+    pub field: Option<TextField>,
     pub message: String,
 }
 
@@ -143,15 +207,12 @@ pub struct SettingsDraft {
     saved: AppSettings,
     pub active_section: SettingsSection,
     pub output_tab: OutputTab,
-    pub field_error: Option<String>,
-    /// Section that owns `field_error`; `None` when the error predates a
-    /// known field or has been cleared.
-    field_error_section: Option<SettingsSection>,
     /// Transient modal notice (import/export status, restart hints); not
     /// persisted.
     pub notice: Option<String>,
     /// Path used by scene import/export actions; not persisted.
     pub import_export_path: String,
+    pub search: String,
     /// Whether an exported profile carries the stream key; not persisted, so
     /// every editing session starts without it.
     pub export_stream_key: bool,
@@ -164,10 +225,9 @@ impl SettingsDraft {
             settings,
             active_section: SettingsSection::General,
             output_tab: OutputTab::Streaming,
-            field_error: None,
-            field_error_section: None,
             notice: None,
             import_export_path: String::new(),
+            search: String::new(),
             export_stream_key: false,
         }
     }
@@ -348,13 +408,12 @@ impl SettingsDraft {
                 .to_string(),
             TextField::RootDir => self.settings.root_dir.as_deref().unwrap_or("").to_string(),
             TextField::ImportExportPath => self.import_export_path.clone(),
+            TextField::Search => self.search.clone(),
             TextField::ProfileKey(key) => self.profile_value(key),
         }
     }
 
     pub fn set_field_text(&mut self, field: TextField, value: String) {
-        self.field_error = None;
-        self.field_error_section = None;
         match field {
             // Scheme checks happen at commit time; validating per keystroke
             // would reject every partial value while typing.
@@ -363,45 +422,24 @@ impl SettingsDraft {
             TextField::StreamKey => {
                 self.settings.stream_key = value.replace('\u{2022}', "");
             }
-            TextField::RecordPath => {
-                let trimmed = value.trim().to_string();
-                if trimmed.is_empty() {
-                    self.field_error = Some("record path is required".into());
-                    self.field_error_section = Some(SettingsSection::Output);
-                } else {
-                    self.settings.record_path = trimmed;
-                }
-            }
-            // WidthxHEIGHT checks happen at commit time; validating per
-            // keystroke would reject every partial value while typing.
+            // Trimmed and checked when saving: doing it per keystroke would eat
+            // every space typed inside a path.
+            TextField::RecordPath => self.settings.record_path = value,
             TextField::SceneResolution => {
-                let trimmed = value.trim().to_string();
-                self.settings.scene_resolution = (!trimmed.is_empty()).then_some(trimmed);
+                self.settings.scene_resolution = (!value.is_empty()).then_some(value);
             }
             TextField::ObsPluginsPath => {
-                let trimmed = value.trim().to_string();
-                self.settings.obs_plugins_path = (!trimmed.is_empty()).then_some(trimmed);
+                self.settings.obs_plugins_path = (!value.is_empty()).then_some(value);
             }
             TextField::ObsWebsocketPassword => {
-                let trimmed = value.trim().to_string();
-                self.settings.obs_websocket_password = (!trimmed.is_empty()).then_some(trimmed);
+                self.settings.obs_websocket_password = (!value.is_empty()).then_some(value);
             }
-            TextField::ActiveProfile => {
-                let trimmed = value.trim().to_string();
-                if trimmed.is_empty() {
-                    self.field_error = Some("active profile is required".into());
-                    self.field_error_section = Some(SettingsSection::Other);
-                } else {
-                    self.settings.active_profile = Some(trimmed);
-                }
-            }
+            TextField::ActiveProfile => self.settings.active_profile = Some(value),
             TextField::RootDir => {
-                let trimmed = value.trim().to_string();
-                self.settings.root_dir = (!trimmed.is_empty()).then_some(trimmed);
+                self.settings.root_dir = (!value.is_empty()).then_some(value);
             }
-            TextField::ImportExportPath => {
-                self.import_export_path = value.trim().to_string();
-            }
+            TextField::ImportExportPath => self.import_export_path = value,
+            TextField::Search => self.search = value,
             TextField::ProfileKey(key) => {
                 self.set_profile_value(key, value);
             }
@@ -436,8 +474,6 @@ impl SettingsDraft {
         if let serde_json::Value::Object(map) = profile {
             map.insert(key.to_owned(), serde_json::Value::String(value));
         }
-        self.field_error = None;
-        self.field_error_section = None;
     }
 
     /// Flips a `ui_profile`-backed boolean ("true"/"false").
@@ -498,8 +534,6 @@ impl SettingsDraft {
         read: impl Fn(&AppSettings) -> Option<bool>,
         write: impl Fn(&mut AppSettings, bool),
     ) {
-        self.field_error = None;
-        self.field_error_section = None;
         let current = read(&self.settings).unwrap_or(false);
         write(&mut self.settings, !current);
     }
@@ -544,27 +578,99 @@ impl SettingsDraft {
     /// footer shows the count and jumps to the first one (plan §13.1).
     pub fn validation_errors(&self) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
-        if let Some(message) = &self.field_error {
+        let mut report = |section, field, message: String| {
             issues.push(ValidationIssue {
-                section: self.field_error_section.unwrap_or(SettingsSection::General),
-                message: message.clone(),
-            });
-        }
-        if let Err(message) = validate_stream_url(&self.settings.stream_url) {
-            issues.push(ValidationIssue {
-                section: SettingsSection::Broadcast,
+                section,
+                field: Some(field),
                 message,
             });
+        };
+        if let Err(message) = validate_stream_url(&self.settings.stream_url) {
+            report(SettingsSection::Broadcast, TextField::StreamUrl, message);
+        }
+        if self.settings.record_path.trim().is_empty() {
+            report(
+                SettingsSection::Output,
+                TextField::RecordPath,
+                "record path is required".into(),
+            );
         }
         if let Some(resolution) = &self.settings.scene_resolution {
             if parse_resolution(resolution).is_none() {
-                issues.push(ValidationIssue {
-                    section: SettingsSection::Video,
-                    message: "resolution must be WIDTHxHEIGHT, e.g. 1920x1080".into(),
-                });
+                report(
+                    SettingsSection::Video,
+                    TextField::SceneResolution,
+                    "resolution must be WIDTHxHEIGHT, e.g. 1920x1080".into(),
+                );
             }
         }
+        if self
+            .settings
+            .active_profile
+            .as_ref()
+            .is_some_and(|profile| profile.trim().is_empty())
+        {
+            report(
+                SettingsSection::Other,
+                TextField::ActiveProfile,
+                "active profile is required".into(),
+            );
+        }
+        for (key, label, range) in NUMBERS {
+            let value = self.profile_value(key);
+            let value = value.trim();
+            let valid = value
+                .parse::<u32>()
+                .is_ok_and(|number| range.contains(&number));
+            // Empty means the default. Values saved before they were checked do
+            // not keep the user from saving something else.
+            if value.is_empty() || valid || self.saved_profile_value(key) == value {
+                continue;
+            }
+            report(
+                profile_key_section(key),
+                TextField::ProfileKey(key),
+                format!(
+                    "{label} must be a whole number from {} to {}",
+                    range.start(),
+                    range.end()
+                ),
+            );
+        }
         issues
+    }
+
+    fn saved_profile_value(&self, key: &str) -> String {
+        let value = self.saved.ui_profile.as_ref().and_then(|map| map.get(key));
+        match value {
+            Some(serde_json::Value::String(text)) => text.trim().to_string(),
+            Some(serde_json::Value::Number(number)) => number.to_string(),
+            _ => String::new(),
+        }
+    }
+
+    pub fn field_issue(&self, field: TextField) -> Option<String> {
+        self.validation_errors()
+            .into_iter()
+            .find(|issue| issue.field == Some(field))
+            .map(|issue| issue.message)
+    }
+
+    fn trim_paths(&mut self) {
+        let settings = &mut self.settings;
+        settings.record_path = settings.record_path.trim().to_string();
+        for value in [
+            &mut settings.scene_resolution,
+            &mut settings.obs_plugins_path,
+            &mut settings.obs_websocket_password,
+            &mut settings.active_profile,
+            &mut settings.root_dir,
+        ] {
+            *value = value
+                .take()
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty());
+        }
     }
 
     /// Confirms the draft: returns the settings to persist and rebases the
@@ -573,6 +679,7 @@ impl SettingsDraft {
         if let Some(issue) = self.validation_errors().into_iter().next() {
             return Err(issue.message);
         }
+        self.trim_paths();
         let settings = self.settings.clone();
         self.saved = settings.clone();
         Ok(settings)
@@ -581,15 +688,11 @@ impl SettingsDraft {
     /// Discards edits and restores the saved baseline.
     pub fn cancel(&mut self) {
         self.settings = self.saved.clone();
-        self.field_error = None;
-        self.field_error_section = None;
     }
 
     /// Restores every field to the framework-neutral defaults.
     pub fn reset_defaults(&mut self) {
         self.settings = revo_core::settings::default_settings();
-        self.field_error = None;
-        self.field_error_section = None;
     }
 }
 
@@ -683,6 +786,32 @@ mod tests {
     }
 
     #[test]
+    fn paths_may_contain_spaces_and_are_trimmed_when_saved() {
+        let mut state = draft();
+        state.set_field_text(TextField::RecordPath, "/tmp/My ".into());
+        assert_eq!(state.field_text(TextField::RecordPath), "/tmp/My ");
+        state.set_field_text(TextField::RecordPath, " /tmp/My Videos/a.mkv ".into());
+        assert_eq!(state.commit().unwrap().record_path, "/tmp/My Videos/a.mkv");
+    }
+
+    #[test]
+    fn numbers_are_checked_where_they_are_entered() {
+        let bitrate = TextField::ProfileKey("streaming_bitrate");
+        let mut state = draft();
+        for (value, valid) in [("6000", true), ("", true), ("5", false), ("6 Mb", false)] {
+            state.set_field_text(bitrate, value.into());
+            assert_eq!(state.field_issue(bitrate).is_none(), valid, "{value}");
+            assert_eq!(state.commit().is_ok(), valid, "{value}");
+        }
+        // A value stored before this check must not block unrelated edits.
+        let mut settings = default_settings();
+        settings.ui_profile = Some(serde_json::json!({ "streaming_bitrate": "fast" }));
+        let mut state = SettingsDraft::load(settings);
+        state.set_field_text(TextField::StreamUrl, "rtmp://host/app".into());
+        assert!(state.commit().is_ok());
+    }
+
+    #[test]
     fn url_fields_reject_non_http_schemes() {
         assert!(validate_url("rtmp://example/live").is_err());
         assert!(validate_url("https://example/live").is_ok());
@@ -718,7 +847,8 @@ mod tests {
         assert!(state.commit().is_err());
 
         state.set_field_text(TextField::SceneResolution, " 1280x720 ".into());
-        assert_eq!(state.settings.scene_resolution.as_deref(), Some("1280x720"));
+        let saved = state.commit().expect("surrounding spaces are no error");
+        assert_eq!(saved.scene_resolution.as_deref(), Some("1280x720"));
 
         state.set_field_text(TextField::SceneResolution, String::new());
         assert_eq!(state.settings.scene_resolution, None);
@@ -805,11 +935,12 @@ mod tests {
         assert!(issues[1].message.contains("WIDTHxHEIGHT"));
         assert_eq!(state.commit().unwrap_err(), issues[0].message);
 
-        // A field-level error reports its owning section and takes priority.
+        // Issues come in rail order and name the field to mark.
         state.set_field_text(TextField::RecordPath, "   ".into());
         let issues = state.validation_errors();
-        assert_eq!(issues[0].section, SettingsSection::Output);
-        assert_eq!(issues[0].message, "record path is required");
+        assert_eq!(issues[1].section, SettingsSection::Output);
+        assert_eq!(issues[1].field, Some(TextField::RecordPath));
+        assert_eq!(issues[1].message, "record path is required");
 
         // Clearing the field error leaves the remaining issues intact.
         state.set_field_text(TextField::RecordPath, "/tmp/out.mp4".into());

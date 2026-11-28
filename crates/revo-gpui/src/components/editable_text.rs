@@ -431,13 +431,11 @@ pub fn field_style(window: &Window, font_size_px: f32) -> gpui::TextStyle {
 
 /// Renders the focused field value: selection background highlight plus a
 /// static caret line (blinking is intentionally skipped until a frame timer
-/// exists). `pad_left` mirrors the field box padding so the caret x matches
-/// the painted glyphs.
+/// exists). The field box pads both, so the caret needs no padding of its own.
 pub fn render_caret_value(
     window: &Window,
     session: &CaretSession,
     font_size_px: f32,
-    pad_left: f32,
     text_color: gpui::Rgba,
     accent: gpui::Rgba,
     selection_bg: gpui::Rgba,
@@ -465,7 +463,8 @@ pub fn render_caret_value(
         .child(
             gpui::div()
                 .absolute()
-                .left(px(pad_left + caret_x))
+                // The box around it has padded both already.
+                .left(px(caret_x))
                 .top(px(0.))
                 .w(px(1.))
                 .h(px(font_size_px + 2.))
@@ -652,7 +651,7 @@ impl CaretField {
         &self,
         window: &Window,
         font_size_px: f32,
-        pad_left: f32,
+        _pad_left: f32,
         text_color: gpui::Rgba,
         accent: gpui::Rgba,
     ) -> gpui::AnyElement {
@@ -661,7 +660,6 @@ impl CaretField {
             window,
             &self.session,
             font_size_px,
-            pad_left,
             text_color,
             accent,
             selection_bg,

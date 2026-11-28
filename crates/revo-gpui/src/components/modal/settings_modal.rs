@@ -11,7 +11,7 @@ use gpui::{
     Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
     Render, ScrollHandle, SharedString, Subscription, Window,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -20,12 +20,15 @@ use crate::{
         caret_index_at_x, render_caret_value, CaretSession, EditModifiers,
     },
     components::modal::settings_state::{
-        OutputTab, SettingsDraft, SettingsEvent, SettingsSection, TextField,
+        is_inactive, OutputTab, SettingsDraft, SettingsEvent, SettingsSection, TextField,
     },
     components::modal::shortcut_capture_modal::{
         ShortcutCaptureEvent, ShortcutCaptureModal, SHORTCUTS,
     },
-    components::modal_shell::{modal_shell_with_body, ModalConfig, ModalSize},
+    components::modal_shell::{
+        action_button, close_x_button, modal_shell_with_body, prompt_layer, switch, ButtonKind,
+        ModalConfig, ModalSize,
+    },
     theme::RevoTheme,
 };
 
@@ -98,6 +101,21 @@ const BROADCAST_SERVICES: [(&str, &str); 4] = [
     ("YouTube", "rtmp://a.rtmp.youtube.com/live2"),
     ("Facebook", "rtmps://live-api-s.facebook.com:441/rtmp"),
     ("Custom", ""),
+];
+
+/// Bitrate and name keys of the recorded audio channels.
+const AUDIO_CHANNEL_KEYS: [(&str, &str); 5] = [
+    ("audio_channel_1_bitrate", "audio_channel_1_name"),
+    ("audio_channel_2_bitrate", "audio_channel_2_name"),
+    ("audio_channel_3_bitrate", "audio_channel_3_name"),
+    ("audio_channel_4_bitrate", "audio_channel_4_name"),
+    ("audio_channel_5_bitrate", "audio_channel_5_name"),
+];
+
+const OUTPUT_TABS: [(OutputTab, &str); 3] = [
+    (OutputTab::Streaming, "Streaming"),
+    (OutputTab::Recording, "Recording"),
+    (OutputTab::Audio, "Audio"),
 ];
 
 /// Languages with their translation completion (plan §11.1): only English
@@ -185,6 +203,13 @@ pub struct SettingsModal {
     /// Nested shortcut-capture dialog (plan §9); rendered above this card.
     shortcut_modal: Option<Entity<ShortcutCaptureModal>>,
     shortcut_subscription: Option<Subscription>,
+    /// Whether restoring all defaults waits for confirmation.
+    reset_confirm: bool,
+    /// Rows the search has left over in the section being built.
+    hits: Cell<usize>,
+    content_scroll: ScrollHandle,
+    /// Whether recording or streaming runs; video settings are fixed then.
+    pub output_active: bool,
     /// Dismissal asks before losing a dirty draft (plan §13.2).
     discard_confirm: bool,
 }
@@ -232,6 +257,10 @@ impl SettingsModal {
             field_bounds: HashMap::new(),
             shortcut_modal: None,
             shortcut_subscription: None,
+            reset_confirm: false,
+            hits: Cell::new(0),
+            content_scroll: ScrollHandle::new(),
+            output_active: false,
             discard_confirm: false,
         }
     }
@@ -259,7 +288,14 @@ impl SettingsModal {
         field: TextField,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        self.field_order.push(field);
+        if field != TextField::Search {
+            if self.hides(label) {
+                return div().hidden();
+            }
+            self.field_order.push(field);
+        }
+        let issue = self.draft.field_issue(field);
+        let inactive = matches!(field, TextField::ProfileKey(key) if is_inactive(key));
         let focused = self.focused_field == Some(field);
         let id = self.field_id(field);
         if focused {
@@ -290,7 +326,9 @@ impl SettingsModal {
             .relative()
             .track_focus(&self.field_focus)
             .border_1()
-            .border_color(if focused {
+            .border_color(if issue.is_some() {
+                self.theme.danger
+            } else if focused {
                 self.theme.accent
             } else {
                 self.theme.border_strong
@@ -406,7 +444,6 @@ impl SettingsModal {
                 window,
                 &session,
                 FIELD_FONT_PX,
-                FIELD_PAD_PX,
                 self.theme.text,
                 self.theme.accent,
                 selection_bg,
@@ -414,10 +451,18 @@ impl SettingsModal {
         } else if field == TextField::StreamKey && !self.key_visible {
             // Masked display only: the editing session always holds the real
             // key value.
-            value_box.child(SharedString::from("••••••••••••"))
+            value_box.child(SharedString::from(if value.is_empty() {
+                "Not set"
+            } else {
+                "••••••••••••"
+            }))
         } else {
             value_box.child(if value.is_empty() {
-                SharedString::from("…")
+                SharedString::from(match field {
+                    TextField::Search => "Search settings (Ctrl+F)",
+                    TextField::ImportExportPath => "/path/to/collection.json",
+                    _ => "…",
+                })
             } else {
                 SharedString::from(value.to_owned())
             })
@@ -427,13 +472,14 @@ impl SettingsModal {
             .flex()
             .flex_col()
             .gap_1()
-            .min_h(px(50.))
-            .child(
-                div()
-                    .text_color(self.theme.text_secondary)
-                    .text_size(px(13.))
-                    .child(label.to_string()),
-            )
+            .when(!label.is_empty(), |row| {
+                row.min_h(px(50.)).child(self.row_label(
+                    label,
+                    inactive,
+                    self.theme.text_secondary,
+                    13.,
+                ))
+            })
             .child(
                 value_box.child(
                     // Bounds probe: records where the value box actually painted
@@ -446,6 +492,61 @@ impl SettingsModal {
                     .inset_0(),
                 ),
             )
+            .children(issue.map(|message| {
+                div()
+                    .text_color(self.theme.danger)
+                    .text_size(px(11.))
+                    .child(message)
+            }))
+    }
+
+    /// Whether the search leaves this row out. Counts the ones it keeps.
+    fn hides(&self, words: &str) -> bool {
+        let filter = self.draft.search.trim().to_lowercase();
+        let words = words.to_lowercase();
+        let hidden = !filter.split_whitespace().all(|part| words.contains(part));
+        if !hidden {
+            self.hits.set(self.hits.get() + 1);
+        }
+        hidden
+    }
+
+    fn searching(&self) -> bool {
+        !self.draft.search.trim().is_empty()
+    }
+
+    /// Content that is no plain row; the words are what the search looks at.
+    fn extra(&self, words: &str, content: impl IntoElement) -> gpui::Div {
+        // Without words it only explains other rows.
+        if self.searching() && (words.is_empty() || self.hides(words)) {
+            return div().hidden();
+        }
+        div().child(content)
+    }
+
+    fn row_label(&self, label: &str, inactive: bool, color: gpui::Rgba, size: f32) -> gpui::Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(if inactive {
+                self.theme.text_muted
+            } else {
+                color
+            })
+            .text_size(px(size))
+            .child(label.to_string())
+            .when(inactive, |row| {
+                row.child(
+                    div()
+                        .px_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(self.theme.border)
+                        .text_size(px(10.))
+                        .child("no effect yet"),
+                )
+            })
     }
 
     /// Stable element id for one field slot.
@@ -460,6 +561,7 @@ impl SettingsModal {
             TextField::ActiveProfile => "active-profile".into(),
             TextField::RootDir => "root-dir".into(),
             TextField::ImportExportPath => "import-export-path".into(),
+            TextField::Search => "search".into(),
             TextField::ProfileKey(key) => format!("profile-{key}"),
         }
     }
@@ -497,46 +599,32 @@ impl SettingsModal {
         &self,
         label: &str,
         enabled: bool,
-        id: &'static str,
+        id: impl Into<SharedString>,
         toggle: impl Fn(&mut SettingsDraft) + Copy + 'static,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> gpui::Stateful<gpui::Div> {
+        let id = id.into();
+        if self.hides(label) {
+            return div().id(id).hidden();
+        }
+        let inactive = is_inactive(id.strip_prefix("ptoggle-").unwrap_or(&id));
+        // The whole row is the target, not just the small switch.
         div()
+            .id(id)
+            .cursor_pointer()
             .flex()
             .flex_row()
             .justify_between()
             .items_center()
             .min_h(px(30.))
-            .child(
-                div()
-                    .text_color(self.theme.text)
-                    .text_size(px(14.))
-                    .child(SharedString::from(label.to_string())),
-            )
-            .child(
-                div()
-                    .id(id)
-                    .cursor_pointer()
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .bg(if enabled {
-                        self.theme.accent
-                    } else {
-                        self.theme.surface_active
-                    })
-                    .text_color(if enabled {
-                        self.theme.text_strong
-                    } else {
-                        self.theme.text_muted
-                    })
-                    .text_size(px(13.))
-                    .child(if enabled { "On" } else { "Off" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        toggle(&mut this.draft);
-                        cx.notify();
-                    })),
-            )
+            .rounded_md()
+            .hover(|row| row.bg(self.theme.surface_elevated))
+            .child(self.row_label(label, inactive, self.theme.text, 14.))
+            .child(switch(enabled, self.theme))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                toggle(&mut this.draft);
+                cx.notify();
+            }))
     }
 
     /// `ui_profile`-backed boolean row.
@@ -545,15 +633,13 @@ impl SettingsModal {
         label: &str,
         key: &'static str,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> gpui::Stateful<gpui::Div> {
         let enabled = self.draft.profile_value(key).eq_ignore_ascii_case("true");
         self.toggle_row(
             label,
             enabled,
-            boxed_id(format!("ptoggle-{key}")),
-            |draft| {
-                draft.toggle_profile(key);
-            },
+            format!("ptoggle-{key}"),
+            move |draft| draft.toggle_profile(key),
             cx,
         )
     }
@@ -566,18 +652,16 @@ impl SettingsModal {
         cycle: impl Fn(&mut SettingsDraft) + Copy + 'static,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.hides(label) {
+            return div().hidden();
+        }
         div()
             .flex()
             .flex_row()
             .justify_between()
             .items_center()
             .min_h(px(32.))
-            .child(
-                div()
-                    .text_color(self.theme.text)
-                    .text_size(px(14.))
-                    .child(SharedString::from(label.to_string())),
-            )
+            .child(self.row_label(label, false, self.theme.text, 14.))
             .child(
                 div()
                     .id(id)
@@ -618,21 +702,24 @@ impl SettingsModal {
         options: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.hides(label) {
+            return div().hidden();
+        }
         div()
             .flex()
             .flex_row()
             .justify_between()
             .items_center()
             .min_h(px(32.))
+            .child(self.row_label(
+                label,
+                matches!(target, DropdownTarget::Profile(key) if is_inactive(key)),
+                self.theme.text,
+                14.,
+            ))
             .child(
                 div()
-                    .text_color(self.theme.text)
-                    .text_size(px(14.))
-                    .child(SharedString::from(label.to_string())),
-            )
-            .child(
-                div()
-                    .id(boxed_id(id_key.to_string()))
+                    .id(SharedString::from(id_key.to_string()))
                     .cursor_pointer()
                     .max_w(gpui::relative(0.5))
                     .px_3()
@@ -809,7 +896,11 @@ impl SettingsModal {
 
     /// The expanded select popup; rendered inside the modal shell so window
     /// coordinates line up.
-    fn dropdown_popup(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn dropdown_popup(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         let state = self.open_dropdown.clone()?;
         let selected = {
             let current = self.target_value(state.target);
@@ -895,6 +986,16 @@ impl SettingsModal {
                     })),
             );
         }
+        // Rows, gaps, padding, and border; opens upwards where there is no room.
+        let height = (state.options.len() as f32 * 29. + 10.).min(260.);
+        let viewport = window.viewport_size();
+        let (right, bottom) = (f32::from(viewport.width), f32::from(viewport.height));
+        let left = (state.x - 40.).clamp(8., (right - 228.).max(8.));
+        let top = if state.y + 16. + height <= bottom - 8. {
+            state.y + 16.
+        } else {
+            (state.y - 16. - height).max(8.)
+        };
         Some(
             div()
                 .absolute()
@@ -914,13 +1015,7 @@ impl SettingsModal {
                             }),
                         ),
                 )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(state.x - 40.0))
-                        .top(px(state.y + 24.0))
-                        .child(popup),
-                )
+                .child(div().absolute().left(px(left)).top(px(top)).child(popup))
                 .into_any_element(),
         )
     }
@@ -1114,6 +1209,9 @@ impl SettingsModal {
         key: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.hides(label) {
+            return div().hidden();
+        }
         let value = self.draft.profile_value(key);
         let is_set = !value.trim().is_empty();
         let display = if is_set {
@@ -1203,7 +1301,12 @@ impl SettingsModal {
 
     /// Section heading inside the content area.
     fn group_label(&self, label: &str) -> gpui::Div {
+        // Results are listed by section; a group may have none.
+        if self.searching() {
+            return div().hidden();
+        }
         div()
+            .pt_2()
             .text_color(self.theme.text_strong)
             .text_size(px(14.))
             .child(label.to_string())
@@ -1275,6 +1378,36 @@ impl SettingsModal {
         result.detach();
     }
 
+    /// Chooses the folder recordings go to, keeping the file name.
+    fn browse_record_path(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Recording folder".into()),
+        });
+        cx.spawn(async move |modal, cx| {
+            let picked = receiver
+                .await
+                .ok()
+                .and_then(|r| r.ok().flatten())
+                .and_then(|paths| paths.into_iter().next());
+            let Some(folder) = picked else { return };
+            let _ = modal.update(cx, move |this, cx| {
+                let current = this.draft.settings().record_path.clone();
+                let name = std::path::Path::new(current.trim())
+                    .file_name()
+                    .filter(|_| !current.trim().ends_with(['/', '\\']))
+                    .map(|name| name.to_owned())
+                    .unwrap_or_else(|| "record.mkv".into());
+                let path = folder.join(name).to_string_lossy().into_owned();
+                this.draft.set_field_text(TextField::RecordPath, path);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Plain "pick an existing collection file" for the path box.
     fn browse_collection_path(&mut self, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -1297,157 +1430,122 @@ impl SettingsModal {
         })
         .detach();
     }
-    fn section_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn section_body(
+        &mut self,
+        section: SettingsSection,
+        tab: OutputTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let settings = self.draft.settings().clone();
-        self.field_order.clear();
+        let searching = self.searching();
         let mut body = div().flex().flex_col().gap_2();
-        match self.draft.active_section {
+        match section {
             SettingsSection::General => {
-                // Not rendered through `field_row`: the path box has a
-                // browse button beside it, but it still joins the Tab order.
-                self.field_order.push(TextField::ImportExportPath);
                 body = body
                     .child(self.group_label("Import / Export"))
+                    .child(self.field_row(
+                        window,
+                        "Scene collection file (empty: choose in a dialog)",
+                        &self.draft.import_export_path.clone(),
+                        TextField::ImportExportPath,
+                        cx,
+                    ))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_color(self.theme.text_secondary)
-                                    .text_size(px(12.))
-                                    .child("Ścieżka pliku kolekcji scen:"),
-                            )
-                            .child(
-                                div()
-                                    .id("settings-import-export-path")
-                                    .cursor_pointer()
-                                    .w_full()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(
-                                        if self.focused_field == Some(TextField::ImportExportPath) {
-                                            self.theme.accent
-                                        } else {
-                                            self.theme.border_strong
-                                        },
-                                    )
-                                    .bg(self.theme.surface_elevated)
-                                    .text_color(if self.draft.import_export_path.is_empty() {
-                                        self.theme.text_muted
-                                    } else {
-                                        self.theme.text
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.focused_field = Some(TextField::ImportExportPath);
-                                            this.field_focus.focus(window);
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(if self.draft.import_export_path.is_empty() {
-                                        SharedString::from("/path/to/collection.json")
-                                    } else {
-                                        SharedString::from(self.draft.import_export_path.clone())
-                                    }),
-                            )
-                            .child(
-                                // Native file dialog (plan §3.1): fills the
-                                // path box from the platform picker.
-                                div()
-                                    .id("general-browse-collection")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(self.theme.border)
-                                    .bg(self.theme.surface_active)
-                                    .text_color(self.theme.text)
-                                    .text_size(px(11.))
-                                    .child("Browse…")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                        self.extra(
+                            "scene collection file browse",
+                            div().flex().child(
+                                action_button(
+                                    "general-browse-collection",
+                                    "Browse…",
+                                    ButtonKind::Plain,
+                                    true,
+                                    self.theme,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.browse_collection_path(cx);
-                                    })),
+                                    },
+                                )),
                             ),
+                        ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("general-export-revo")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(self.theme.border)
-                                    .bg(self.theme.surface_active)
-                                    .text_color(self.theme.text)
-                                    .text_size(px(11.))
-                                    .child("RevoStream — Export scenes")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_transfer(TransferIntent::ExportRevo, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("general-import-revo")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(self.theme.border)
-                                    .bg(self.theme.surface_active)
-                                    .text_color(self.theme.text)
-                                    .text_size(px(11.))
-                                    .child("RevoStream — Import scenes")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_transfer(TransferIntent::ImportRevo, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("general-export-obs")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(self.theme.border)
-                                    .bg(self.theme.surface_active)
-                                    .text_color(self.theme.text)
-                                    .text_size(px(11.))
-                                    .child("OBS Studio — Export as OBS scenes")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_transfer(TransferIntent::ExportObs, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("general-import-obs")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(self.theme.border)
-                                    .bg(self.theme.surface_active)
-                                    .text_color(self.theme.text)
-                                    .text_size(px(11.))
-                                    .child("OBS Studio — Import scenes")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_transfer(TransferIntent::ImportObs, cx);
-                                    })),
-                            ),
+                        self.extra(
+                            "RevoStream OBS import export scenes",
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("general-export-revo")
+                                        .cursor_pointer()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(self.theme.border)
+                                        .bg(self.theme.surface_active)
+                                        .text_color(self.theme.text)
+                                        .text_size(px(11.))
+                                        .child("RevoStream — Export scenes")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.run_transfer(TransferIntent::ExportRevo, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("general-import-revo")
+                                        .cursor_pointer()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(self.theme.border)
+                                        .bg(self.theme.surface_active)
+                                        .text_color(self.theme.text)
+                                        .text_size(px(11.))
+                                        .child("RevoStream — Import scenes")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.run_transfer(TransferIntent::ImportRevo, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("general-export-obs")
+                                        .cursor_pointer()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(self.theme.border)
+                                        .bg(self.theme.surface_active)
+                                        .text_color(self.theme.text)
+                                        .text_size(px(11.))
+                                        .child("OBS Studio — Export as OBS scenes")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.run_transfer(TransferIntent::ExportObs, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("general-import-obs")
+                                        .cursor_pointer()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(self.theme.border)
+                                        .bg(self.theme.surface_active)
+                                        .text_color(self.theme.text)
+                                        .text_size(px(11.))
+                                        .child("OBS Studio — Import scenes")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.run_transfer(TransferIntent::ImportObs, cx);
+                                        })),
+                                ),
+                        ),
                     )
                     .child(self.group_label("Confirmation alerts"))
                     .child(self.profile_toggle_row(
@@ -1496,13 +1594,16 @@ impl SettingsModal {
                         cx,
                     ))
                     .child(
-                        div()
-                            .text_color(self.theme.text_muted)
-                            .text_size(px(11.))
-                            .child(SharedString::from(format!("OBS: {}", self.obs_status))),
+                        self.extra(
+                            "",
+                            div()
+                                .text_color(self.theme.text_muted)
+                                .text_size(px(11.))
+                                .child(SharedString::from(format!("OBS: {}", self.obs_status))),
+                        ),
                     );
             }
-            SettingsSection::Output => match self.draft.output_tab {
+            SettingsSection::Output => match tab {
                 OutputTab::Streaming => {
                     body = body
                         .child(self.group_label("Basic settings"))
@@ -1544,27 +1645,35 @@ impl SettingsModal {
                             "Advanced options",
                             "streaming_advanced",
                             cx,
-                        ))
-                        .child(self.group_label("Advanced encoder settings"))
-                        .child(self.dropdown_row(
-                            "Rate Control",
-                            "streaming_rate_control",
-                            &RATE_CONTROLS,
-                            cx,
-                        ))
-                        .child(self.dropdown_row(
-                            "CPU Usage Preset",
-                            "streaming_cpu_preset",
-                            &CPU_PRESETS,
-                            cx,
-                        ))
-                        .child(self.dropdown_row("Tune", "streaming_tune", &TUNES, cx))
-                        .child(self.profile_field_row(
-                            window,
-                            "Extra Options",
-                            "streaming_extra_options",
-                            cx,
                         ));
+                    if searching
+                        || self
+                            .draft
+                            .profile_value("streaming_advanced")
+                            .eq_ignore_ascii_case("true")
+                    {
+                        body = body
+                            .child(self.group_label("Advanced encoder settings"))
+                            .child(self.dropdown_row(
+                                "Rate Control",
+                                "streaming_rate_control",
+                                &RATE_CONTROLS,
+                                cx,
+                            ))
+                            .child(self.dropdown_row(
+                                "CPU Usage Preset",
+                                "streaming_cpu_preset",
+                                &CPU_PRESETS,
+                                cx,
+                            ))
+                            .child(self.dropdown_row("Tune", "streaming_tune", &TUNES, cx))
+                            .child(self.profile_field_row(
+                                window,
+                                "Extra Options",
+                                "streaming_extra_options",
+                                cx,
+                            ));
+                    }
                 }
                 OutputTab::Recording => {
                     body = body
@@ -1580,6 +1689,23 @@ impl SettingsModal {
                             TextField::RecordPath,
                             cx,
                         ))
+                        .child(
+                            self.extra(
+                                "recording path browse folder",
+                                div().flex().child(
+                                    action_button(
+                                        "record-path-browse",
+                                        "Browse…",
+                                        ButtonKind::Plain,
+                                        true,
+                                        self.theme,
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.browse_record_path(cx)),
+                                    ),
+                                ),
+                            ),
+                        )
                         .child(self.option_row(
                             "Recording format",
                             "record_format",
@@ -1587,96 +1713,116 @@ impl SettingsModal {
                             &RECORD_FORMATS,
                             cx,
                         ))
-                        .child(self.profile_toggle_row("Advanced", "record_advanced", cx))
-                        .child(self.profile_toggle_row("Custom Output", "record_custom_output", cx))
-                        .child(self.group_label("Advanced encoder settings"))
-                        .child(self.option_field_row(
-                            window,
-                            "Video Encoder",
-                            "record_video_encoder",
-                            |options| &options.recording_video_encoders,
-                            &["x264", "h264_nvenc"],
-                            cx,
-                        ))
-                        .child(self.option_field_row(
-                            window,
-                            "Audio Encoder",
-                            "record_audio_encoder",
-                            |options| &options.recording_audio_encoders,
-                            &["aac", "mp4_aac"],
-                            cx,
-                        ))
                         .child(self.profile_field_row(
                             window,
-                            "Custom muxer Settings",
-                            "record_muxer_settings",
-                            cx,
-                        ))
-                        .child(self.group_label("Custom Output"))
-                        .child(self.dropdown_row(
-                            "Type Output",
-                            "record_custom_type",
-                            &["file", "url"],
-                            cx,
-                        ))
-                        .child(self.profile_field_row(window, "Path", "record_custom_path", cx))
-                        .child(self.dropdown_row(
-                            "Container",
-                            "record_custom_container",
-                            &RECORD_FORMATS,
-                            cx,
-                        ))
-                        .child(self.profile_field_row(
-                            window,
-                            "Video bitrate (kbps)",
+                            "Video bitrate (kbps, empty: as the stream)",
                             "record_custom_video_bitrate",
                             cx,
                         ))
                         .child(self.profile_field_row(
                             window,
-                            "Video encoder",
-                            "record_custom_video_encoder",
-                            cx,
-                        ))
-                        .child(self.profile_field_row(
-                            window,
-                            "Video encoder settings",
-                            "record_custom_video_settings",
-                            cx,
-                        ))
-                        .child(self.profile_field_row(
-                            window,
-                            "Audio bitrate (kbps)",
+                            "Audio bitrate (kbps, empty: as the stream)",
                             "record_custom_audio_bitrate",
                             cx,
                         ))
-                        .child(self.profile_field_row(
-                            window,
-                            "Audio encoder",
-                            "record_custom_audio_encoder",
-                            cx,
-                        ))
-                        .child(self.profile_field_row(
-                            window,
-                            "Audio encoder settings",
-                            "record_custom_audio_settings",
-                            cx,
-                        ));
+                        .child(self.profile_toggle_row("Advanced", "record_advanced", cx));
+                    if searching
+                        || self
+                            .draft
+                            .profile_value("record_advanced")
+                            .eq_ignore_ascii_case("true")
+                    {
+                        body = body
+                            .child(self.group_label("Advanced encoder settings"))
+                            .child(self.option_field_row(
+                                window,
+                                "Video Encoder",
+                                "record_video_encoder",
+                                |options| &options.recording_video_encoders,
+                                &["x264", "h264_nvenc"],
+                                cx,
+                            ))
+                            .child(self.option_field_row(
+                                window,
+                                "Audio Encoder",
+                                "record_audio_encoder",
+                                |options| &options.recording_audio_encoders,
+                                &["aac", "mp4_aac"],
+                                cx,
+                            ))
+                            .child(self.profile_field_row(
+                                window,
+                                "Custom muxer Settings",
+                                "record_muxer_settings",
+                                cx,
+                            ));
+                    }
+                    body = body.child(self.profile_toggle_row(
+                        "Custom Output",
+                        "record_custom_output",
+                        cx,
+                    ));
+                    if searching
+                        || self
+                            .draft
+                            .profile_value("record_custom_output")
+                            .eq_ignore_ascii_case("true")
+                    {
+                        body = body
+                            .child(self.group_label("Custom Output"))
+                            .child(self.dropdown_row(
+                                "Type Output",
+                                "record_custom_type",
+                                &["file", "url"],
+                                cx,
+                            ))
+                            .child(self.profile_field_row(window, "Path", "record_custom_path", cx))
+                            .child(self.dropdown_row(
+                                "Container",
+                                "record_custom_container",
+                                &RECORD_FORMATS,
+                                cx,
+                            ))
+                            .child(self.profile_field_row(
+                                window,
+                                "Video encoder",
+                                "record_custom_video_encoder",
+                                cx,
+                            ))
+                            .child(self.profile_field_row(
+                                window,
+                                "Video encoder settings",
+                                "record_custom_video_settings",
+                                cx,
+                            ))
+                            .child(self.profile_field_row(
+                                window,
+                                "Audio encoder",
+                                "record_custom_audio_encoder",
+                                cx,
+                            ))
+                            .child(self.profile_field_row(
+                                window,
+                                "Audio encoder settings",
+                                "record_custom_audio_settings",
+                                cx,
+                            ));
+                    }
                 }
                 OutputTab::Audio => {
-                    for channel in 1..=5u8 {
+                    for (channel, (bitrate, name)) in (1..).zip(AUDIO_CHANNEL_KEYS) {
                         body = body
                             .child(self.group_label(&format!("Channel {channel}")))
                             .child(self.dropdown_row(
-                                "Audio bitrate",
-                                boxed_key(format!("audio_channel_{channel}_bitrate")),
+                                &format!("Channel {channel} audio bitrate"),
+                                bitrate,
                                 &AUDIO_BITRATES,
                                 cx,
                             ))
                             .child(self.profile_field_row(
                                 window,
-                                "Name",
-                                boxed_key(format!("audio_channel_{channel}_name")),
+                                &format!("Channel {channel} name"),
+                                name,
                                 cx,
                             ));
                     }
@@ -1684,46 +1830,50 @@ impl SettingsModal {
             },
             SettingsSection::Broadcast => {
                 body = body.child(self.group_label("Autocomplete services")).child(
-                    div().flex().flex_row().flex_wrap().gap_2().children(
-                        BROADCAST_SERVICES
-                            .iter()
-                            .map(|(name, url)| {
-                                let (name, url) = (*name, (*url).to_string());
-                                div()
-                                    .id(SharedString::from(format!("broadcast-service-{name}")))
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(self.theme.border)
-                                    .bg(self.theme.surface_active)
-                                    .text_color(self.theme.text)
-                                    .text_size(px(11.))
-                                    .child(name)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.draft
-                                            .set_field_text(TextField::StreamUrl, url.clone());
-                                        this.draft.notice =
-                                            Some("Service URL set — review the key".into());
-                                        cx.notify();
-                                    }))
-                            })
-                            .collect::<Vec<_>>(),
+                    self.extra(
+                        "service twitch youtube facebook custom",
+                        div().flex().flex_row().flex_wrap().gap_2().children(
+                            BROADCAST_SERVICES
+                                .iter()
+                                .map(|(name, url)| {
+                                    let (name, url) = (*name, (*url).to_string());
+                                    div()
+                                        .id(SharedString::from(format!("broadcast-service-{name}")))
+                                        .cursor_pointer()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(self.theme.border)
+                                        .bg(self.theme.surface_active)
+                                        .text_color(self.theme.text)
+                                        .text_size(px(11.))
+                                        .child(name)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.draft
+                                                .set_field_text(TextField::StreamUrl, url.clone());
+                                            this.draft.notice =
+                                                Some("Service URL set — review the key".into());
+                                            cx.notify();
+                                        }))
+                                })
+                                .collect::<Vec<_>>(),
+                        ),
                     ),
                 );
                 body = body
                     .child(
-                        div()
-                            .text_color(self.theme.text_muted)
-                            .text_size(px(10.))
-                            .child(
-                                "Protocols: RTMP · RTMPS · SRT · RIST · WHIP · WebRTC".to_string(),
-                            ),
+                        self.extra(
+                            "",
+                            div()
+                                .text_color(self.theme.text_muted)
+                                .text_size(px(10.))
+                                .child("Protocols: RTMP · RTMPS · SRT · WHIP".to_string()),
+                        ),
                     )
                     .child(self.field_row(
                         window,
-                        "URL",
+                        "Stream URL",
                         &settings.stream_url,
                         TextField::StreamUrl,
                         cx,
@@ -1738,39 +1888,42 @@ impl SettingsModal {
                     // (plan §5.2): flex column around the field row.
                     .child(div().flex_1().min_w_0().child(self.field_row(
                         window,
-                        "Key",
+                        "Stream key",
                         settings.stream_key.as_str(),
                         TextField::StreamKey,
                         cx,
                     )));
                 body = body.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_end()
-                        // 15px between the field and the Hide/Show button.
-                        .gap(px(15.))
-                        .child(key_row)
-                        .child(
-                            div()
-                                .id("broadcast-show-key")
-                                .cursor_pointer()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(self.theme.surface_active)
-                                .text_color(self.theme.text)
-                                .text_size(px(11.))
-                                .child(if self.key_visible {
-                                    "Hide key"
-                                } else {
-                                    "Show key"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.key_visible = !this.key_visible;
-                                    cx.notify();
-                                })),
-                        ),
+                    self.extra(
+                        "key show hide stream",
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_end()
+                            // 15px between the field and the Hide/Show button.
+                            .gap(px(15.))
+                            .child(key_row)
+                            .child(
+                                div()
+                                    .id("broadcast-show-key")
+                                    .cursor_pointer()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(self.theme.surface_active)
+                                    .text_color(self.theme.text)
+                                    .text_size(px(11.))
+                                    .child(if self.key_visible {
+                                        "Hide key"
+                                    } else {
+                                        "Show key"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.key_visible = !this.key_visible;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
                 );
             }
             SettingsSection::Audio => {
@@ -1823,6 +1976,20 @@ impl SettingsModal {
                     ));
             }
             SettingsSection::Video => {
+                if self.output_active {
+                    body = body.child(
+                        self.extra(
+                            "",
+                            div()
+                                .text_color(self.theme.warning)
+                                .text_size(px(12.))
+                                .child(
+                                "Recording or streaming is running. Video changes are saved, but \
+ take effect the next time you save with nothing running.",
+                            ),
+                        ),
+                    );
+                }
                 body = body
                     .child(self.group_label("Basic"))
                     .child(self.resolution_row(
@@ -1901,102 +2068,115 @@ impl SettingsModal {
                 body = body
                     .child(self.group_label("Interface style"))
                     .child(
-                        div().flex().flex_row().gap_2().children(
-                            [("RevoClassic", "classic"), ("RevoFuture", "future")]
-                                .iter()
-                                .map(|(label, value)| {
-                                    let value = (*value).to_string();
-                                    let active = self
-                                        .draft
-                                        .profile_value("interface_style")
-                                        .eq_ignore_ascii_case(&value);
-                                    div()
-                                        .id(SharedString::from(format!("look-style-{label}")))
-                                        .cursor_pointer()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(if active {
-                                            self.theme.accent
-                                        } else {
-                                            self.theme.border
-                                        })
-                                        .bg(if active {
-                                            self.theme.surface_active
-                                        } else {
-                                            self.theme.surface
-                                        })
-                                        .text_color(if active {
-                                            self.theme.text_strong
-                                        } else {
-                                            self.theme.text_muted
-                                        })
-                                        .text_size(px(11.))
-                                        .child(*label)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.draft.set_profile_value(
-                                                "interface_style",
-                                                value.clone(),
-                                            );
-                                            this.draft.notice = Some(
-                                                "Style applies when the settings are saved".into(),
-                                            );
-                                            cx.notify();
-                                        }))
-                                })
-                                .collect::<Vec<_>>(),
+                        self.extra(
+                            "style theme revoclassic revofuture look",
+                            div().flex().flex_row().gap_2().children(
+                                [("RevoClassic", "classic"), ("RevoFuture", "future")]
+                                    .iter()
+                                    .map(|(label, value)| {
+                                        let value = (*value).to_string();
+                                        let active = self
+                                            .draft
+                                            .profile_value("interface_style")
+                                            .eq_ignore_ascii_case(&value);
+                                        div()
+                                            .id(SharedString::from(format!("look-style-{label}")))
+                                            .cursor_pointer()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(if active {
+                                                self.theme.accent
+                                            } else {
+                                                self.theme.border
+                                            })
+                                            .bg(if active {
+                                                self.theme.surface_active
+                                            } else {
+                                                self.theme.surface
+                                            })
+                                            .text_color(if active {
+                                                self.theme.text_strong
+                                            } else {
+                                                self.theme.text_muted
+                                            })
+                                            .text_size(px(11.))
+                                            .child(*label)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.draft.set_profile_value(
+                                                    "interface_style",
+                                                    value.clone(),
+                                                );
+                                                this.draft.notice = Some(
+                                                    "Style applies when the settings are saved"
+                                                        .into(),
+                                                );
+                                                cx.notify();
+                                            }))
+                                    })
+                                    .collect::<Vec<_>>(),
+                            ),
                         ),
                     )
                     .child(self.group_label("Theme extraction"))
                     .child(
-                        div()
-                            .id("look-extract-theme")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(self.theme.border)
-                            .bg(self.theme.surface_active)
-                            .text_color(self.theme.text)
-                            .text_size(px(11.))
-                            .child("Extract default theme…")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                // Plan §4.2: pick the root directory (themes/ will be
-                                // created inside it) via the native folder dialog.
-                                let receiver = cx.prompt_for_paths(PathPromptOptions {
-                                    files: false,
-                                    directories: true,
-                                    multiple: false,
-                                    prompt: Some("Select theme root directory".into()),
-                                });
-                                cx.spawn(async move |modal, cx| {
-                                    let picked = receiver
-                                        .await
-                                        .ok()
-                                        .and_then(|r| r.ok().flatten())
-                                        .and_then(|paths| paths.into_iter().next());
-                                    let Some(root_dir) = picked else { return };
-                                    let root_dir = root_dir.to_string_lossy().into_owned();
-                                    let _ = modal.update(cx, move |_, cx| {
-                                        cx.emit(SettingsEvent::ExtractDefaultTheme { root_dir });
+                        self.extra(
+                            "extract theme",
+                            div()
+                                .id("look-extract-theme")
+                                .cursor_pointer()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(self.theme.border)
+                                .bg(self.theme.surface_active)
+                                .text_color(self.theme.text)
+                                .text_size(px(11.))
+                                .child("Extract default theme…")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    // Plan §4.2: pick the root directory (themes/ will be
+                                    // created inside it) via the native folder dialog.
+                                    let receiver = cx.prompt_for_paths(PathPromptOptions {
+                                        files: false,
+                                        directories: true,
+                                        multiple: false,
+                                        prompt: Some("Select theme root directory".into()),
                                     });
-                                })
-                                .detach();
-                            })),
+                                    cx.spawn(async move |modal, cx| {
+                                        let picked = receiver
+                                            .await
+                                            .ok()
+                                            .and_then(|r| r.ok().flatten())
+                                            .and_then(|paths| paths.into_iter().next());
+                                        let Some(root_dir) = picked else { return };
+                                        let root_dir = root_dir.to_string_lossy().into_owned();
+                                        let _ = modal.update(cx, move |_, cx| {
+                                            cx.emit(SettingsEvent::ExtractDefaultTheme {
+                                                root_dir,
+                                            });
+                                        });
+                                    })
+                                    .detach();
+                                })),
+                        ),
                     );
             }
             SettingsSection::Shortcuts => {
                 body = body.child(
-                    div()
-                        .text_color(self.theme.text_muted)
-                        .text_size(px(10.))
-                        .child(
-                            "Choose a row or … to capture a key combination. × clears it; "
+                    self.extra(
+                        "",
+                        div()
+                            .text_color(self.theme.text_muted)
+                            .text_size(px(10.))
+                            .child(
+                            "Shortcuts are stored, but have no effect yet. Choose a row or … to \
+ capture a key combination. × clears it; "
                                 .to_string()
                                 + "combinations are saved with the profile.",
                         ),
+                    ),
                 );
                 for (label, key) in SHORTCUTS {
                     body = body.child(self.shortcut_row(label, key, cx));
@@ -2050,83 +2230,88 @@ impl SettingsModal {
                         cx,
                     ))
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("other-export-profile")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(self.theme.border)
-                                    .bg(self.theme.surface_active)
-                                    .text_color(self.theme.text)
-                                    .text_size(px(11.))
-                                    .child("OBS Studio profile — Export profile")
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        let starting_dir = std::env::current_dir()
-                                            .unwrap_or_else(|_| std::path::PathBuf::from("/"));
-                                        let receiver = cx.prompt_for_new_path(
-                                            &starting_dir,
-                                            Some("revo-profile.json"),
-                                        );
-                                        cx.spawn(async move |modal, cx| {
-                                            let path =
-                                                receiver.await.ok().and_then(|r| r.ok().flatten());
-                                            let Some(path) = path else { return };
-                                            let path = path.to_string_lossy().into_owned();
-                                            let _ = modal.update(cx, move |modal, cx| {
-                                                let include_stream_key =
-                                                    modal.draft.export_stream_key;
-                                                cx.emit(SettingsEvent::ExportProfile {
-                                                    path,
-                                                    include_stream_key,
+                        self.extra(
+                            "profile import export obs",
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("other-export-profile")
+                                        .cursor_pointer()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(self.theme.border)
+                                        .bg(self.theme.surface_active)
+                                        .text_color(self.theme.text)
+                                        .text_size(px(11.))
+                                        .child("OBS Studio profile — Export profile")
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            let starting_dir = std::env::current_dir()
+                                                .unwrap_or_else(|_| std::path::PathBuf::from("/"));
+                                            let receiver = cx.prompt_for_new_path(
+                                                &starting_dir,
+                                                Some("revo-profile.json"),
+                                            );
+                                            cx.spawn(async move |modal, cx| {
+                                                let path = receiver
+                                                    .await
+                                                    .ok()
+                                                    .and_then(|r| r.ok().flatten());
+                                                let Some(path) = path else { return };
+                                                let path = path.to_string_lossy().into_owned();
+                                                let _ = modal.update(cx, move |modal, cx| {
+                                                    let include_stream_key =
+                                                        modal.draft.export_stream_key;
+                                                    cx.emit(SettingsEvent::ExportProfile {
+                                                        path,
+                                                        include_stream_key,
+                                                    });
                                                 });
+                                            })
+                                            .detach();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("other-import-profile")
+                                        .cursor_pointer()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(self.theme.border)
+                                        .bg(self.theme.surface_active)
+                                        .text_color(self.theme.text)
+                                        .text_size(px(11.))
+                                        .child("Import profile")
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                                                files: true,
+                                                directories: false,
+                                                multiple: false,
+                                                prompt: Some("OBS profile JSON".into()),
                                             });
-                                        })
-                                        .detach();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("other-import-profile")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(self.theme.border)
-                                    .bg(self.theme.surface_active)
-                                    .text_color(self.theme.text)
-                                    .text_size(px(11.))
-                                    .child("Import profile")
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        let receiver = cx.prompt_for_paths(PathPromptOptions {
-                                            files: true,
-                                            directories: false,
-                                            multiple: false,
-                                            prompt: Some("OBS profile JSON".into()),
-                                        });
-                                        cx.spawn(async move |modal, cx| {
-                                            let picked = receiver
-                                                .await
-                                                .ok()
-                                                .and_then(|r| r.ok().flatten())
-                                                .and_then(|paths| paths.into_iter().next());
-                                            let Some(path) = picked else { return };
-                                            let path = path.to_string_lossy().into_owned();
-                                            let _ = modal.update(cx, move |_, cx| {
-                                                cx.emit(SettingsEvent::ImportProfile { path });
-                                            });
-                                        })
-                                        .detach();
-                                    })),
-                            ),
+                                            cx.spawn(async move |modal, cx| {
+                                                let picked = receiver
+                                                    .await
+                                                    .ok()
+                                                    .and_then(|r| r.ok().flatten())
+                                                    .and_then(|paths| paths.into_iter().next());
+                                                let Some(path) = picked else { return };
+                                                let path = path.to_string_lossy().into_owned();
+                                                let _ = modal.update(cx, move |_, cx| {
+                                                    cx.emit(SettingsEvent::ImportProfile { path });
+                                                });
+                                            })
+                                            .detach();
+                                        })),
+                                ),
+                        ),
                     )
                     .child(self.group_label("Profiles"))
                     .child(self.field_row(
@@ -2137,10 +2322,13 @@ impl SettingsModal {
                         cx,
                     ))
                     .child(
-                        div()
-                            .text_color(self.theme.text_muted)
-                            .text_size(px(11.))
-                            .child("Profiles persist in data/profiles."),
+                        self.extra(
+                            "",
+                            div()
+                                .text_color(self.theme.text_muted)
+                                .text_size(px(11.))
+                                .child("Profiles persist in data/profiles."),
+                        ),
                     )
                     .child(self.group_label("Paths and OBS integration"))
                     .child(self.field_row(
@@ -2180,14 +2368,17 @@ impl SettingsModal {
                         cx,
                     ))
                     .child(
-                        div()
-                            .text_color(self.theme.text_muted)
-                            .text_size(px(10.))
-                            .child(
+                        self.extra(
+                            "",
+                            div()
+                                .text_color(self.theme.text_muted)
+                                .text_size(px(10.))
+                                .child(
                                 "nvenc_legacy uses the legacy H.264 NVENC path (Maxwell/Optimus); "
                                     .to_string()
                                     + "falls back to x264 when unavailable.",
                             ),
+                        ),
                     )
                     .child(
                         self.toggle_row(
@@ -2195,7 +2386,7 @@ impl SettingsModal {
                             self.draft
                                 .profile_value("demo_mode")
                                 .eq_ignore_ascii_case("true"),
-                            boxed_id("other-demo-mode".into()),
+                            "other-demo-mode",
                             |draft| draft.toggle_profile("demo_mode"),
                             cx,
                         ),
@@ -2220,6 +2411,9 @@ impl SettingsModal {
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
+        if !self.draft.is_dirty() {
+            return;
+        }
         match self.draft.commit() {
             Ok(settings) => cx.emit(SettingsEvent::Saved(settings)),
             Err(_) => cx.notify(),
@@ -2233,68 +2427,114 @@ impl SettingsModal {
         cx.emit(SettingsEvent::Cancelled);
     }
 
-    /// Asks before unsaved edits are dropped. Covers the form, so nothing below
-    /// can be changed meanwhile.
-    fn discard_prompt(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn prompt(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let theme = self.theme;
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .child(label)
+        let button = |id: &'static str, label: &'static str, kind| {
+            action_button(id, label, kind, true, theme)
         };
-        div()
-            .id("settings-discard-layer")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui::rgba(0x00000099))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .max_w(px(360.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border_strong)
-                    .bg(theme.surface)
-                    .text_color(theme.text)
-                    .child(div().text_size(px(14.)).child("Discard unsaved changes?"))
-                    .child(
-                        div()
-                            .text_color(theme.text_muted)
-                            .text_size(px(12.))
-                            .child("Your edits in Settings have not been saved."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                button("settings-keep-editing", "Keep editing")
-                                    .bg(theme.surface_active)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.discard_confirm = false;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                button("settings-discard", "Discard")
-                                    .bg(theme.danger)
-                                    .text_color(theme.text_strong)
-                                    .on_click(cx.listener(|this, _, _, cx| this.discard_edits(cx))),
-                            ),
+        if self.discard_confirm {
+            return Some(prompt_layer(
+                "settings-discard-layer",
+                "Discard unsaved changes?",
+                "Your edits in Settings have not been saved.",
+                theme,
+                [
+                    button("settings-keep-editing", "Keep editing", ButtonKind::Plain).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.discard_confirm = false;
+                            cx.notify();
+                        }),
                     ),
+                    button("settings-discard", "Discard", ButtonKind::Danger)
+                        .on_click(cx.listener(|this, _, _, cx| this.discard_edits(cx))),
+                ],
+            ));
+        }
+        self.reset_confirm.then(|| {
+            prompt_layer(
+                "settings-reset-layer",
+                "Reset all settings?",
+                "Every section goes back to its defaults, including the stream key and the \
+                 paths. Nothing is stored until you save.",
+                theme,
+                [
+                    button("settings-reset-keep", "Cancel", ButtonKind::Plain).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.reset_confirm = false;
+                            cx.notify();
+                        }),
+                    ),
+                    button("settings-reset-confirm", "Reset", ButtonKind::Danger).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.reset_confirm = false;
+                            this.draft.reset_defaults();
+                            this.focused_field = None;
+                            cx.notify();
+                        }),
+                    ),
+                ],
             )
+        })
+    }
+
+    /// Shows a section from its top; ends a search.
+    fn show_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.draft.select_section(section);
+        self.draft.search.clear();
+        self.focused_field = None;
+        self.open_dropdown = None;
+        self.content_scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
+    fn show_next_section(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        let current = SECTION_LABELS
+            .iter()
+            .position(|(section, _, _)| *section == self.draft.active_section);
+        let next =
+            crate::components::focus_nav::cycle_index(SECTION_LABELS.len(), current, backwards);
+        self.show_section(SECTION_LABELS[next.unwrap_or(0)].0, cx);
+    }
+
+    /// Every row that matches the search, under the name of its section.
+    fn search_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let mut results = div().flex().flex_col().gap_3();
+        let mut found = false;
+        for (section, label, _) in SECTION_LABELS {
+            let tabs: &[(OutputTab, &str)] = if section == SettingsSection::Output {
+                &OUTPUT_TABS
+            } else {
+                &[(OutputTab::Streaming, "")]
+            };
+            for (tab, tab_label) in tabs {
+                self.hits.set(0);
+                let body = self.section_body(section, *tab, window, cx);
+                if self.hits.get() == 0 {
+                    continue;
+                }
+                found = true;
+                let title = match *tab_label {
+                    "" => label.to_string(),
+                    tab_label => format!("{label} › {tab_label}"),
+                };
+                results = results
+                    .child(
+                        div()
+                            .text_color(self.theme.text_strong)
+                            .text_size(px(14.))
+                            .child(title),
+                    )
+                    .child(body);
+            }
+        }
+        if !found {
+            results = results.child(
+                div()
+                    .text_color(self.theme.text_muted)
+                    .child(format!("Nothing matches “{}”.", self.draft.search.trim())),
+            );
+        }
+        results
     }
 
     /// Shared Cancel/Escape path (plan §13.2): a dirty draft asks before its
@@ -2307,16 +2547,6 @@ impl SettingsModal {
             cx.emit(SettingsEvent::Cancelled);
         }
     }
-}
-
-/// Heap-leaked stable element id for `profile`-backed rows.
-fn boxed_id(id: String) -> &'static str {
-    Box::leak(id.into_boxed_str())
-}
-
-/// Heap-leaked stable profile key for channel rows (the loop needs &'static).
-fn boxed_key(key: String) -> &'static str {
-    Box::leak(key.into_boxed_str())
 }
 
 impl Render for SettingsModal {
@@ -2334,9 +2564,23 @@ impl Render for SettingsModal {
             .flex_col()
             .gap_1()
             .w(gpui::px(176.))
-            .flex_none();
+            .flex_none()
+            .h_full()
+            .id("settings-rail")
+            .overflow_y_scroll();
+        self.field_order.clear();
+        let search = self.draft.search.clone();
+        rail = rail.child(div().flex_none().pb_2().child(self.field_row(
+            window,
+            "",
+            &search,
+            TextField::Search,
+            cx,
+        )));
+        let issues = self.draft.validation_errors();
         for (section, label, icon) in SECTION_LABELS {
-            let active = self.draft.active_section == section;
+            let active = self.draft.active_section == section && !self.searching();
+            let invalid = issues.iter().any(|issue| issue.section == section);
             // Unsaved edits paint a dot next to the section that owns them
             // (plan §13.2).
             let dirty = self.draft.section_dirty(section);
@@ -2347,6 +2591,7 @@ impl Render for SettingsModal {
                     .px_2()
                     .py_1()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_2()
                     .rounded_md()
@@ -2355,6 +2600,7 @@ impl Render for SettingsModal {
                     } else {
                         self.theme.surface
                     })
+                    .hover(|row| row.bg(self.theme.surface_elevated))
                     .text_color(if active {
                         self.theme.text_strong
                     } else {
@@ -2370,6 +2616,9 @@ impl Render for SettingsModal {
                         13.,
                     ))
                     .child(SharedString::from(label))
+                    .when(invalid, |row| {
+                        row.child(div().text_color(self.theme.danger).child("!"))
+                    })
                     .when(dirty, |row| {
                         row.child(
                             div()
@@ -2381,23 +2630,17 @@ impl Render for SettingsModal {
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.draft.select_section(section);
-                        this.focused_field = None;
-                        cx.notify();
+                        this.show_section(section, cx);
                     })),
             );
         }
 
         // Output sub-tabs sit at the top of the content area (Svelte keeps
         // them beside the section names, not at the bottom).
-        let mut content = div().flex().flex_col().gap_2().flex_1().min_w_0().min_h_0();
-        if self.draft.active_section == SettingsSection::Output {
+        let mut content = div().flex().flex_col().gap_2().flex_1().min_w_0().h_full();
+        if self.draft.active_section == SettingsSection::Output && !self.searching() {
             let mut tabs = div().flex().flex_row().gap_1();
-            for (tab, label) in [
-                (OutputTab::Streaming, "Streaming"),
-                (OutputTab::Recording, "Recording"),
-                (OutputTab::Audio, "Audio"),
-            ] {
+            for (tab, label) in OUTPUT_TABS {
                 let active = self.draft.output_tab == tab;
                 tabs = tabs.child(
                     div()
@@ -2422,6 +2665,7 @@ impl Render for SettingsModal {
                         .text_size(px(11.))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.draft.select_output_tab(tab);
+                            this.content_scroll.set_offset(Default::default());
                             this.focused_field = None;
                             cx.notify();
                         }))
@@ -2438,12 +2682,29 @@ impl Render for SettingsModal {
                     .child(SharedString::from(notice)),
             );
         }
-        content = content.child(self.section_body(window, cx));
+        let rows = if self.searching() {
+            self.search_results(window, cx)
+        } else {
+            let (section, tab) = (self.draft.active_section, self.draft.output_tab);
+            self.section_body(section, tab, window, cx)
+        };
+        // Only the rows scroll: sections and tabs stay in reach.
+        content = content.child(
+            div()
+                .id("settings-content")
+                .flex_1()
+                .min_h_0()
+                .pr_2()
+                .overflow_y_scroll()
+                .scrollbar_width(px(8.))
+                .track_scroll(&self.content_scroll)
+                .child(rows),
+        );
 
         let dirty_note = if self.draft.is_dirty() {
             SharedString::from("Unsaved changes")
         } else {
-            SharedString::from("Saved")
+            SharedString::from("No unsaved changes")
         };
         let validation = self.draft.validation_errors();
         let error_count = validation.len();
@@ -2459,7 +2720,7 @@ impl Render for SettingsModal {
             None => String::new(),
         };
 
-        let config = ModalConfig::standard("Settings", ModalSize::Workspace);
+        let config = ModalConfig::standard("Settings", ModalSize::Workspace).filling();
         let theme = self.theme;
         // Clicking the validation summary jumps to the section that owns the
         // first error (plan §13.1).
@@ -2469,12 +2730,12 @@ impl Render for SettingsModal {
             .child(SharedString::from(error_note));
         let error_line = match first_issue {
             Some(issue) => {
-                let section = issue.section;
+                let (section, field) = (issue.section, issue.field);
                 error_line
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.draft.select_section(section);
-                        this.focused_field = None;
+                        this.show_section(section, cx);
+                        this.focused_field = field;
                         cx.notify();
                     }))
             }
@@ -2508,44 +2769,31 @@ impl Render for SettingsModal {
                     .justify_end()
                     .gap_2()
                     .child(
-                        div()
-                            .id("settings-reset")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(theme.surface_active)
-                            .text_color(theme.text_muted)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.draft.reset_defaults();
-                                this.focused_field = None;
-                                cx.notify();
-                            }))
-                            .child("Reset defaults"),
+                        action_button(
+                            "settings-reset",
+                            "Reset defaults",
+                            ButtonKind::Plain,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reset_confirm = true;
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        div()
-                            .id("settings-cancel")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(theme.surface_active)
-                            .text_color(theme.text)
-                            .on_click(cx.listener(|this, _, _, cx| this.request_cancel(cx)))
-                            .child("Cancel"),
+                        action_button("settings-cancel", "Cancel", ButtonKind::Plain, true, theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.request_cancel(cx))),
                     )
                     .child(
-                        div()
-                            .id("settings-save")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(theme.accent)
-                            .text_color(theme.text_strong)
-                            .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
-                            .child("Save"),
+                        action_button(
+                            "settings-save",
+                            "Save",
+                            ButtonKind::Primary,
+                            self.draft.is_dirty() && error_count == 0,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                     ),
             )
             .into_any_element();
@@ -2569,8 +2817,12 @@ impl Render for SettingsModal {
                 && !keystroke.modifiers.alt
                 && !keystroke.modifiers.platform
             {
-                if this.discard_confirm {
+                if this.discard_confirm || this.reset_confirm {
                     this.discard_confirm = false;
+                    this.reset_confirm = false;
+                    cx.notify();
+                } else if !this.draft.search.is_empty() {
+                    this.draft.search.clear();
                     cx.notify();
                 } else {
                     this.request_cancel(cx);
@@ -2578,8 +2830,20 @@ impl Render for SettingsModal {
                 return;
             }
             // The prompt owns the keyboard: typing must not reach the form.
-            if this.discard_confirm {
+            if this.discard_confirm || this.reset_confirm {
                 return;
+            }
+            if keystroke.modifiers.control && !keystroke.modifiers.alt {
+                match keystroke.key.as_str() {
+                    "s" => return this.confirm(cx),
+                    "f" => {
+                        this.focused_field = Some(TextField::Search);
+                        cx.notify();
+                        return;
+                    }
+                    "tab" => return this.show_next_section(keystroke.modifiers.shift, cx),
+                    _ => {}
+                }
             }
             if keystroke.key == "tab"
                 && !keystroke.modifiers.control
@@ -2631,17 +2895,21 @@ impl Render for SettingsModal {
                 // Natural height lets the modal-card body own scrolling when
                 // sections exceed the viewport; min_h_0 keeps flex children
                 // shrinkable so overflow is not clipped.
-                .w_full()
+                .size_full()
                 .min_h_0()
                 .track_focus(&self.field_focus)
                 .child(rail)
                 .child(content)
                 .on_key_down(on_key),
             Some(footer),
-            None,
+            Some(
+                close_x_button("settings-close", theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.request_cancel(cx)))
+                    .into_any_element(),
+            ),
         );
         let mut root = div().relative().size_full().child(shell);
-        if let Some(popup) = self.dropdown_popup(cx) {
+        if let Some(popup) = self.dropdown_popup(window, cx) {
             root = root.child(popup);
         }
         // The capture dialog sits above the settings card and owns its own
@@ -2656,10 +2924,7 @@ impl Render for SettingsModal {
                     .child(modal),
             );
         }
-        if self.discard_confirm {
-            root = root.child(self.discard_prompt(cx));
-        }
-        root
+        root.children(self.prompt(cx))
     }
 }
 

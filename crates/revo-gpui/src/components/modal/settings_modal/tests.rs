@@ -454,3 +454,92 @@ fn dropdown_escape_closes_without_changing_the_value(cx: &mut TestAppContext) {
         assert!(!modal.draft.is_dirty());
     });
 }
+
+#[gpui::test]
+fn search_finds_rows_of_every_section_and_escape_ends_it(cx: &mut TestAppContext) {
+    let (entity, cx) = cx.add_window_view(|_, cx| {
+        SettingsModal::new(
+            revo_core::settings::default_settings(),
+            RevoTheme::future(),
+            cx,
+        )
+    });
+    let mut events = cx.events(&entity);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-f b i t r a t e space k b p s");
+    cx.run_until_parked();
+    entity.update(cx, |modal, _| {
+        assert_eq!(modal.draft.search, "bitrate kbps");
+        // One streaming and two recording fields, each once.
+        assert_eq!(
+            modal.field_order,
+            vec![
+                TextField::ProfileKey("streaming_bitrate"),
+                TextField::ProfileKey("record_custom_video_bitrate"),
+                TextField::ProfileKey("record_custom_audio_bitrate"),
+            ]
+        );
+        assert!(!modal.draft.is_dirty(), "searching is no edit");
+    });
+    // Results are edited in place.
+    cx.simulate_keystrokes("tab 5");
+    cx.run_until_parked();
+    entity.update(cx, |modal, _| {
+        assert!(modal
+            .draft
+            .profile_value("streaming_bitrate")
+            .ends_with('5'));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    entity.update(cx, |modal, _| {
+        assert!(modal.draft.search.is_empty() && !modal.discard_confirm);
+    });
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn every_section_renders_and_the_keyboard_reaches_it(cx: &mut TestAppContext) {
+    let (entity, cx) = cx.add_window_view(|_, cx| {
+        SettingsModal::new(
+            revo_core::settings::default_settings(),
+            RevoTheme::classic(),
+            cx,
+        )
+    });
+    for (section, _, _) in SECTION_LABELS {
+        cx.run_until_parked();
+        entity.update(cx, |modal, _| {
+            assert_eq!(modal.draft.active_section, section)
+        });
+        cx.simulate_keystrokes("ctrl-tab");
+    }
+    entity.update(cx, |modal, _| {
+        assert_eq!(modal.draft.active_section, SettingsSection::General);
+    });
+}
+
+#[gpui::test]
+fn only_valid_changes_are_saved(cx: &mut TestAppContext) {
+    let (entity, cx) = cx.add_window_view(|_, cx| {
+        SettingsModal::new(
+            revo_core::settings::default_settings(),
+            RevoTheme::future(),
+            cx,
+        )
+    });
+    let mut events = cx.events(&entity);
+    let url = |cx: &mut gpui::VisualTestContext, text: &str| {
+        entity.update(cx, |modal, _| {
+            modal
+                .draft
+                .set_field_text(TextField::StreamUrl, text.into());
+        });
+        cx.simulate_keystrokes("ctrl-s");
+    };
+    cx.simulate_keystrokes("ctrl-s");
+    url(cx, "ftp://host");
+    assert!(events.try_recv().is_err());
+    url(cx, "rtmp://host/app");
+    assert!(matches!(events.try_recv(), Ok(SettingsEvent::Saved(_))));
+}
