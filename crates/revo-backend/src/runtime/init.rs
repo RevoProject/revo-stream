@@ -252,6 +252,10 @@ pub fn start_with_platform(
         std::env::set_var("MESA_LOADER_DRIVER_OVERRIDE", "llvmpipe");
     }
 
+    let saved_settings = crate::settings::core::settings_get()
+        .unwrap_or_else(|_| revo_core::settings::default_settings());
+    let video_config = crate::settings::output_config::VideoConfig::from_settings(&saved_settings);
+    let sample_rate = crate::settings::output_config::sample_rate(&saved_settings);
     let mut obs_vst_enabled = false;
     let mut built_in_browser_enabled = false;
     if let Ok(settings) = crate::settings::core::settings_get() {
@@ -539,13 +543,15 @@ pub fn start_with_platform(
                 .map(|c| c.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         );
-        if !reset_video_audio() {
+        if !reset_video_audio(&video_config, sample_rate) {
             // obs_startup already created the core, so retrying without a
             // teardown would hit "Tried to call obs_startup more than once".
             eprintln!("[init] reset_video_audio failed, releasing obs core");
             return Err("obs_reset_video/obs_reset_audio failed".to_string());
         }
-        eprintln!("[init] reset_video_audio ok");
+        runtime.scene_resolution = format!("{}x{}", video_config.base.0, video_config.base.1);
+        runtime.video_config = Some(video_config);
+        eprintln!("[init] reset_video_audio ok: {video_config:?}");
 
         unsafe {
             let mut candidates: Vec<ModuleCandidate> = Vec::new();
@@ -905,21 +911,12 @@ pub fn cleanup_scene(runtime: &mut crate::ObsRuntime) {
     runtime.last_record_path = None;
 }
 
-pub fn reset_video_audio() -> bool {
+pub fn reset_video_audio(
+    config: &crate::settings::output_config::VideoConfig,
+    sample_rate: u32,
+) -> bool {
     unsafe {
-        let mut ovi: revo_lib::obs::obs_video_info = std::mem::zeroed();
-        ovi.fps_num = 30;
-        ovi.fps_den = 1;
-        ovi.base_width = 1280;
-        ovi.base_height = 720;
-        ovi.output_width = 1280;
-        ovi.output_height = 720;
-        ovi.output_format = revo_lib::obs::video_format_VIDEO_FORMAT_NV12;
-        ovi.adapter = 0;
-        ovi.gpu_conversion = true;
-        ovi.colorspace = revo_lib::obs::video_colorspace_VIDEO_CS_709;
-        ovi.range = revo_lib::obs::video_range_type_VIDEO_RANGE_PARTIAL;
-        ovi.scale_type = revo_lib::obs::obs_scale_type_OBS_SCALE_BICUBIC;
+        let mut ovi = super::helpers::video_info(config);
 
         // Try each staged graphics module; on macOS the VM/hardware split
         // makes Metal device creation flaky, so fall back to OpenGL.
@@ -943,7 +940,7 @@ pub fn reset_video_audio() -> bool {
         }
 
         let mut oai: revo_lib::obs::obs_audio_info = std::mem::zeroed();
-        oai.samples_per_sec = 48_000;
+        oai.samples_per_sec = sample_rate;
         oai.speakers = revo_lib::obs::speaker_layout_SPEAKERS_STEREO;
         revo_lib::obs::obs_reset_audio(&oai as *const _)
     }

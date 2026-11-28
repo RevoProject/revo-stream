@@ -69,6 +69,8 @@ pub struct ObsRuntime {
     pub last_record_path: Option<PathBuf>,
     pub video_encoder_preference: VideoEncoderPreference,
     pub scene_resolution: String,
+    /// What libobs was last configured with.
+    pub video_config: Option<settings::output_config::VideoConfig>,
     pub planner_init: Option<PlannerInit>,
     pub transition_source: *mut obs::obs_source,
     pub program_transition_kind: String,
@@ -111,6 +113,7 @@ impl Default for ObsRuntime {
             last_record_path: None,
             video_encoder_preference: VideoEncoderPreference::default(),
             scene_resolution: "1920x1080".to_string(),
+            video_config: None,
             planner_init: None,
             transition_source: std::ptr::null_mut(),
             program_transition_kind: "cut".to_string(),

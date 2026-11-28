@@ -1,32 +1,42 @@
+use super::output_config::VideoConfig;
+
+/// Applies a video configuration to a running libobs. Does nothing when it is
+/// already in effect.
+pub fn apply_video_config(
+    runtime: &mut crate::ObsRuntime,
+    config: VideoConfig,
+) -> Result<(), String> {
+    if runtime.video_config == Some(config) {
+        return Ok(());
+    }
+    if !runtime.output_record.is_null() || !runtime.output_stream.is_null() {
+        return Err("Cannot change video settings while recording/streaming".to_string());
+    }
+    // obs_reset_video frees graphics resources — drop the texrender first so
+    // the preview re-creates it lazily instead of using a dangling pointer.
+    crate::runtime::preview::destroy_preview_renderer(runtime);
+    if !crate::runtime::helpers::reset_video(&config) {
+        return Err("obs_reset_video failed".to_string());
+    }
+    runtime.scene_resolution = format!("{}x{}", config.base.0, config.base.1);
+    runtime.video_config = Some(config);
+    Ok(())
+}
+
 pub fn set_scene_resolution(
     runtime: &mut crate::ObsRuntime,
     resolution: String,
 ) -> Result<String, String> {
-    if !runtime.output_record.is_null() || !runtime.output_stream.is_null() {
-        return Err("Cannot change resolution while recording/streaming".to_string());
-    }
-
-    let parts: Vec<&str> = resolution.split('x').collect();
-    if parts.len() != 2 {
-        return Err("Invalid resolution format".to_string());
-    }
-    let width: u32 = parts[0]
-        .trim()
-        .parse()
-        .map_err(|_| "Invalid width".to_string())?;
-    let height: u32 = parts[1]
-        .trim()
-        .parse()
-        .map_err(|_| "Invalid height".to_string())?;
-
-    // obs_reset_video frees graphics resources — drop the texrender first so
-    // the preview re-creates it lazily instead of using a dangling pointer.
-    crate::runtime::preview::destroy_preview_renderer(runtime);
-
-    let ok = crate::runtime::helpers::reset_video_with_resolution(width, height);
-    if !ok {
-        return Err("obs_reset_video failed".to_string());
-    }
-    runtime.scene_resolution = format!("{width}x{height}");
-    Ok(format!("Resolution set to {width}x{height}"))
+    let base = revo_core::planner::parse_resolution(&resolution)
+        .ok_or_else(|| "Invalid resolution format".to_string())?;
+    let current = runtime
+        .video_config
+        .unwrap_or_else(|| VideoConfig::from_settings(&revo_core::settings::default_settings()));
+    let config = VideoConfig {
+        base,
+        output: base,
+        ..current
+    };
+    apply_video_config(runtime, config)?;
+    Ok(format!("Resolution set to {}x{}", base.0, base.1))
 }

@@ -107,6 +107,9 @@ pub fn start_streaming_to(
     }
 
     runtime.stream_failure = None;
+    let config = crate::settings::output_config::EncoderConfig::streaming(
+        &crate::settings::core::settings_get()?,
+    );
     let mut preference = runtime.video_encoder_preference;
     for _attempt in 0..3 {
         let mut service = std::ptr::null_mut();
@@ -139,6 +142,7 @@ pub fn start_streaming_to(
             };
         }
 
+        config.apply(video_encoder, audio_encoder);
         // SAFETY: dropped before the output is released on every path.
         let monitor = unsafe { super::output_monitor::OutputMonitor::attach(output) };
         if unsafe { revo_lib::obs::obs_output_start(output) } {

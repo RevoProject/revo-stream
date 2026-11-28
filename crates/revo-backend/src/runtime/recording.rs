@@ -12,6 +12,9 @@ pub fn start_recording(
     }
 
     runtime.record_failure = None;
+    let config = crate::settings::output_config::EncoderConfig::recording(
+        &crate::settings::core::settings_get()?,
+    );
     let resolved_path = super::helpers::resolve_record_path(&output_path)?;
     super::encoders::recording_format(&resolved_path)?;
     eprintln!("[record] path={:?}", resolved_path);
@@ -47,6 +50,7 @@ pub fn start_recording(
             }
             return Err("failed to create encoders".to_string());
         }
+        config.apply(video_encoder, audio_encoder);
         unsafe {
             revo_lib::obs::obs_encoder_set_video(video_encoder, revo_lib::obs::obs_get_video());
             revo_lib::obs::obs_encoder_set_audio(audio_encoder, revo_lib::obs::obs_get_audio());
@@ -113,6 +117,7 @@ pub fn start_recording(
                 }
                 return Err("failed to create encoders".to_string());
             }
+            config.apply(video_encoder, audio_encoder);
             unsafe {
                 revo_lib::obs::obs_encoder_set_video(video_encoder, revo_lib::obs::obs_get_video());
                 revo_lib::obs::obs_encoder_set_audio(audio_encoder, revo_lib::obs::obs_get_audio());

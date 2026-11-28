@@ -137,24 +137,38 @@ fn graphics_backend_matches_platform() {
     );
 }
 
-pub fn reset_video_with_resolution(width: u32, height: u32) -> bool {
-    unsafe {
-        let graphics_module = graphics_module();
-        let mut ovi: revo_lib::obs::obs_video_info = std::mem::zeroed();
-        ovi.graphics_module = graphics_module.as_ptr();
-        ovi.fps_num = 30;
-        ovi.fps_den = 1;
-        ovi.base_width = width;
-        ovi.base_height = height;
-        ovi.output_width = width;
-        ovi.output_height = height;
-        ovi.output_format = revo_lib::obs::video_format_VIDEO_FORMAT_NV12;
-        ovi.adapter = 0;
-        ovi.gpu_conversion = true;
-        ovi.colorspace = revo_lib::obs::video_colorspace_VIDEO_CS_709;
-        ovi.range = revo_lib::obs::video_range_type_VIDEO_RANGE_PARTIAL;
-        ovi.scale_type = revo_lib::obs::obs_scale_type_OBS_SCALE_BICUBIC;
+/// Video parameters for `config`; the caller fills in the graphics module.
+pub fn video_info(
+    config: &crate::settings::output_config::VideoConfig,
+) -> revo_lib::obs::obs_video_info {
+    use crate::settings::output_config::ScaleFilter;
+    // SAFETY: a C struct of integers and pointers, valid when zeroed.
+    let mut ovi: revo_lib::obs::obs_video_info = unsafe { std::mem::zeroed() };
+    (ovi.fps_num, ovi.fps_den) = config.fps;
+    (ovi.base_width, ovi.base_height) = config.base;
+    (ovi.output_width, ovi.output_height) = config.output;
+    ovi.output_format = revo_lib::obs::video_format_VIDEO_FORMAT_NV12;
+    ovi.adapter = 0;
+    ovi.gpu_conversion = true;
+    ovi.colorspace = revo_lib::obs::video_colorspace_VIDEO_CS_709;
+    ovi.range = revo_lib::obs::video_range_type_VIDEO_RANGE_PARTIAL;
+    ovi.scale_type = match config.scale {
+        ScaleFilter::Bilinear => revo_lib::obs::obs_scale_type_OBS_SCALE_BILINEAR,
+        ScaleFilter::Area => revo_lib::obs::obs_scale_type_OBS_SCALE_AREA,
+        ScaleFilter::Bicubic => revo_lib::obs::obs_scale_type_OBS_SCALE_BICUBIC,
+        ScaleFilter::Lanczos => revo_lib::obs::obs_scale_type_OBS_SCALE_LANCZOS,
+    };
+    ovi
+}
 
+/// Reconfigures libobs. Not while an output runs, and only after the preview
+/// renderer is gone: the reset frees graphics resources.
+pub fn reset_video(config: &crate::settings::output_config::VideoConfig) -> bool {
+    let graphics_module = graphics_module();
+    let mut ovi = video_info(config);
+    ovi.graphics_module = graphics_module.as_ptr();
+    // SAFETY: `ovi` and the module name outlive the call.
+    unsafe {
         revo_lib::obs::obs_reset_video(&mut ovi as *mut _)
             == revo_lib::obs::OBS_VIDEO_SUCCESS as i32
     }

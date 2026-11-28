@@ -439,6 +439,7 @@ impl ObsBackendRuntime {
             BackendCommand::SaveSettings { settings } => {
                 let message = crate::settings::core::settings_save(settings)?;
                 self.settings = crate::settings::core::settings_get().ok();
+                self.apply_video_settings()?;
                 Ok(message)
             }
             BackendCommand::SetStudioMode(enabled) => {
@@ -749,9 +750,20 @@ impl ObsBackendRuntime {
                     .map_err(|e| format!("failed to read '{path}': {e}"))?;
                 let message = crate::settings::profile_obs::import_profile_obs(json)?;
                 self.settings = crate::settings::core::settings_get().ok();
+                self.apply_video_settings()?;
                 Ok(message)
             }
         }
+    }
+
+    /// Brings a running libobs in line with the saved video settings.
+    fn apply_video_settings(&mut self) -> Result<(), String> {
+        let Some(settings) = self.settings.as_ref().filter(|_| self.runtime.initialized) else {
+            return Ok(());
+        };
+        let config = crate::settings::output_config::VideoConfig::from_settings(settings);
+        crate::settings::video_settings::apply_video_config(&mut self.runtime, config)
+            .map_err(|error| format!("settings saved, but video is unchanged: {error}"))
     }
 
     /// Whether an output changed state on its own since the last call.
