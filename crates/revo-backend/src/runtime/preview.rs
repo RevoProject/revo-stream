@@ -25,9 +25,11 @@ unsafe fn clear_current_render_target() {
     );
 }
 
+/// Hand-over file of the Graphic Planner, in the user's own data directory: a
+/// fixed name in the temp directory could be planted by someone else.
 pub fn planner_init_temp_path() -> Result<std::path::PathBuf, String> {
-    let dir = std::env::temp_dir().join("revostream");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create planner temp dir: {e}"))?;
+    let dir = crate::settings::core::runtime_data_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create planner dir: {e}"))?;
     Ok(dir.join("graphic_planner_init.json"))
 }
 
@@ -43,7 +45,7 @@ pub fn build_planner_init(init: crate::PlannerInitInput) -> crate::PlannerInit {
 
     if let Ok(path) = planner_init_temp_path() {
         if let Ok(raw) = serde_json::to_string_pretty(&planner_init) {
-            let _ = std::fs::write(path, raw);
+            let _ = crate::utils::atomic::write_private(path, raw);
         }
     }
 

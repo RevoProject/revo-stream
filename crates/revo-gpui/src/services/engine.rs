@@ -822,6 +822,10 @@ fn engine_binary_path() -> Option<PathBuf> {
     if sibling.is_file() {
         return Some(sibling);
     }
+    // A release must not run a binary from the build machine's path.
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for profile in ["debug", "release"] {
         let candidate = manifest.join(format!(

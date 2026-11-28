@@ -43,11 +43,56 @@ fn sanitize_log_detail(value: serde_json::Value) -> serde_json::Value {
             serde_json::Value::Array(items) => {
                 serde_json::Value::Array(items.into_iter().map(sanitize_value).collect())
             }
+            serde_json::Value::String(text) => serde_json::Value::String(redact_text(&text)),
             other => other,
         }
     }
 
     sanitize_value(value)
+}
+
+/// Removes credentials from free text: every known secret, and the login and
+/// query of URLs, where services put theirs.
+pub fn redact_text(text: &str) -> String {
+    let mut text = text.to_string();
+    for secret in crate::settings::secrets::known_values() {
+        // Shorter values would blank out ordinary words.
+        if secret.len() >= 4 {
+            text = text.replace(&secret, "{redacted}");
+        }
+    }
+    redact_urls(&text)
+}
+
+fn redact_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        out.push_str(before);
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'))
+            .unwrap_or(after.len());
+        let url = &after[..end];
+        let authority_end = url.find(['/', '?', '#']).unwrap_or(url.len());
+        let start = match url[..authority_end].rfind('@') {
+            Some(login_end) => {
+                out.push_str("{redacted}");
+                login_end
+            }
+            None => 0,
+        };
+        match url[start..].find('?') {
+            Some(query) => {
+                out.push_str(&url[start..start + query]);
+                out.push_str("?{redacted}");
+            }
+            None => out.push_str(&url[start..]),
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn init_debug_log_file() -> Result<std::path::PathBuf, String> {
@@ -64,7 +109,8 @@ pub fn init_debug_log_file() -> Result<std::path::PathBuf, String> {
 
     let path = dir.join(format!("logs_{start_ts}.log"));
     if !path.exists() {
-        std::fs::write(&path, b"").map_err(|e| format!("failed to create log file: {e}"))?;
+        crate::utils::atomic::write_private(&path, b"")
+            .map_err(|e| format!("failed to create log file: {e}"))?;
     }
     Ok(path)
 }
@@ -105,7 +151,7 @@ pub fn push_debug_log_entry(action: String, detail: Option<serde_json::Value>) {
 
     let event = crate::LibObsActionEvent {
         timestamp_ms,
-        action,
+        action: redact_text(&action),
         detail: sanitized_detail,
     };
 
@@ -172,6 +218,32 @@ pub(crate) static REGISTRY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new((
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urls_lose_their_login_and_query() {
+        for (text, expected) in [
+            ("no address here", "no address here"),
+            ("to rtmp://host/app done", "to rtmp://host/app done"),
+            (
+                "open 'https://user:pass@host:1/p?token=abc#f' failed",
+                "open 'https://{redacted}@host:1/p?{redacted}' failed",
+            ),
+            (
+                "srt://h:1?streamid=k&x=1 srt://h:2?p=q",
+                "srt://h:1?{redacted} srt://h:2?{redacted}",
+            ),
+            ("ż://ż?ż", "ż://ż?{redacted}"),
+            ("trailing ://", "trailing ://"),
+        ] {
+            assert_eq!(redact_urls(text), expected);
+        }
+        let detail = serde_json::json!({ "a": ["https://h/?k=1"], "stream_key": "x" });
+        let clean = sanitize_log_detail(detail).to_string();
+        assert!(
+            !clean.contains("k=1") && !clean.contains("\"x\""),
+            "{clean}"
+        );
+    }
 
     #[test]
     fn get_clear_registry_snapshot_is_capped_and_clears() {

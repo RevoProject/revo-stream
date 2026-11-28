@@ -194,7 +194,12 @@ unsafe fn apply_imported_filters_to_source(
 }
 
 /// Applies the item state that is not part of the creation params.
-fn apply_imported_item_state(runtime: &crate::ObsRuntime, id: &str, src: &serde_json::Value) {
+fn apply_imported_item_state(
+    runtime: &crate::ObsRuntime,
+    id: &str,
+    src: &serde_json::Value,
+    hidden: bool,
+) {
     let item = match crate::current_scene(runtime) {
         Ok(scene) => crate::resolve_scene_item(scene, id),
         Err(_) => None,
@@ -205,7 +210,9 @@ fn apply_imported_item_state(runtime: &crate::ObsRuntime, id: &str, src: &serde_
     // SAFETY: the item was just created in the current scene and its source is
     // alive for as long as the item is.
     unsafe {
-        if let Some(visible) = src.get("visible").and_then(|v| v.as_bool()) {
+        if hidden {
+            revo_lib::obs::obs_sceneitem_set_visible(item, false);
+        } else if let Some(visible) = src.get("visible").and_then(|v| v.as_bool()) {
             revo_lib::obs::obs_sceneitem_set_visible(item, visible);
         }
         let source = revo_lib::obs::obs_sceneitem_get_source(item);
@@ -516,16 +523,24 @@ pub fn import_scene_collection(
     runtime: &mut crate::ObsRuntime,
     json: String,
 ) -> Result<String, String> {
-    let (created, skipped) = load_collection(runtime, json)?;
+    let Loaded {
+        created,
+        skipped,
+        held_back,
+    } = load_collection(runtime, json, true)?;
     if created == 0 {
         return Err("no sources imported (unsupported types?)".to_string());
     }
+    let mut message = "scene collection imported".to_string();
     if skipped > 0 {
-        return Ok(format!(
-            "scene collection imported with {skipped} skipped sources"
-        ));
+        message = format!("{message} with {skipped} skipped sources");
     }
-    Ok("scene collection imported".to_string())
+    if held_back > 0 {
+        message = format!(
+            "{message}; {held_back} browser sources are hidden until you check their address and show them"
+        );
+    }
+    Ok(message)
 }
 
 /// Loads an autosaved collection, which unlike an import may legitimately hold
@@ -534,15 +549,25 @@ pub fn restore_scene_collection(
     runtime: &mut crate::ObsRuntime,
     json: String,
 ) -> Result<usize, String> {
-    load_collection(runtime, json).map(|(_, skipped)| skipped)
+    load_collection(runtime, json, false).map(|loaded| loaded.skipped)
 }
 
-/// Replaces all scenes with the ones in `json`; returns the number of created
-/// and skipped sources.
+/// Sources handled while loading a collection.
+struct Loaded {
+    created: usize,
+    skipped: usize,
+    /// Browser sources left hidden.
+    held_back: usize,
+}
+
+/// Replaces all scenes with the ones in `json`. An `untrusted` collection comes
+/// from someone else: its browser sources stay hidden, because showing one
+/// loads its address and runs its script.
 fn load_collection(
     runtime: &mut crate::ObsRuntime,
     json: String,
-) -> Result<(usize, usize), String> {
+    untrusted: bool,
+) -> Result<Loaded, String> {
     let doc: serde_json::Value =
         serde_json::from_str(&json).map_err(|e| format!("invalid JSON: {e}"))?;
     let mut scenes: Vec<serde_json::Value> = Vec::new();
@@ -594,6 +619,7 @@ fn load_collection(
     let mut first_scene_name: Option<String> = None;
     let mut created = 0;
     let mut skipped = 0;
+    let mut held_back = 0;
     for scene_val in scenes {
         let scene_name = scene_val
             .get("name")
@@ -753,7 +779,9 @@ fn load_collection(
                         .and_then(|v| v.as_array())
                         .cloned()
                         .unwrap_or_default();
-                    apply_imported_item_state(runtime, create.id.as_str(), &src);
+                    let hold_back = untrusted && create.source_type == "browser_source";
+                    held_back += usize::from(hold_back);
+                    apply_imported_item_state(runtime, create.id.as_str(), &src, hold_back);
                     if !imported_filters.is_empty() {
                         let current_scene = crate::current_scene(runtime)?;
                         if let Some(item) =
@@ -783,5 +811,9 @@ fn load_collection(
         let _ = crate::set_current_scene_internal(runtime, selected.as_str());
     }
 
-    Ok((created, skipped))
+    Ok(Loaded {
+        created,
+        skipped,
+        held_back,
+    })
 }

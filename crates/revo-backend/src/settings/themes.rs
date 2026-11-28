@@ -346,6 +346,29 @@ pub fn write_theme_to_runtime(
     })
 }
 
+const MAX_THEME_ENTRIES: usize = 256;
+/// Unpacked size limit per file. The archive's own size says nothing: deflate
+/// can expand a thousandfold.
+const MAX_THEME_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+fn read_theme_entry<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    name: &str,
+) -> Result<String, String> {
+    let entry = archive
+        .by_name(name)
+        .map_err(|e| format!("failed to read {name}: {e}"))?;
+    let mut text = String::new();
+    let read = entry
+        .take(MAX_THEME_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("failed to parse {name} as UTF-8: {e}"))?;
+    if read as u64 > MAX_THEME_FILE_BYTES {
+        return Err(format!("{name} is larger than 2 MiB"));
+    }
+    Ok(text)
+}
+
 pub fn themes_import_archive(
     root_dir: Option<String>,
     file_name: String,
@@ -360,6 +383,12 @@ pub fn themes_import_archive(
 
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data))
         .map_err(|e| format!("invalid .revotheme archive: {e}"))?;
+
+    if archive.len() > MAX_THEME_ENTRIES {
+        return Err(format!(
+            ".revotheme has more than {MAX_THEME_ENTRIES} entries"
+        ));
+    }
 
     let mut file_paths: Vec<String> = Vec::new();
     for i in 0..archive.len() {
@@ -439,19 +468,8 @@ pub fn themes_import_archive(
             (cfg, css, Some(cfg_parent))
         };
 
-    let mut cfg_raw = String::new();
-    archive
-        .by_name(&cfg_path)
-        .map_err(|e| format!("failed to read config.revo: {e}"))?
-        .read_to_string(&mut cfg_raw)
-        .map_err(|e| format!("failed to parse config.revo as UTF-8: {e}"))?;
-
-    let mut css = String::new();
-    archive
-        .by_name(&css_path)
-        .map_err(|e| format!("failed to read theme.css: {e}"))?
-        .read_to_string(&mut css)
-        .map_err(|e| format!("failed to parse theme.css as UTF-8: {e}"))?;
+    let cfg_raw = read_theme_entry(&mut archive, &cfg_path)?;
+    let css = read_theme_entry(&mut archive, &css_path)?;
 
     if css.trim().is_empty() {
         return Err("theme.css cannot be empty".to_string());
@@ -515,4 +533,23 @@ pub fn themes_import_archive(
         Some(&version),
         &css,
     )
+}
+
+#[cfg(test)]
+#[test]
+fn a_theme_that_expands_without_end_is_refused() {
+    use std::io::Write;
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options: zip::write::SimpleFileOptions = Default::default();
+    archive.start_file("config.revo", options).unwrap();
+    archive.write_all(b"{}").unwrap();
+    archive.start_file("theme.css", options).unwrap();
+    let zeros = vec![b' '; 1024 * 1024];
+    for _ in 0..64 {
+        archive.write_all(&zeros).unwrap();
+    }
+    let bomb = archive.finish().unwrap().into_inner();
+    assert!(bomb.len() < 1024 * 1024, "the bomb itself is small");
+    let error = themes_import_archive(None, "x.revotheme".into(), bomb).map(|_| ());
+    assert!(error.unwrap_err().contains("larger than"));
 }

@@ -76,6 +76,35 @@ pub fn list_runtime_plugins_internal() -> Result<Vec<crate::PluginInfo>, String>
     Ok(plugins)
 }
 
+/// File of one user-installed plugin.
+pub fn runtime_plugin_file(module: &str) -> Option<std::path::PathBuf> {
+    let file_name = list_runtime_plugins_internal()
+        .ok()?
+        .into_iter()
+        .find(|plugin| plugin.module_name == module)?
+        .file_name;
+    [
+        crate::settings::core::runtime_plugins_dir(),
+        crate::settings::core::legacy_runtime_plugins_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|dir| dir.join(&file_name))
+    .find(|path| path.is_file())
+}
+
+/// Plugins enabled without a saved profile: everything approved so far. New
+/// ones start out disabled.
+pub fn default_enabled_modules() -> Vec<String> {
+    let approved = crate::settings::plugin_trust::approved_modules();
+    list_runtime_plugins_internal()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|plugin| plugin.module_name)
+        .filter(|module| approved.as_ref().map_or(true, |set| set.contains(module)))
+        .collect()
+}
+
 pub fn plugin_profile_active_name_internal() -> Result<String, String> {
     let file = crate::settings::core::runtime_plugin_active_profile_file()?;
     if !file.exists() {
@@ -119,7 +148,7 @@ pub fn plugin_profile_get_internal(name: &str) -> Result<crate::PluginProfile, S
 
     if !file.exists() {
         return Ok(crate::PluginProfile {
-            enabled_modules: available.iter().cloned().collect(),
+            enabled_modules: default_enabled_modules(),
         });
     }
 
@@ -286,6 +315,7 @@ pub fn plugin_profile_save(name: String, enabled_modules: Vec<String>) -> Result
         enabled_modules: modules,
     };
     plugin_profile_save_internal(&safe, &profile)?;
+    crate::settings::plugin_trust::approve_modules(&profile.enabled_modules)?;
     crate::logging::debug::push_debug_log_entry(
         "[plugins] plugin_profile_save:ok".to_string(),
         Some(serde_json::json!({

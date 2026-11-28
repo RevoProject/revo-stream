@@ -176,6 +176,26 @@ pub fn runtime_logs_root_dir() -> Result<PathBuf, String> {
     Ok(data_dir.join("..").join("logs"))
 }
 
+/// Largest document accepted for import.
+const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Reads a file the user picked for import, refusing oversized ones and
+/// anything that is not a regular file (a pipe would block the engine).
+pub fn read_limited(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let mut text = String::new();
+    let read = std::fs::File::open(path)?
+        .take(MAX_IMPORT_BYTES + 1)
+        .read_to_string(&mut text)?;
+    if read as u64 > MAX_IMPORT_BYTES {
+        return Err(std::io::Error::other("the file is larger than 16 MiB"));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +257,20 @@ mod tests {
         // A loose binary keeps its own directory as the resource root.
         assert_eq!(standalone_resource_dir(&root), root);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn imports_are_bounded_regular_files() {
+        let path = std::env::temp_dir().join(format!("revo-import-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(read_limited(&path).unwrap(), "{}");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_IMPORT_BYTES + 1)
+            .unwrap();
+        assert!(read_limited(&path).is_err());
+        assert!(read_limited(&std::env::temp_dir()).is_err());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

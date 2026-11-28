@@ -421,7 +421,7 @@ fn interact_profile_dir(profile_hash: u64) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-pub(super) fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {

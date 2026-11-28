@@ -70,6 +70,7 @@ pub fn import_profile_obs(json: String) -> Result<String, String> {
         .ok_or_else(|| "OBS profile must be a JSON object".to_string())?;
 
     let mut settings = crate::settings::core::settings_get()?;
+    let before = settings.clone();
 
     if let Some(stream) = obj.get("stream").and_then(|v| v.as_object()) {
         if let Some(server) = stream.get("server").and_then(|v| v.as_str()) {
@@ -132,7 +133,27 @@ pub fn import_profile_obs(json: String) -> Result<String, String> {
         }
     }
 
-    crate::settings::core::settings_save(settings)
+    let changes = important_changes(&before, &settings);
+    crate::settings::core::settings_save(settings)?;
+    Ok(format!("Profile imported{changes}"))
+}
+
+/// Names what an imported profile redirected. Values stay out: the address may
+/// carry a key.
+fn important_changes(before: &crate::AppSettings, after: &crate::AppSettings) -> String {
+    let changed: Vec<&str> = [
+        ("stream server", before.stream_url != after.stream_url),
+        ("stream key", before.stream_key != after.stream_key),
+        ("recording path", before.record_path != after.record_path),
+    ]
+    .into_iter()
+    .filter_map(|(name, changed)| changed.then_some(name))
+    .collect();
+    if changed.is_empty() {
+        String::new()
+    } else {
+        format!("; it changed the {}", changed.join(", "))
+    }
 }
 
 #[cfg(test)]

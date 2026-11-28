@@ -51,14 +51,17 @@ pub fn resolve_rtmp_services_json_path() -> Option<std::path::PathBuf> {
 
     let mut starts: Vec<std::path::PathBuf> = Vec::new();
 
-    if let Ok(cwd) = std::env::current_dir() {
-        starts.push(cwd);
+    // Never in a release: whoever controls the working directory, or a
+    // directory named like the build machine's, would supply the file.
+    if cfg!(debug_assertions) {
+        if let Ok(cwd) = std::env::current_dir() {
+            starts.push(cwd);
+        }
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        starts.push(manifest.clone());
+        starts.push(manifest.join(".."));
+        starts.push(manifest.join("..").join(".."));
     }
-
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    starts.push(manifest.clone());
-    starts.push(manifest.join(".."));
-    starts.push(manifest.join("..").join(".."));
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -596,16 +599,20 @@ pub fn resolve_root_dir(root_dir: Option<String>) -> Result<std::path::PathBuf, 
         }
     }
 
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Some(found) = find_root_from(&cwd) {
-            return Ok(found);
+    // Native libraries are loaded from the root, so a release must not take it
+    // from the working directory or from the build machine's path.
+    if cfg!(debug_assertions) {
+        if let Ok(cwd) = std::env::current_dir() {
+            if let Some(found) = find_root_from(&cwd) {
+                return Ok(found);
+            }
         }
-    }
-
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest.join("..").join("..");
-    if is_valid_root(&repo_root) {
-        return Ok(repo_root);
+        let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        if is_valid_root(&repo_root) {
+            return Ok(repo_root);
+        }
     }
 
     Err("Unable to resolve RevoStream root directory containing libobs effects".to_string())

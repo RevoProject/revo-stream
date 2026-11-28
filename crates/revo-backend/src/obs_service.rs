@@ -195,11 +195,7 @@ impl ObsBackendRuntime {
     /// to all-enabled until a profile is applied).
     fn enabled_modules_snapshot(&self) -> Vec<String> {
         if self.plugin_modules.is_empty() {
-            return crate::settings::plugins_profiles::list_runtime_plugins_internal()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|plugin| plugin.module_name)
-                .collect();
+            return crate::settings::plugins_profiles::default_enabled_modules();
         }
         let mut enabled: Vec<String> = self
             .plugin_modules
@@ -675,6 +671,7 @@ impl ObsBackendRuntime {
                     &profile_name,
                     &profile,
                 )?;
+                crate::settings::plugin_trust::approve_modules(&normalized)?;
                 match self
                     .plugin_profiles
                     .iter_mut()
@@ -704,7 +701,7 @@ impl ObsBackendRuntime {
                 crate::scenes::collection_io::export_scene_collection_to_file(json, path, None)
             }
             BackendCommand::ImportRevoSceneCollection { path } => {
-                let json = std::fs::read_to_string(&path)
+                let json = crate::utils::fs::read_limited(std::path::Path::new(&path))
                     .map_err(|e| format!("failed to read '{path}': {e}"))?;
                 crate::scenes::collection_io::import_scene_collection(&mut self.runtime, json)
             }
@@ -714,7 +711,7 @@ impl ObsBackendRuntime {
                 crate::scenes::collection_io::export_scene_collection_to_file(json, path, None)
             }
             BackendCommand::ImportObsSceneCollection { path } => {
-                let json = std::fs::read_to_string(&path)
+                let json = crate::utils::fs::read_limited(std::path::Path::new(&path))
                     .map_err(|e| format!("failed to read '{path}': {e}"))?;
                 crate::scenes::collection_io::import_scene_collection(&mut self.runtime, json)
             }
@@ -748,7 +745,7 @@ impl ObsBackendRuntime {
                 include_stream_key,
             } => crate::settings::profile_obs::export_profile_to_file(path, include_stream_key),
             BackendCommand::ImportProfile { path } => {
-                let json = std::fs::read_to_string(&path)
+                let json = crate::utils::fs::read_limited(std::path::Path::new(&path))
                     .map_err(|e| format!("failed to read '{path}': {e}"))?;
                 let message = crate::settings::profile_obs::import_profile_obs(json)?;
                 self.settings = crate::settings::core::settings_get().ok();

@@ -64,6 +64,8 @@ pub unsafe extern "C" fn obs_log_handler(
         return;
     }
 
+    let message = crate::logging::debug::redact_text(&message);
+
     let level = match lvl {
         x if x == revo_lib::obs::LOG_ERROR as i32 => "error",
         x if x == revo_lib::obs::LOG_WARNING as i32 => "warning",

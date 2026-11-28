@@ -185,9 +185,13 @@ impl SecretStore {
         Ok(())
     }
 
-    /// Every secret this process has seen, for log redaction.
+    /// Every secret this process has seen, for log redaction. Logging happens
+    /// on libobs threads, so it never waits.
     fn known_values(&self) -> Vec<String> {
-        self.cache().values().flatten().cloned().collect()
+        match self.cache.try_lock() {
+            Ok(cache) => cache.values().flatten().cloned().collect(),
+            Err(_) => Vec::new(),
+        }
     }
 }
 

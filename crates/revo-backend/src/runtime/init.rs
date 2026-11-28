@@ -575,6 +575,16 @@ pub fn start_with_platform(
                 "obs-websocket",
             ];
 
+            let mut plugin_trust = crate::settings::plugin_trust::PluginTrust::load()?;
+            let plugin_roots: Vec<std::path::PathBuf> = [
+                crate::settings::core::runtime_plugins_dir().ok(),
+                crate::settings::core::legacy_runtime_plugins_dir().ok(),
+                custom_plugins_dir.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|dir| std::fs::canonicalize(dir).ok())
+            .collect();
             for module in candidates {
                 let module_path = std::path::Path::new(&module.bin_path);
                 let module_key = std::fs::canonicalize(module_path)
@@ -612,19 +622,26 @@ pub fn start_with_platform(
                     continue;
                 }
 
-                let is_runtime_plugin = module
-                    .bin_path
-                    .starts_with(runtime_plugins_dir.to_string_lossy().as_ref())
-                    || module
-                        .bin_path
-                        .starts_with(legacy_runtime_plugins_dir.to_string_lossy().as_ref())
-                    || custom_plugins_dir
-                        .as_ref()
-                        .map(|dir| module.bin_path.starts_with(dir.to_string_lossy().as_ref()))
-                        .unwrap_or(false);
+                // Compared as paths: a sibling directory sharing the prefix is
+                // not inside.
+                let real_path = std::fs::canonicalize(module_path)
+                    .unwrap_or_else(|_| module_path.to_path_buf());
+                let is_runtime_plugin = plugin_roots
+                    .iter()
+                    .any(|root| real_path.starts_with(root) || module_path.starts_with(root));
                 if is_runtime_plugin && !enabled_plugin_modules.contains(&module.name) {
                     eprintln!("[plugins] skipped disabled runtime module {}", module.name);
                     continue;
+                }
+                if is_runtime_plugin {
+                    if let Err(reason) = plugin_trust.check(&module.name, &real_path) {
+                        eprintln!("[plugins] not loading {}: {reason}", module.name);
+                        crate::push_debug_log_entry(
+                            "[plugins] refused".to_string(),
+                            Some(serde_json::json!({ "module": module.name, "reason": reason })),
+                        );
+                        continue;
+                    }
                 }
 
                 let bin = match std::ffi::CString::new(module.bin_path.as_str()) {
@@ -652,6 +669,9 @@ pub fn start_with_platform(
                         module.name, open_result
                     );
                 }
+            }
+            if let Err(error) = plugin_trust.save() {
+                eprintln!("[plugins] approvals not saved: {error}");
             }
             if duplicate_module_paths > 0 {
                 eprintln!("[plugins] skipped {duplicate_module_paths} duplicate module paths");
