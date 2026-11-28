@@ -676,6 +676,12 @@ impl EngineClient {
             EngineToUi::FilterSettingsData { settings, .. } => settings)
     }
 
+    /// The stored stream key, for the settings editor only.
+    pub fn stream_key(&mut self) -> Result<String, BackendError> {
+        expect_reply!(self.query(|request_id| UiToEngine::StreamKey { request_id }),
+            EngineToUi::StreamKeyData { key, .. } => key)
+    }
+
     /// Enumerates the engine's system font families (engine-side `fc-list`).
     pub fn system_fonts(&mut self) -> Result<Vec<SourceTypeItem>, BackendError> {
         expect_reply!(self.query(|request_id| UiToEngine::SystemFonts { request_id }),

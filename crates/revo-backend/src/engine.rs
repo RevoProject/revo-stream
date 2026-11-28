@@ -326,6 +326,12 @@ fn apply_request(
             browser_interact::close_session(&source_id);
             Ok(None)
         }),
+        UiToEngine::StreamKey { request_id } => {
+            let key = crate::settings::core::settings_get()
+                .map(|settings| settings.stream_key)
+                .unwrap_or_default();
+            writer.send(&EngineToUi::StreamKeyData { request_id, key })?;
+        }
         UiToEngine::DebugLogHistory { request_id } => {
             let entries = crate::logging::debug::get_debug_log_entries()
                 .into_iter()
@@ -636,6 +642,9 @@ mod tests {
 
     #[test]
     fn debug_log_requests_are_correlated() {
+        let _registry = crate::logging::debug::REGISTRY_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut client = Client::connect();
         client.send(&UiToEngine::DebugLogHistory { request_id: 5 });
         // The registry is process-global and other tests may have written

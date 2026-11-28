@@ -2471,9 +2471,32 @@ impl Workspace {
             modal.set_select_options(catalog, cx);
             modal
         });
+        // Snapshots carry a placeholder; the key is only fetched for editing.
+        #[cfg(feature = "obs-backend")]
+        if let crate::services::AnyBackend::Obs(service) = &self.backend {
+            let (service, modal) = (service.clone(), entity.downgrade());
+            cx.spawn(async move |_, cx| {
+                let key = cx
+                    .background_executor()
+                    .spawn(async move { crate::services::obs::stream_key(&service) })
+                    .await;
+                if let Ok(key) = key {
+                    let _ = modal.update(cx, |modal, cx| {
+                        modal.draft.reveal_stream_key(key);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         let subscription = cx.subscribe(&entity, |this, _, event, cx| match event {
             SettingsEvent::Saved(settings) => {
-                this.state.settings = Some(settings.clone());
+                // The saved settings stay readable without the key.
+                let mut kept = settings.clone();
+                if !kept.stream_key.is_empty() {
+                    kept.stream_key = revo_core::settings::KEPT_SECRET.into();
+                }
+                this.state.settings = Some(kept);
                 if let Err(error) = this.backend.try_dispatch(BackendCommand::SaveSettings {
                     settings: settings.clone(),
                 }) {
@@ -2532,11 +2555,14 @@ impl Workspace {
                     this.state.status = format!("Default theme extracted under {root_dir}");
                 }
             }
-            SettingsEvent::ExportProfile { path } => {
-                if let Err(error) = this
-                    .backend
-                    .try_dispatch(BackendCommand::ExportProfile { path: path.clone() })
-                {
+            SettingsEvent::ExportProfile {
+                path,
+                include_stream_key,
+            } => {
+                if let Err(error) = this.backend.try_dispatch(BackendCommand::ExportProfile {
+                    path: path.clone(),
+                    include_stream_key: *include_stream_key,
+                }) {
                     this.state.status = format!("Backend error: {error}");
                 } else {
                     this.state.status = format!("Profile exported to {path}");

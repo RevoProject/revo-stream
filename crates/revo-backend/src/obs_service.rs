@@ -383,7 +383,10 @@ impl BackendRuntime for ObsBackendRuntime {
             source_transforms,
             audio_levels,
             last_error: self.last_error.clone(),
-            settings: self.settings.clone(),
+            settings: self
+                .settings
+                .as_ref()
+                .map(crate::settings::core::redact_settings),
             plugins: crate::settings::plugins_profiles::list_runtime_plugins_internal()
                 .unwrap_or_default(),
             plugin_profiles: crate::settings::plugins_profiles::plugin_profiles_list()
@@ -438,14 +441,9 @@ impl ObsBackendRuntime {
             // command-journal migration).
             BackendCommand::Undo | BackendCommand::Redo => Ok("history not migrated yet".into()),
             BackendCommand::SaveSettings { settings } => {
-                let saved = crate::settings::core::settings_save(settings.clone());
-                match saved {
-                    Ok(message) => {
-                        self.settings = Some(settings);
-                        Ok(message)
-                    }
-                    Err(message) => Err(message),
-                }
+                let message = crate::settings::core::settings_save(settings)?;
+                self.settings = crate::settings::core::settings_get().ok();
+                Ok(message)
             }
             BackendCommand::SetStudioMode(enabled) => {
                 self.studio_mode = enabled;
@@ -491,6 +489,9 @@ impl ObsBackendRuntime {
             BackendCommand::StopRecording => recording::stop_recording(&mut self.runtime),
             BackendCommand::StartStreaming => {
                 let settings = crate::settings::core::settings_get()?;
+                if settings.stream_key == revo_core::settings::KEPT_SECRET {
+                    return Err("the stream key is locked in the system password store".into());
+                }
                 let target =
                     streaming::StreamTarget::new(&settings.stream_url, &settings.stream_key)?;
                 streaming::start_streaming_to(&mut self.runtime, &target)
@@ -742,13 +743,16 @@ impl ObsBackendRuntime {
                     None,
                 )
             }
-            BackendCommand::ExportProfile { path } => {
-                crate::settings::profile_obs::export_profile_obs_to_file(path)
-            }
+            BackendCommand::ExportProfile {
+                path,
+                include_stream_key,
+            } => crate::settings::profile_obs::export_profile_to_file(path, include_stream_key),
             BackendCommand::ImportProfile { path } => {
                 let json = std::fs::read_to_string(&path)
                     .map_err(|e| format!("failed to read '{path}': {e}"))?;
-                crate::settings::profile_obs::import_profile_obs(json)
+                let message = crate::settings::profile_obs::import_profile_obs(json)?;
+                self.settings = crate::settings::core::settings_get().ok();
+                Ok(message)
             }
         }
     }

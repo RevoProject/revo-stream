@@ -14,18 +14,31 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 /// A symlinked target is replaced at its destination and existing permissions
 /// are kept.
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    let requested = path.as_ref();
+    replace(path.as_ref(), contents.as_ref(), false)
+}
+
+/// [`write`] whose result only the current user can read, from the first byte.
+pub fn write_private(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    replace(path.as_ref(), contents.as_ref(), true)
+}
+
+fn replace(requested: &Path, contents: &[u8], private: bool) -> std::io::Result<()> {
     let path = std::fs::canonicalize(requested).unwrap_or_else(|_| requested.to_path_buf());
     let temp = sibling(&path, &format!(".{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        if let Ok(meta) = std::fs::metadata(&path) {
-            file.set_permissions(meta.permissions())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         }
-        file.write_all(contents.as_ref())?;
+        let mut file = options.open(&temp)?;
+        if !private {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                file.set_permissions(meta.permissions())?;
+            }
+        }
+        file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temp, &path)

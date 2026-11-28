@@ -151,6 +151,9 @@ pub enum BackendCommand {
     /// Export the active OBS profile to a JSON file at `path` (plan §11.2).
     ExportProfile {
         path: String,
+        /// Includes the stream key, which profiles leave out otherwise.
+        #[serde(default)]
+        include_stream_key: bool,
     },
     /// Import an OBS profile from a JSON file at `path` (plan §11.2).
     ImportProfile {

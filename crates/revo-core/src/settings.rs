@@ -76,6 +76,10 @@ pub fn sanitize_profile_name(name: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
+/// Stands for a stored secret in settings sent to the UI. Saving it back keeps
+/// the secret, so the value never travels unless someone asks for it.
+pub const KEPT_SECRET: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+
 pub fn default_settings() -> AppSettings {
     AppSettings {
         root_dir: None,

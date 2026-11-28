@@ -359,10 +359,11 @@ pub fn profiles_create(name: String) -> Result<String, String> {
     settings.active_profile = Some(safe.clone());
     crate::settings::core::normalize_settings(&mut settings);
 
-    let raw = serde_json::to_string_pretty(&settings)
-        .map_err(|e| format!("failed to serialize profile: {e}"))?;
-    crate::utils::atomic::write(&file, raw)
-        .map_err(|e| format!("failed to create profile: {e}"))?;
+    if settings.stream_key == revo_core::settings::KEPT_SECRET {
+        // A locked password store cannot hand over the key to copy.
+        settings.stream_key = String::new();
+    }
+    // Creates the profile's file as well.
     crate::settings::core::settings_save(settings)?;
     Ok(safe)
 }
@@ -394,8 +395,12 @@ pub fn profiles_activate(name: String) -> Result<crate::AppSettings, String> {
         .map_err(|e| format!("failed to read profile: {e}"))?;
     let mut settings = crate::settings::core::parse_settings_raw(&raw);
     settings.active_profile = Some(safe);
-    crate::settings::core::settings_save(settings.clone())?;
-    Ok(settings)
+    if settings.stream_key.is_empty() {
+        // Its key is in the store, not in the file.
+        settings.stream_key = revo_core::settings::KEPT_SECRET.to_string();
+    }
+    crate::settings::core::settings_save(settings)?;
+    crate::settings::core::settings_get()
 }
 
 #[cfg(test)]

@@ -1,11 +1,25 @@
 pub fn export_profile_obs() -> Result<String, String> {
-    let settings = crate::settings::core::settings_get()?;
+    export_document(&crate::settings::core::settings_get()?, false)
+}
+
+/// Profiles are shared and backed up, so the key is only included on request.
+fn export_document(
+    settings: &crate::AppSettings,
+    include_stream_key: bool,
+) -> Result<String, String> {
+    let stream_key = match (include_stream_key, settings.stream_key.as_str()) {
+        (false, _) => "",
+        (true, revo_core::settings::KEPT_SECRET) => {
+            return Err("the stream key is locked in the system password store".to_string())
+        }
+        (true, key) => key,
+    };
     let payload = serde_json::json!({
         "format": "obs_profile_v1",
         "profile_name": "RevoStream",
         "stream": {
             "server": settings.stream_url,
-            "key": settings.stream_key
+            "key": stream_key
         },
         "output": {
             "record_path": settings.record_path,
@@ -32,9 +46,18 @@ pub fn export_profile_obs() -> Result<String, String> {
 }
 
 pub fn export_profile_obs_to_file(path: String) -> Result<String, String> {
-    let raw = export_profile_obs()?;
-    crate::utils::atomic::write(&path, raw)
-        .map_err(|e| format!("failed to write OBS profile: {e}"))?;
+    export_profile_to_file(path, false)
+}
+
+pub fn export_profile_to_file(path: String, include_stream_key: bool) -> Result<String, String> {
+    let settings = crate::settings::core::settings_get()?;
+    let raw = export_document(&settings, include_stream_key)?;
+    let written = if include_stream_key {
+        crate::utils::atomic::write_private(&path, raw)
+    } else {
+        crate::utils::atomic::write(&path, raw)
+    };
+    written.map_err(|e| format!("failed to write OBS profile: {e}"))?;
     Ok(format!("OBS profile exported to {}", path))
 }
 
@@ -52,7 +75,12 @@ pub fn import_profile_obs(json: String) -> Result<String, String> {
         if let Some(server) = stream.get("server").and_then(|v| v.as_str()) {
             settings.stream_url = server.to_string();
         }
-        if let Some(key) = stream.get("key").and_then(|v| v.as_str()) {
+        // A profile exported without its key must not delete the stored one.
+        if let Some(key) = stream
+            .get("key")
+            .and_then(|v| v.as_str())
+            .filter(|key| !key.trim().is_empty())
+        {
             settings.stream_key = key.to_string();
         }
     }
@@ -105,4 +133,17 @@ pub fn import_profile_obs(json: String) -> Result<String, String> {
     }
 
     crate::settings::core::settings_save(settings)
+}
+
+#[cfg(test)]
+#[test]
+fn the_key_is_exported_only_on_request() {
+    let mut settings = revo_core::settings::default_settings();
+    settings.stream_key = "s3cret".into();
+    assert!(!export_document(&settings, false)
+        .unwrap()
+        .contains("s3cret"));
+    assert!(export_document(&settings, true).unwrap().contains("s3cret"));
+    settings.stream_key = revo_core::settings::KEPT_SECRET.into();
+    assert!(export_document(&settings, true).is_err());
 }

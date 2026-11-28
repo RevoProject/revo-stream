@@ -333,6 +333,9 @@ pub enum UiToEngine {
         request_id: u64,
         source_type: String,
     },
+    /// Fetch the stored stream key, which snapshots leave out; answered with
+    /// [`EngineToUi::StreamKeyData`]. Only the settings editor asks.
+    StreamKey { request_id: u64 },
     /// Stop the engine: the libobs runtime shuts down, the engine answers
     /// [`EngineToUi::ShutdownComplete`], and the process exits.
     Shutdown { request_id: u64 },
@@ -406,6 +409,8 @@ pub enum EngineToUi {
         request_id: u64,
         devices: Vec<crate::models::SourceTypeItem>,
     },
+    /// Correlated reply to [`UiToEngine::StreamKey`].
+    StreamKeyData { request_id: u64, key: String },
     /// Failure of the correlated request.
     Error { request_id: u64, message: String },
 }
@@ -422,6 +427,7 @@ impl EngineToUi {
             | Self::InteractReply { request_id, .. }
             | Self::DebugLogHistoryData { request_id, .. }
             | Self::DebugLogCleared { request_id }
+            | Self::StreamKeyData { request_id, .. }
             | Self::SourceSettingsData { request_id, .. }
             | Self::SourceFiltersData { request_id, .. }
             | Self::FilterSettingsData { request_id, .. }

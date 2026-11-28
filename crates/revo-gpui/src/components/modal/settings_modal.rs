@@ -2032,6 +2032,13 @@ impl SettingsModal {
                         cx,
                     ))
                     .child(self.group_label("Profile Import / Export"))
+                    .child(self.toggle_row(
+                        "Include the stream key in exported profiles",
+                        self.draft.export_stream_key,
+                        "toggle-export-stream-key",
+                        SettingsDraft::toggle_export_stream_key,
+                        cx,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -2063,8 +2070,13 @@ impl SettingsModal {
                                                 receiver.await.ok().and_then(|r| r.ok().flatten());
                                             let Some(path) = path else { return };
                                             let path = path.to_string_lossy().into_owned();
-                                            let _ = modal.update(cx, move |_, cx| {
-                                                cx.emit(SettingsEvent::ExportProfile { path });
+                                            let _ = modal.update(cx, move |modal, cx| {
+                                                let include_stream_key =
+                                                    modal.draft.export_stream_key;
+                                                cx.emit(SettingsEvent::ExportProfile {
+                                                    path,
+                                                    include_stream_key,
+                                                });
                                             });
                                         })
                                         .detach();

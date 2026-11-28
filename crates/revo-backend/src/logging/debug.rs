@@ -165,6 +165,10 @@ pub fn clear_debug_log_entries() {
     }
 }
 
+/// Serializes tests that clear the process-global registry.
+#[cfg(test)]
+pub(crate) static REGISTRY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +179,7 @@ mod tests {
         // (plugin-profile bookkeeping, libobs threads) may push concurrently,
         // so assertions filter to this test's action prefix and tolerate a
         // shaved-off head instead of assuming exclusive access.
+        let _registry = REGISTRY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         clear_debug_log_entries();
         for index in 0..1200u64 {
             push_debug_log_entry(

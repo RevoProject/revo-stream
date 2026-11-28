@@ -78,6 +78,7 @@ pub enum SettingsEvent {
     /// Export the active OBS profile to the given file path (plan §11.2).
     ExportProfile {
         path: String,
+        include_stream_key: bool,
     },
     /// Import an OBS profile from the given file path (plan §11.2).
     ImportProfile {
@@ -112,6 +113,9 @@ pub struct SettingsDraft {
     pub notice: Option<String>,
     /// Path used by scene import/export actions; not persisted.
     pub import_export_path: String,
+    /// Whether an exported profile carries the stream key; not persisted, so
+    /// every editing session starts without it.
+    pub export_stream_key: bool,
 }
 
 impl SettingsDraft {
@@ -125,7 +129,22 @@ impl SettingsDraft {
             field_error_section: None,
             notice: None,
             import_export_path: String::new(),
+            export_stream_key: false,
         }
+    }
+
+    /// Puts the stored key in place of its placeholder, unless the user has
+    /// already typed something else.
+    pub fn reveal_stream_key(&mut self, key: String) {
+        for settings in [&mut self.settings, &mut self.saved] {
+            if settings.stream_key == revo_core::settings::KEPT_SECRET {
+                settings.stream_key = key.clone();
+            }
+        }
+    }
+
+    pub fn toggle_export_stream_key(&mut self) {
+        self.export_stream_key = !self.export_stream_key;
     }
 
     pub fn settings(&self) -> &AppSettings {
@@ -204,7 +223,10 @@ impl SettingsDraft {
             // Scheme checks happen at commit time; validating per keystroke
             // would reject every partial value while typing.
             TextField::StreamUrl => self.settings.stream_url = value,
-            TextField::StreamKey => self.settings.stream_key = value,
+            // Typing over the placeholder replaces it.
+            TextField::StreamKey => {
+                self.settings.stream_key = value.replace('\u{2022}', "");
+            }
             TextField::RecordPath => {
                 let trimmed = value.trim().to_string();
                 if trimmed.is_empty() {
@@ -490,6 +512,23 @@ mod tests {
         state.cancel();
         assert_eq!(state.settings.stream_url, default_settings().stream_url);
         assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn the_stored_key_replaces_its_placeholder_but_never_typed_text() {
+        let mut settings = default_settings();
+        settings.stream_key = revo_core::settings::KEPT_SECRET.into();
+        let mut state = SettingsDraft::load(settings.clone());
+        state.reveal_stream_key("stored".into());
+        assert_eq!(state.settings.stream_key, "stored");
+        assert!(!state.is_dirty());
+
+        let mut state = SettingsDraft::load(settings.clone());
+        let typed = format!("{}x", settings.stream_key);
+        state.set_field_text(TextField::StreamKey, typed);
+        state.reveal_stream_key("stored".into());
+        assert_eq!(state.settings.stream_key, "x");
+        assert!(state.is_dirty());
     }
 
     #[test]

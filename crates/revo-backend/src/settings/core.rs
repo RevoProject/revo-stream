@@ -91,13 +91,179 @@ pub fn load_rtmp_services_json() -> Result<String, String> {
     })
 }
 
+use revo_core::settings::KEPT_SECRET;
+
+const STREAM_KEY: &str = "stream_key";
+const WEBSOCKET_PASSWORD: &str = "obs_websocket_password";
+
+fn profile_of(settings: &crate::AppSettings) -> &str {
+    settings.active_profile.as_deref().unwrap_or("default")
+}
+
+/// Moves secrets from `settings` into the store and returns what may be written
+/// to a profile file. Placeholders leave the stored value alone.
+fn detach_secrets(
+    settings: &crate::AppSettings,
+    store: &crate::settings::secrets::SecretStore,
+) -> Result<crate::AppSettings, String> {
+    let profile = profile_of(settings);
+    let key = settings.stream_key.trim();
+    if key != KEPT_SECRET {
+        if key.contains('\u{2022}') {
+            return Err("the stream key still contains its placeholder; enter it again".into());
+        }
+        store.set(profile, STREAM_KEY, Some(key))?;
+    }
+    if let Some(password) = &settings.obs_websocket_password {
+        store.set(profile, WEBSOCKET_PASSWORD, Some(password))?;
+    }
+    Ok(without_secrets(settings))
+}
+
+fn without_secrets(settings: &crate::AppSettings) -> crate::AppSettings {
+    crate::AppSettings {
+        stream_key: String::new(),
+        obs_websocket_password: None,
+        ..settings.clone()
+    }
+}
+
+/// Fills in the stored key, or its placeholder while the store is locked:
+/// saving an empty key instead would delete it.
+fn attach_secrets(
+    settings: &mut crate::AppSettings,
+    store: &crate::settings::secrets::SecretStore,
+) {
+    settings.stream_key = match store.get(profile_of(settings), STREAM_KEY) {
+        Ok(key) => key.unwrap_or_default(),
+        Err(error) => {
+            eprintln!("[settings] stream key unavailable: {error}");
+            KEPT_SECRET.to_string()
+        }
+    };
+}
+
+/// The settings as the UI may see them.
+pub fn redact_settings(settings: &crate::AppSettings) -> crate::AppSettings {
+    let mut redacted = without_secrets(settings);
+    if !settings.stream_key.is_empty() {
+        redacted.stream_key = KEPT_SECRET.to_string();
+    }
+    redacted
+}
+
+/// Moves the secrets of one profile document written by an earlier version into
+/// the store. `None` when there was nothing to move.
+fn migrate_document(
+    raw: &str,
+    profile: Option<&str>,
+    store: &crate::settings::secrets::SecretStore,
+) -> Result<Option<String>, String> {
+    let Ok(serde_json::Value::Object(mut document)) = serde_json::from_str(raw) else {
+        return Ok(None);
+    };
+    let profile = profile
+        .or_else(|| document.get("active_profile").and_then(|v| v.as_str()))
+        .unwrap_or("default")
+        .to_string();
+    let mut moved = false;
+    for (field, empty) in [
+        (STREAM_KEY, serde_json::Value::String(String::new())),
+        (WEBSOCKET_PASSWORD, serde_json::Value::Null),
+    ] {
+        let secret = document
+            .get(field)
+            .and_then(|value| value.as_str())
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default();
+        if secret.is_empty() {
+            continue;
+        }
+        if secret != KEPT_SECRET {
+            store.set(&profile, field, Some(&secret))?;
+        }
+        document.insert(field.to_string(), empty);
+        moved = true;
+    }
+    if !moved {
+        return Ok(None);
+    }
+    serde_json::to_string_pretty(&document)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// Migrates every profile, the active one last: it is the most recent copy when
+/// several files describe the same profile. Plaintext is only removed once the
+/// store has accepted it.
+fn migrate_profiles(
+    active: &std::path::Path,
+    profiles_dir: &std::path::Path,
+    store: &crate::settings::secrets::SecretStore,
+) {
+    let mut documents: Vec<(std::path::PathBuf, Option<String>)> = Vec::new();
+    for entry in std::fs::read_dir(profiles_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if path.is_dir() {
+            documents.push((path.join("profile.json"), Some(stem)));
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            documents.push((path, Some(stem)));
+        }
+    }
+    // The backup holds an older key, which the current document replaces.
+    documents.push((settings_backup_path(active), None));
+    documents.push((active.to_path_buf(), None));
+    for (path, profile) in documents {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let migrated =
+            migrate_document(&raw, profile.as_deref(), store).and_then(|migrated| match migrated {
+                Some(clean) => crate::utils::atomic::write_private(&path, clean)
+                    .map_err(|e| format!("{}: {e}", path.display())),
+                None => Ok(()),
+            });
+        if let Err(error) = migrated {
+            eprintln!(
+                "[settings] secrets of {} not moved: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// Migration runs once per profile location and process.
+fn migrate_once(active: &std::path::Path, store: &crate::settings::secrets::SecretStore) {
+    static DONE: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut done = DONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if done.iter().any(|path| path == active) {
+        return;
+    }
+    if let Ok(profiles) = runtime_profiles_dir() {
+        migrate_profiles(active, &profiles, store);
+    }
+    done.push(active.to_path_buf());
+}
+
 pub fn settings_get() -> Result<crate::AppSettings, String> {
     let root = resolve_root_dir(None)?;
     let path = settings_path(&root)?;
     let resource_profile = data_dir_from_root(&root).join("conf/profile.json");
     let legacy_path = legacy_settings_path(&root);
-    let settings = load_settings_from_paths(&path, &resource_profile, &legacy_path)?;
-    let _ = sync_active_profile_file(&settings);
+    let store = crate::settings::secrets::store()?;
+    migrate_once(&path, store);
+    let mut settings = load_settings_from_paths(&path, &resource_profile, &legacy_path, store)?;
+    attach_secrets(&mut settings, store);
     Ok(settings)
 }
 
@@ -105,6 +271,7 @@ fn load_settings_from_paths(
     path: &std::path::PathBuf,
     resource_profile: &std::path::PathBuf,
     legacy_path: &std::path::PathBuf,
+    store: &crate::settings::secrets::SecretStore,
 ) -> Result<crate::AppSettings, String> {
     // Installed resource profiles are seeds only; normalization always writes user state.
     let source = [path, resource_profile, legacy_path]
@@ -135,11 +302,30 @@ fn load_settings_from_paths(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create profile dir: {e}"))?;
     }
-    let raw = serde_json::to_string_pretty(&settings)
-        .map_err(|e| format!("failed to serialize profile: {e}"))?;
-    crate::utils::atomic::write_if_changed(path, raw.as_bytes())
-        .map_err(|e| format!("failed to write profile: {e}"))?;
+    // A seed or recovered profile may still carry secrets. They stay in the
+    // file only if no store takes them: losing the key would be worse.
+    let has_secrets = !settings.stream_key.is_empty() || settings.obs_websocket_password.is_some();
+    let stored = if has_secrets {
+        detach_secrets(&settings, store).unwrap_or_else(|error| {
+            eprintln!("[settings] secrets not moved out of the profile: {error}");
+            settings.clone()
+        })
+    } else {
+        settings.clone()
+    };
+    write_profile(path, &stored)?;
+    let _ = sync_active_profile_file(&stored);
     Ok(settings)
+}
+
+fn write_profile(path: &std::path::Path, settings: &crate::AppSettings) -> Result<(), String> {
+    let raw = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("failed to serialize profile: {e}"))?;
+    if std::fs::read(path).is_ok_and(|current| current == raw.as_bytes()) {
+        return Ok(());
+    }
+    crate::utils::atomic::write_private(path, raw)
+        .map_err(|e| format!("failed to write profile: {e}"))
 }
 
 fn settings_backup_path(path: &std::path::Path) -> std::path::PathBuf {
@@ -161,10 +347,13 @@ fn replace_settings(path: &std::path::Path, raw: &str) -> std::io::Result<()> {
         let valid = serde_json::from_slice::<serde_json::Value>(&previous)
             .is_ok_and(|value| value.is_object());
         if valid && previous != raw.as_bytes() {
-            crate::utils::atomic::write(settings_backup_path(path), &previous)?;
+            crate::utils::atomic::write_private(settings_backup_path(path), &previous)?;
         }
     }
-    crate::utils::atomic::write_if_changed(path, raw.as_bytes()).map(|_| ())
+    if std::fs::read(path).is_ok_and(|current| current == raw.as_bytes()) {
+        return Ok(());
+    }
+    crate::utils::atomic::write_private(path, raw)
 }
 
 pub fn settings_save(settings: crate::AppSettings) -> Result<String, String> {
@@ -177,10 +366,14 @@ pub fn settings_save(settings: crate::AppSettings) -> Result<String, String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create profile dir: {e}"))?;
     }
-    let raw = serde_json::to_string_pretty(&normalized_settings)
+    let store = crate::settings::secrets::store()?;
+    // Before the file is replaced, so the backup cannot pick up a secret.
+    migrate_once(&path, store);
+    let stored = detach_secrets(&normalized_settings, store)?;
+    let raw = serde_json::to_string_pretty(&stored)
         .map_err(|e| format!("failed to serialize profile: {e}"))?;
     replace_settings(&path, &raw).map_err(|e| format!("failed to write profile: {e}"))?;
-    let _ = sync_active_profile_file(&normalized_settings);
+    let _ = sync_active_profile_file(&stored);
     Ok(format!("Profile saved to {}", path.to_string_lossy()))
 }
 
@@ -302,10 +495,7 @@ pub fn sync_active_profile_file(settings: &crate::AppSettings) -> Result<(), Str
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create profiles dir: {e}"))?;
     }
-    let raw = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("failed to serialize active profile: {e}"))?;
-    crate::utils::atomic::write_if_changed(&file, raw.as_bytes())
-        .map_err(|e| format!("failed to write active profile: {e}"))?;
+    write_profile(&file, settings)?;
     Ok(())
 }
 
@@ -424,10 +614,17 @@ pub fn resolve_root_dir(root_dir: Option<String>) -> Result<std::path::PathBuf, 
 #[cfg(test)]
 mod writable_state_tests {
     use super::*;
+    use crate::settings::secrets::{self, SecretStore};
+
+    fn file_store(dir: &std::path::Path) -> SecretStore {
+        std::fs::create_dir_all(dir).unwrap();
+        secrets::file_store(dir)
+    }
 
     #[test]
     fn shipped_settings_seed_user_config_without_modifying_resources() {
         let temp = std::env::temp_dir().join(format!("revo-settings-{}", uuid::Uuid::new_v4()));
+        let store = file_store(&temp.join("secrets"));
         let resources = temp.join("resources/conf");
         std::fs::create_dir_all(&resources).unwrap();
         let user_profile = temp.join("user/data/conf/profile.json");
@@ -435,18 +632,21 @@ mod writable_state_tests {
         let legacy = resources.join("settings.json");
         let legacy_raw = r#"{"stream_url":" legacy "}"#;
         std::fs::write(&legacy, legacy_raw).unwrap();
-        let migrated = load_settings_from_paths(&user_profile, &resource_profile, &legacy).unwrap();
+        let migrated =
+            load_settings_from_paths(&user_profile, &resource_profile, &legacy, &store).unwrap();
         assert_eq!(migrated.stream_url, "legacy");
         assert_eq!(std::fs::read_to_string(&legacy).unwrap(), legacy_raw);
 
         std::fs::remove_file(&user_profile).unwrap();
         let shipped_raw = r#"{"stream_url":" shipped "}"#;
         std::fs::write(&resource_profile, shipped_raw).unwrap();
-        let seeded = load_settings_from_paths(&user_profile, &resource_profile, &legacy).unwrap();
+        let seeded =
+            load_settings_from_paths(&user_profile, &resource_profile, &legacy, &store).unwrap();
         assert_eq!(seeded.stream_url, "shipped");
         assert!(user_profile.is_file());
         std::fs::write(&user_profile, r#"{"stream_url":" user "}"#).unwrap();
-        let loaded = load_settings_from_paths(&user_profile, &resource_profile, &legacy).unwrap();
+        let loaded =
+            load_settings_from_paths(&user_profile, &resource_profile, &legacy, &store).unwrap();
         assert_eq!(loaded.stream_url, "user");
         assert_eq!(
             std::fs::read_to_string(&resource_profile).unwrap(),
@@ -460,13 +660,14 @@ mod writable_state_tests {
     fn corrupt_profile_is_preserved_and_recovered_from_backup() {
         let temp = std::env::temp_dir().join(format!("revo-corrupt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp).unwrap();
+        let store = file_store(&temp.join("secrets"));
         let profile = temp.join("profile.json");
         let missing = temp.join("missing.json");
         replace_settings(&profile, r#"{"stream_key":"first"}"#).unwrap();
         replace_settings(&profile, r#"{"stream_key":"second"}"#).unwrap();
         std::fs::write(&profile, r#"{"stream_key":"sec"#).unwrap();
 
-        let loaded = load_settings_from_paths(&profile, &missing, &missing).unwrap();
+        let loaded = load_settings_from_paths(&profile, &missing, &missing, &store).unwrap();
         assert_eq!(loaded.stream_key, "first");
         let kept = std::fs::read_dir(&temp)
             .unwrap()
@@ -477,6 +678,88 @@ mod writable_state_tests {
             std::fs::read_to_string(kept.path()).unwrap(),
             r#"{"stream_key":"sec"#
         );
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn secrets_of_every_profile_move_out_of_the_files() {
+        let temp = std::env::temp_dir().join(format!("revo-migrate-{}", uuid::Uuid::new_v4()));
+        let store = file_store(&temp.join("secrets"));
+        let active = temp.join("conf/profile.json");
+        let profiles = temp.join("profiles");
+        std::fs::create_dir_all(profiles.join("gaming")).unwrap();
+        std::fs::create_dir_all(temp.join("conf")).unwrap();
+        let write = |path: &std::path::Path, raw: &str| std::fs::write(path, raw).unwrap();
+        write(
+            &active,
+            r#"{"stream_key":"AAA","active_profile":"main","other":1}"#,
+        );
+        write(
+            &temp.join("conf/profile.json.bak"),
+            r#"{"stream_key":"OLD","active_profile":"main"}"#,
+        );
+        write(
+            &profiles.join("gaming/profile.json"),
+            r#"{"stream_key":"BBB","active_profile":"main"}"#,
+        );
+        write(
+            &profiles.join("old.json"),
+            r#"{"stream_key":"","obs_websocket_password":"PPP"}"#,
+        );
+        migrate_profiles(&active, &profiles, &store);
+        let key = |profile: &str| store.get(profile, STREAM_KEY).unwrap();
+        assert_eq!(key("main").as_deref(), Some("AAA"));
+        assert_eq!(key("gaming").as_deref(), Some("BBB"));
+        assert_eq!(
+            store.get("old", WEBSOCKET_PASSWORD).unwrap().as_deref(),
+            Some("PPP")
+        );
+        for path in [
+            "conf/profile.json",
+            "conf/profile.json.bak",
+            "profiles/gaming/profile.json",
+            "profiles/old.json",
+        ] {
+            let raw = std::fs::read_to_string(temp.join(path)).unwrap();
+            for secret in ["AAA", "OLD", "BBB", "PPP"] {
+                assert!(!raw.contains(secret), "{path}");
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(temp.join(path))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o600, "{path}");
+            }
+        }
+        // Unknown fields survive.
+        assert!(std::fs::read_to_string(&active)
+            .unwrap()
+            .contains("\"other\": 1"));
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn the_placeholder_keeps_the_key_and_anything_mixed_with_it_is_refused() {
+        let temp = std::env::temp_dir().join(format!("revo-kept-{}", uuid::Uuid::new_v4()));
+        let store = file_store(&temp);
+        let mut settings = default_settings();
+        let save = |settings: &crate::AppSettings| detach_secrets(settings, &store);
+        settings.stream_key = "first".into();
+        assert_eq!(save(&settings).unwrap().stream_key, "");
+        settings.stream_key = redact_settings(&settings).stream_key;
+        assert_eq!(settings.stream_key, KEPT_SECRET);
+        save(&settings).unwrap();
+        let stored = || store.get("default", STREAM_KEY).unwrap();
+        assert_eq!(stored().as_deref(), Some("first"));
+        settings.stream_key = format!("{KEPT_SECRET}x");
+        assert!(save(&settings).is_err());
+        assert_eq!(stored().as_deref(), Some("first"));
+        settings.stream_key.clear();
+        save(&settings).unwrap();
+        assert_eq!(stored(), None);
         std::fs::remove_dir_all(temp).unwrap();
     }
 

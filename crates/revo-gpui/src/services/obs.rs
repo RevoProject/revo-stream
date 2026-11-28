@@ -117,6 +117,11 @@ pub fn filter_settings(
     })
 }
 
+/// The stored stream key, for the settings editor only.
+pub fn stream_key(service: &BackendService<EngineClient>) -> Result<String, BackendError> {
+    detached(service, |client| client.stream_key())
+}
+
 /// Enumerates the engine's system font families over IPC (engine-side
 /// `fc-list`). Runs on the backend worker thread.
 pub fn system_fonts(
