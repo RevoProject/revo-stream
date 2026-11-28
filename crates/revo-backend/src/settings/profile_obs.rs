@@ -33,7 +33,8 @@ pub fn export_profile_obs() -> Result<String, String> {
 
 pub fn export_profile_obs_to_file(path: String) -> Result<String, String> {
     let raw = export_profile_obs()?;
-    std::fs::write(&path, raw).map_err(|e| format!("failed to write OBS profile: {e}"))?;
+    crate::utils::atomic::write(&path, raw)
+        .map_err(|e| format!("failed to write OBS profile: {e}"))?;
     Ok(format!("OBS profile exported to {}", path))
 }
 

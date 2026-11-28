@@ -193,6 +193,34 @@ unsafe fn apply_imported_filters_to_source(
     }
 }
 
+/// Applies the item state that is not part of the creation params.
+fn apply_imported_item_state(runtime: &crate::ObsRuntime, id: &str, src: &serde_json::Value) {
+    let item = match crate::current_scene(runtime) {
+        Ok(scene) => crate::resolve_scene_item(scene, id),
+        Err(_) => None,
+    };
+    let Some(item) = item.filter(|item| !item.is_null()) else {
+        return;
+    };
+    // SAFETY: the item was just created in the current scene and its source is
+    // alive for as long as the item is.
+    unsafe {
+        if let Some(visible) = src.get("visible").and_then(|v| v.as_bool()) {
+            revo_lib::obs::obs_sceneitem_set_visible(item, visible);
+        }
+        let source = revo_lib::obs::obs_sceneitem_get_source(item);
+        if source.is_null() {
+            return;
+        }
+        if let Some(volume) = src.get("volume").and_then(|v| v.as_f64()) {
+            revo_lib::obs::obs_source_set_volume(source, volume as f32);
+        }
+        if let Some(muted) = src.get("muted").and_then(|v| v.as_bool()) {
+            revo_lib::obs::obs_source_set_muted(source, muted);
+        }
+    }
+}
+
 pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, String> {
     let mut scenes_json = Vec::new();
 
@@ -256,6 +284,14 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
                     Some(collect_source_filters_export_cb),
                     &mut filters_json as *mut _ as *mut std::os::raw::c_void,
                 );
+                let item_crop = {
+                    let mut crop: revo_lib::obs::obs_sceneitem_crop = std::mem::zeroed();
+                    revo_lib::obs::obs_sceneitem_get_crop(item, &mut crop as *mut _);
+                    serde_json::json!({
+                        "left": crop.left, "top": crop.top,
+                        "right": crop.right, "bottom": crop.bottom
+                    })
+                };
                 let mut pos: revo_lib::obs::vec2 = std::mem::zeroed();
                 let mut scale: revo_lib::obs::vec2 = std::mem::zeroed();
                 revo_lib::obs::obs_sceneitem_get_pos(item, &mut pos as *mut _);
@@ -275,11 +311,15 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
 					"id": source_type,
 					"settings": params,
 					"filters": filters_json,
+					"volume": revo_lib::obs::obs_source_get_volume(source),
+					"muted": revo_lib::obs::obs_source_muted(source),
 					"visible": revo_lib::obs::obs_sceneitem_visible(item),
 					"transform": {
 						"pos": {"x": pos.__bindgen_anon_1.__bindgen_anon_1.x, "y": pos.__bindgen_anon_1.__bindgen_anon_1.y},
 						"scale": {"x": scale.__bindgen_anon_1.__bindgen_anon_1.x, "y": scale.__bindgen_anon_1.__bindgen_anon_1.y},
-						"size": size
+						"size": size,
+						"rot": revo_lib::obs::obs_sceneitem_get_rot(item),
+						"crop": item_crop
 					}
 				}));
             }
@@ -292,6 +332,7 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
 
     let doc = serde_json::json!({
         "name": "RevoStream",
+        "current_scene": runtime.current_scene,
         "scenes": scenes_json
     });
     serde_json::to_string_pretty(&doc).map_err(|e| format!("export failed: {e}"))
@@ -301,14 +342,23 @@ pub fn export_scene_collection(runtime: &crate::ObsRuntime) -> Result<String, St
     build_collection_json(runtime)
 }
 
+/// Where the scene collection is autosaved.
+pub fn autosave_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::settings::core::runtime_data_dir()?
+        .join("scenes")
+        .join("collection.json"))
+}
+
 /// Filesystem part of `autosave_scene_collection`: receives the collection
 /// JSON built by the command wrapper while it held the runtime lock; the
 /// write itself runs with the lock released, as before the inversion.
 pub fn autosave_scene_collection(json: String) -> Result<String, String> {
-    let dir = crate::settings::core::runtime_data_dir()?.join("scenes");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create scenes dir: {e}"))?;
-    let file = dir.join("collection.json");
-    std::fs::write(&file, json).map_err(|e| format!("failed to write collection: {e}"))?;
+    let file = autosave_path()?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("failed to create scenes dir: {e}"))?;
+    }
+    crate::utils::atomic::write_if_changed(&file, json.as_bytes())
+        .map_err(|e| format!("failed to write collection: {e}"))?;
     Ok(file.to_string_lossy().to_string())
 }
 
@@ -425,7 +475,7 @@ pub fn export_scene_collection_obs_to_file(
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("failed to create dir: {e}"))?;
     }
-    std::fs::write(&target, json).map_err(|e| format!("failed to write file: {e}"))?;
+    crate::utils::atomic::write(&target, json).map_err(|e| format!("failed to write file: {e}"))?;
     Ok(format!(
         "OBS scenes exported to {}",
         target.to_string_lossy()
@@ -458,7 +508,7 @@ pub fn export_scene_collection_to_file(
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("failed to create dir: {e}"))?;
     }
-    std::fs::write(&target, json).map_err(|e| format!("failed to write file: {e}"))?;
+    crate::utils::atomic::write(&target, json).map_err(|e| format!("failed to write file: {e}"))?;
     Ok(format!("Scenes exported to {}", target.to_string_lossy()))
 }
 
@@ -466,6 +516,33 @@ pub fn import_scene_collection(
     runtime: &mut crate::ObsRuntime,
     json: String,
 ) -> Result<String, String> {
+    let (created, skipped) = load_collection(runtime, json)?;
+    if created == 0 {
+        return Err("no sources imported (unsupported types?)".to_string());
+    }
+    if skipped > 0 {
+        return Ok(format!(
+            "scene collection imported with {skipped} skipped sources"
+        ));
+    }
+    Ok("scene collection imported".to_string())
+}
+
+/// Loads an autosaved collection, which unlike an import may legitimately hold
+/// no sources. Returns how many sources could not be recreated.
+pub fn restore_scene_collection(
+    runtime: &mut crate::ObsRuntime,
+    json: String,
+) -> Result<usize, String> {
+    load_collection(runtime, json).map(|(_, skipped)| skipped)
+}
+
+/// Replaces all scenes with the ones in `json`; returns the number of created
+/// and skipped sources.
+fn load_collection(
+    runtime: &mut crate::ObsRuntime,
+    json: String,
+) -> Result<(usize, usize), String> {
     let doc: serde_json::Value =
         serde_json::from_str(&json).map_err(|e| format!("invalid JSON: {e}"))?;
     let mut scenes: Vec<serde_json::Value> = Vec::new();
@@ -515,7 +592,7 @@ pub fn import_scene_collection(
     runtime.scene_order.clear();
 
     let mut first_scene_name: Option<String> = None;
-    let mut created_any = false;
+    let mut created = 0;
     let mut skipped = 0;
     for scene_val in scenes {
         let scene_name = scene_val
@@ -638,6 +715,17 @@ pub fn import_scene_collection(
                         params.insert("item_height".to_string(), h.to_string());
                     }
                 }
+                if let Some(rot) = transform.get("rot").and_then(|v| v.as_f64()) {
+                    params.insert("rot".to_string(), rot.to_string());
+                }
+                for side in ["left", "top", "right", "bottom"] {
+                    if let Some(value) = transform
+                        .pointer(&format!("/crop/{side}"))
+                        .and_then(|v| v.as_i64())
+                    {
+                        params.insert(format!("crop_{side}"), value.to_string());
+                    }
+                }
                 if let Some(scale) = transform.get("scale") {
                     if let Some(x) = scale.get("x").and_then(|v| v.as_f64()) {
                         params.insert("scale_x".to_string(), x.to_string());
@@ -659,12 +747,13 @@ pub fn import_scene_collection(
             crate::set_current_scene_internal(runtime, scene_name.as_str())?;
             match crate::create_source_in_scene(runtime, &create) {
                 Ok(_) => {
-                    created_any = true;
+                    created += 1;
                     let imported_filters = src
                         .get("filters")
                         .and_then(|v| v.as_array())
                         .cloned()
                         .unwrap_or_default();
+                    apply_imported_item_state(runtime, create.id.as_str(), &src);
                     if !imported_filters.is_empty() {
                         let current_scene = crate::current_scene(runtime)?;
                         if let Some(item) =
@@ -684,17 +773,15 @@ pub fn import_scene_collection(
         }
     }
 
-    if let Some(first) = first_scene_name {
-        let _ = crate::set_current_scene_internal(runtime, first.as_str());
+    let selected = doc
+        .get("current_scene")
+        .and_then(|v| v.as_str())
+        .filter(|name| runtime.scenes.contains_key(*name))
+        .map(str::to_string)
+        .or(first_scene_name);
+    if let Some(selected) = selected {
+        let _ = crate::set_current_scene_internal(runtime, selected.as_str());
     }
 
-    if !created_any {
-        return Err("no sources imported (unsupported types?)".to_string());
-    }
-    if skipped > 0 {
-        return Ok(format!(
-            "scene collection imported with {skipped} skipped sources"
-        ));
-    }
-    Ok("scene collection imported".to_string())
+    Ok((created, skipped))
 }

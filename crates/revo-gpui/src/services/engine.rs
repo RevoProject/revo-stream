@@ -40,7 +40,11 @@ use revo_core::transport::{connect, read_endpoint_file, EngineEndpoint, EngineSt
 pub const UI_PREVIEW_INTERVAL_MS: u64 = 150;
 
 /// How long a request waits for its reply before declaring the engine lost.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Stopping an output may take 12 s on the engine side (flush, then force).
+const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an engine may take to finalize its outputs and exit. Must exceed
+/// both outputs' stop limits plus libobs teardown.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(40);
 /// Extra drain window after a reply arrives, so stale pushes (a snapshot
 /// pushed right after this client's own reply) are consumed instead of
 /// leaking into the next request's read.
@@ -429,8 +433,15 @@ fn read_preview_frame<S: EngineStream + ?Sized>(
 impl Drop for Connection {
     fn drop(&mut self) {
         // Best-effort orderly exit; the engine also exits on client EOF.
-        if self.send_request(&UiToEngine::Shutdown).is_ok() {
-            let deadline = Instant::now() + Duration::from_secs(3);
+        // Only a process we own is worth waiting for; an external engine
+        // finalizes on its own.
+        let owns_engine = self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
+        if self.send_request(&UiToEngine::Shutdown).is_ok() && owns_engine {
+            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
             while Instant::now() < deadline {
                 match self.read_message(Duration::from_millis(200)) {
                     Ok(Some(_)) => continue,
@@ -439,12 +450,26 @@ impl Drop for Connection {
                 }
             }
         }
+        // Closing our end is the fallback stop request.
+        self.stream
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
         if let Some(child) = self
             .child
             .lock()
             .expect("engine child mutex poisoned")
             .as_mut()
         {
+            // The socket closing does not mean the process is done: let it
+            // finish on its own before forcing it.
+            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+            while Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                    _ => return,
+                }
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -864,7 +889,7 @@ impl BackendRuntime for EngineClient {
 
     fn shutdown(&mut self) -> Result<(), BackendError> {
         self.connection.send_request(&UiToEngine::Shutdown)?;
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
         while Instant::now() < deadline {
             match self.connection.read_message(Duration::from_millis(200)) {
                 Ok(Some(_)) => continue,

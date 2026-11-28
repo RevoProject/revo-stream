@@ -114,7 +114,20 @@ fn load_settings_from_paths(
         Some(source) => {
             let raw = std::fs::read_to_string(source)
                 .map_err(|e| format!("failed to read profile {}: {e}", source.display()))?;
-            parse_settings_raw(&raw)
+            if serde_json::from_str::<serde_json::Value>(&raw)
+                .map_or(true, |value| !value.is_object())
+            {
+                // Never replace an unreadable user profile without keeping it:
+                // it may be the only copy of the stream key.
+                if source == path {
+                    let copy = crate::utils::atomic::preserve(path, "corrupt")
+                        .map_err(|e| format!("failed to preserve corrupt profile: {e}"))?;
+                    eprintln!("[settings] unreadable profile kept as {}", copy.display());
+                }
+                recover_settings(path).unwrap_or_else(default_settings)
+            } else {
+                parse_settings_raw(&raw)
+            }
         }
         None => default_settings(),
     };
@@ -124,8 +137,34 @@ fn load_settings_from_paths(
     }
     let raw = serde_json::to_string_pretty(&settings)
         .map_err(|e| format!("failed to serialize profile: {e}"))?;
-    std::fs::write(&path, raw).map_err(|e| format!("failed to write profile: {e}"))?;
+    crate::utils::atomic::write_if_changed(path, raw.as_bytes())
+        .map_err(|e| format!("failed to write profile: {e}"))?;
     Ok(settings)
+}
+
+fn settings_backup_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("json.bak")
+}
+
+/// Last valid profile saved before the current one, when it still parses.
+fn recover_settings(path: &std::path::Path) -> Option<crate::AppSettings> {
+    let raw = std::fs::read_to_string(settings_backup_path(path)).ok()?;
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .filter(|value| value.is_object())?;
+    Some(parse_settings_raw(&raw))
+}
+
+/// Keeps the current valid profile as `.bak` before replacing it.
+fn replace_settings(path: &std::path::Path, raw: &str) -> std::io::Result<()> {
+    if let Ok(previous) = std::fs::read(path) {
+        let valid = serde_json::from_slice::<serde_json::Value>(&previous)
+            .is_ok_and(|value| value.is_object());
+        if valid && previous != raw.as_bytes() {
+            crate::utils::atomic::write(settings_backup_path(path), &previous)?;
+        }
+    }
+    crate::utils::atomic::write_if_changed(path, raw.as_bytes()).map(|_| ())
 }
 
 pub fn settings_save(settings: crate::AppSettings) -> Result<String, String> {
@@ -140,7 +179,7 @@ pub fn settings_save(settings: crate::AppSettings) -> Result<String, String> {
     }
     let raw = serde_json::to_string_pretty(&normalized_settings)
         .map_err(|e| format!("failed to serialize profile: {e}"))?;
-    std::fs::write(&path, raw).map_err(|e| format!("failed to write profile: {e}"))?;
+    replace_settings(&path, &raw).map_err(|e| format!("failed to write profile: {e}"))?;
     let _ = sync_active_profile_file(&normalized_settings);
     Ok(format!("Profile saved to {}", path.to_string_lossy()))
 }
@@ -265,7 +304,8 @@ pub fn sync_active_profile_file(settings: &crate::AppSettings) -> Result<(), Str
     }
     let raw = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("failed to serialize active profile: {e}"))?;
-    std::fs::write(&file, raw).map_err(|e| format!("failed to write active profile: {e}"))?;
+    crate::utils::atomic::write_if_changed(&file, raw.as_bytes())
+        .map_err(|e| format!("failed to write active profile: {e}"))?;
     Ok(())
 }
 
@@ -413,6 +453,30 @@ mod writable_state_tests {
             shipped_raw
         );
         assert_eq!(std::fs::read_to_string(&legacy).unwrap(), legacy_raw);
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn corrupt_profile_is_preserved_and_recovered_from_backup() {
+        let temp = std::env::temp_dir().join(format!("revo-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let profile = temp.join("profile.json");
+        let missing = temp.join("missing.json");
+        replace_settings(&profile, r#"{"stream_key":"first"}"#).unwrap();
+        replace_settings(&profile, r#"{"stream_key":"second"}"#).unwrap();
+        std::fs::write(&profile, r#"{"stream_key":"sec"#).unwrap();
+
+        let loaded = load_settings_from_paths(&profile, &missing, &missing).unwrap();
+        assert_eq!(loaded.stream_key, "first");
+        let kept = std::fs::read_dir(&temp)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+            .expect("corrupt original is kept");
+        assert_eq!(
+            std::fs::read_to_string(kept.path()).unwrap(),
+            r#"{"stream_key":"sec"#
+        );
         std::fs::remove_dir_all(temp).unwrap();
     }
 

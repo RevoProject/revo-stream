@@ -90,6 +90,8 @@ fn main() {
         let _ = std::fs::remove_file(file);
     }
     eprintln!("[engine] client connected");
+    // Only now: while waiting in accept() the default action must still kill us.
+    revo_backend::engine::install_stop_signals();
 
     // A packaged release build refuses to write settings or logs until the
     // GUI adapter has supplied paths; the engine has no adapter, so it derives

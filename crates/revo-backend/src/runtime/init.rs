@@ -205,7 +205,7 @@ fn write_websocket_config(conf_dir: &std::path::Path, password: &str) -> Result<
         out.push(format!("ServerPassword={password}"));
     }
 
-    std::fs::write(&path, format!("{}\n", out.join("\n")))
+    crate::utils::atomic::write(&path, format!("{}\n", out.join("\n")))
         .map_err(|e| format!("write {}: {e}", path.display()))
 }
 

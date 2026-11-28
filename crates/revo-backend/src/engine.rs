@@ -10,6 +10,7 @@
 //! boundary where libobs OpenGL cannot disturb the UI's Vulkan renderer.
 
 use std::io::ErrorKind;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use revo_core::ipc::{decode_frame, encode_frame, EngineToUi, UiToEngine};
@@ -18,14 +19,52 @@ use revo_core::transport::EngineStream;
 
 use crate::obs_service::{ObsBackendRuntime, PREVIEW_CAPTURE_INTERVAL_MS};
 
-/// Serves one connected UI client until it disconnects. Returns when the
-/// client goes away or asks for [`UiToEngine::Shutdown`].
+/// Set by the termination-signal handler; polled between requests.
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Turns SIGTERM/SIGINT/SIGHUP into an orderly stop of the serve loop, so
+/// active outputs are finalized instead of dying with the process.
+pub fn install_stop_signals() {
+    #[cfg(unix)]
+    {
+        extern "C" fn request_stop(_: libc::c_int) {
+            STOP_REQUESTED.store(true, Ordering::Release);
+        }
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: the handler only stores to an atomic, which is
+            // async-signal-safe.
+            unsafe {
+                libc::signal(
+                    signal,
+                    request_stop as extern "C" fn(libc::c_int) as libc::sighandler_t,
+                );
+            }
+        }
+    }
+}
+
+/// Serves one connected UI client until it disconnects, asks for
+/// [`UiToEngine::Shutdown`], or the process is told to stop. Every exit path,
+/// a panicking request included, shuts the backend down so recordings are
+/// finalized.
 pub fn serve_connection<S: EngineStream + ?Sized>(stream: &mut S, backend: &mut ObsBackendRuntime) {
+    let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        serve_requests(stream, backend)
+    }));
+    // Idempotent after an explicit Shutdown request.
+    let _ = backend.shutdown();
+    if let Err(panic) = served {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn serve_requests<S: EngineStream + ?Sized>(stream: &mut S, backend: &mut ObsBackendRuntime) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(PREVIEW_CAPTURE_INTERVAL_MS)));
     // First push: the UI boots its workspace on this snapshot before any
     // command arrives (parity with the in-process boot refresh).
     push_snapshot(stream, backend);
-    loop {
+    while !STOP_REQUESTED.load(Ordering::Acquire) {
+        backend.autosave_if_due();
         match read_request(stream) {
             Ok(Some(request)) => {
                 if !apply_request(stream, backend, request) {

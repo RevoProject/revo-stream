@@ -75,7 +75,12 @@ pub unsafe extern "C" fn obs_log_handler(
         return;
     }
 
-    eprintln!("[libobs:{level}] {message}");
+    // Never `eprintln!` here: it panics once the parent's stderr is gone, and a
+    // panic inside this callback would abort the engine mid-recording.
+    let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr(),
+        format_args!("[libobs:{level}] {message}\n"),
+    );
 
     crate::logging::debug::push_debug_log_entry(
         format!("libobs:{level}"),

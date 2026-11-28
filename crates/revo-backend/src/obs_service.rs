@@ -29,6 +29,36 @@ use crate::ObsRuntime;
 
 pub const PREVIEW_CAPTURE_INTERVAL_MS: u64 = 150;
 
+/// Scene edits settle this long before the collection is written.
+const AUTOSAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Commands whose effect is part of the saved scene collection.
+fn changes_collection(command: &BackendCommand) -> bool {
+    use BackendCommand::*;
+    matches!(
+        command,
+        SelectScene(_)
+            | RenameScene { .. }
+            | ReorderScene { .. }
+            | RemoveScene(_)
+            | AddScene(_)
+            | AddSource { .. }
+            | ToggleSourceVisibility(_)
+            | MoveSource { .. }
+            | SetSourceFilters { .. }
+            | UpdateSource { .. }
+            | RemoveSource(_)
+            | SetSourceVolume { .. }
+            | SetSourceMuted { .. }
+            | SetSourceTransform { .. }
+            | StudioCut { .. }
+            | StudioFade { .. }
+            | StudioTransition { .. }
+            | ImportRevoSceneCollection { .. }
+            | ImportObsSceneCollection { .. }
+    )
+}
+
 /// Platform hooks without a GUI framework: libobs startup/shutdown run
 /// directly on the calling thread. Used by the native engine process; on
 /// macOS the engine wires its own main-thread dispatch before enabling the
@@ -78,6 +108,11 @@ pub struct ObsBackendRuntime {
     studio_mode: bool,
     realtime_refresh: bool,
     preview_resolution_requests: u64,
+    /// When the oldest unsaved scene edit happened.
+    collection_dirty_since: Option<std::time::Instant>,
+    /// Cleared when a saved collection could neither be restored nor copied
+    /// aside, so this session cannot overwrite it.
+    autosave_allowed: bool,
     /// Plugin module enablement and profile state. libobs owns the module
     /// list; the adapter tracks per-profile enablement and the active
     /// profile until profile persistence is fully migrated.
@@ -107,6 +142,8 @@ impl ObsBackendRuntime {
             studio_mode: false,
             realtime_refresh: true,
             preview_resolution_requests: 0,
+            collection_dirty_since: None,
+            autosave_allowed: true,
             plugin_modules: HashMap::new(),
             plugin_profiles: Vec::new(),
             active_plugin_profile:
@@ -319,7 +356,12 @@ impl ObsBackendRuntime {
 
 impl BackendRuntime for ObsBackendRuntime {
     fn execute(&mut self, command: BackendCommand) -> Result<(), BackendError> {
+        let collection_changed = changes_collection(&command);
         let result = self.apply(command);
+        if collection_changed && result.is_ok() && self.runtime.initialized {
+            self.collection_dirty_since
+                .get_or_insert_with(std::time::Instant::now);
+        }
         if let Err(message) = &result {
             self.last_error = Some(message.clone());
         } else {
@@ -432,6 +474,7 @@ impl BackendRuntime for ObsBackendRuntime {
     }
 
     fn shutdown(&mut self) -> Result<(), BackendError> {
+        self.autosave_now();
         let result =
             crate::runtime::init::shutdown_with_platform(&mut self.runtime, &*self.platform);
         if let Err(message) = &result {
@@ -492,10 +535,12 @@ impl ObsBackendRuntime {
                     // (plan §6–8): encoders come from the loaded modules and
                     // the audio catalog from pulse/alsa.
                     self.refresh_select_options();
+                    self.restore_collection();
                 }
                 started
             }
             BackendCommand::StopObs => {
+                self.autosave_now();
                 self.muted_sources.clear();
                 self.source_volumes.clear();
                 self.select_options = None;
@@ -768,6 +813,68 @@ impl ObsBackendRuntime {
         }
     }
 
+    /// Writes pending scene edits once they have settled. Called between
+    /// requests by the engine loop.
+    pub(crate) fn autosave_if_due(&mut self) {
+        if self
+            .collection_dirty_since
+            .is_some_and(|since| since.elapsed() >= AUTOSAVE_DELAY)
+        {
+            self.autosave_now();
+        }
+    }
+
+    fn autosave_now(&mut self) {
+        if self.collection_dirty_since.is_none()
+            || !self.autosave_allowed
+            || !self.runtime.initialized
+        {
+            return;
+        }
+        let saved = crate::scenes::collection_io::build_collection_json(&self.runtime)
+            .and_then(crate::scenes::collection_io::autosave_scene_collection);
+        match saved {
+            Ok(_) => self.collection_dirty_since = None,
+            Err(error) => {
+                // Retry after another delay instead of on every loop turn.
+                self.collection_dirty_since = Some(std::time::Instant::now());
+                self.last_error = Some(format!("scene autosave failed: {error}"));
+            }
+        }
+    }
+
+    /// Restores the autosaved collection after startup. A collection that does
+    /// not restore completely (a missing plugin, for example) is copied aside
+    /// first, because the next autosave would drop what could not be loaded.
+    fn restore_collection(&mut self) {
+        use crate::scenes::collection_io;
+        self.autosave_allowed = true;
+        self.collection_dirty_since = None;
+        let Ok(path) = collection_io::autosave_path() else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        let restored = std::fs::read_to_string(&path)
+            .map_err(|e| format!("failed to read scene collection: {e}"))
+            .and_then(|json| collection_io::restore_scene_collection(&mut self.runtime, json));
+        let problem = match restored {
+            Ok(0) => return,
+            Ok(skipped) => format!("{skipped} sources could not be restored"),
+            Err(error) => error,
+        };
+        match crate::utils::atomic::preserve(&path, "unrestored") {
+            Ok(copy) => {
+                eprintln!("[scenes] {problem}; original kept as {}", copy.display());
+            }
+            Err(error) => {
+                self.autosave_allowed = false;
+                eprintln!("[scenes] {problem}; autosave disabled, backup failed: {error}");
+            }
+        }
+    }
+
     fn resolve_record_path(&self) -> String {
         crate::settings::core::settings_get()
             .ok()
@@ -981,6 +1088,13 @@ mod tests {
                 rotation: 0,
             }]
         );
+    }
+
+    #[test]
+    fn only_scene_edits_schedule_an_autosave() {
+        assert!(changes_collection(&BackendCommand::AddScene("a".into())));
+        assert!(!changes_collection(&BackendCommand::SetStudioMode(true)));
+        assert!(!changes_collection(&BackendCommand::StartObs));
     }
 
     #[test]

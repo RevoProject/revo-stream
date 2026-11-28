@@ -186,7 +186,7 @@ pub fn themes_extract_default(
     let css = format!(
 		":root {{\n  color-scheme: dark;\n  --bg: {bg};\n  --surface: {surface};\n  --surface-2: {surface_2};\n  --surface-3: {surface_3};\n  --border: {border};\n  --border-strong: {border_strong};\n  --text: {text};\n  --text-muted: {text_muted};\n  --accent: {accent};\n  --accent-strong: {accent_strong};\n  --success: {success};\n  --danger: {danger};\n  --warning: {warning};\n  --revo-disable-rounded: 0;\n}}\n"
 	);
-    std::fs::write(target.join("theme.css"), css)
+    crate::utils::atomic::write(target.join("theme.css"), css)
         .map_err(|e| format!("failed to write default theme.css: {e}"))?;
 
     let cfg = serde_json::json!({
@@ -196,7 +196,7 @@ pub fn themes_extract_default(
     });
     let cfg_raw = serde_json::to_string_pretty(&cfg)
         .map_err(|e| format!("failed to serialize default config.revo: {e}"))?;
-    std::fs::write(target.join("config.revo"), cfg_raw)
+    crate::utils::atomic::write(target.join("config.revo"), cfg_raw)
         .map_err(|e| format!("failed to write default config.revo: {e}"))?;
 
     Ok(format!(
@@ -313,7 +313,7 @@ pub fn write_theme_to_runtime(
     let target = themes_dir.join(&safe_id);
     std::fs::create_dir_all(&target).map_err(|e| format!("failed to create theme dir: {e}"))?;
 
-    std::fs::write(target.join("theme.css"), css_trimmed)
+    crate::utils::atomic::write(target.join("theme.css"), css_trimmed)
         .map_err(|e| format!("failed to write theme.css: {e}"))?;
 
     let cfg = serde_json::json!({
@@ -323,7 +323,7 @@ pub fn write_theme_to_runtime(
     });
     let cfg_raw = serde_json::to_string_pretty(&cfg)
         .map_err(|e| format!("failed to serialize config.revo: {e}"))?;
-    std::fs::write(target.join("config.revo"), cfg_raw)
+    crate::utils::atomic::write(target.join("config.revo"), cfg_raw)
         .map_err(|e| format!("failed to write config.revo: {e}"))?;
 
     Ok(crate::ThemeInfo {

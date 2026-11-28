@@ -2,6 +2,9 @@ pub fn start_recording(
     runtime: &mut crate::ObsRuntime,
     output_path: String,
 ) -> Result<String, String> {
+    if output_path.contains('\0') {
+        return Err("recording path contains a NUL character".to_string());
+    }
     if !runtime.output_record.is_null() {
         return Ok("Recording already active".to_string());
     }

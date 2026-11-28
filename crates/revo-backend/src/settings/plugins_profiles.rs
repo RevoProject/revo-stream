@@ -101,7 +101,8 @@ pub fn plugin_profile_save_internal(
     }
     let raw = serde_json::to_string_pretty(profile)
         .map_err(|e| format!("failed to serialize plugin profile: {e}"))?;
-    std::fs::write(&file, raw).map_err(|e| format!("failed to write plugin profile: {e}"))?;
+    crate::utils::atomic::write(&file, raw)
+        .map_err(|e| format!("failed to write plugin profile: {e}"))?;
     Ok(())
 }
 
@@ -225,7 +226,7 @@ pub fn plugin_profile_set_active(name: String) -> Result<String, String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create plugin profiles dir: {e}"))?;
     }
-    std::fs::write(&active_file, &safe)
+    crate::utils::atomic::write(&active_file, &safe)
         .map_err(|e| format!("failed to write active plugin profile: {e}"))?;
     Ok(safe)
 }
@@ -360,7 +361,8 @@ pub fn profiles_create(name: String) -> Result<String, String> {
 
     let raw = serde_json::to_string_pretty(&settings)
         .map_err(|e| format!("failed to serialize profile: {e}"))?;
-    std::fs::write(&file, raw).map_err(|e| format!("failed to create profile: {e}"))?;
+    crate::utils::atomic::write(&file, raw)
+        .map_err(|e| format!("failed to create profile: {e}"))?;
     crate::settings::core::settings_save(settings)?;
     Ok(safe)
 }

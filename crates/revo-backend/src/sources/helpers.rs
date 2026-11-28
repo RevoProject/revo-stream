@@ -688,7 +688,7 @@ pub fn apply_source_params(
             "text_ft2_source" | "text_ft2_source_v2" => {
                 if let Some(text) = params.get("text") {
                     let key = std::ffi::CString::new("text").unwrap();
-                    let val = std::ffi::CString::new(text.as_str()).unwrap();
+                    let val = crate::utils::cstr::lossy(text);
                     revo_lib::obs::obs_data_set_string(settings, key.as_ptr(), val.as_ptr());
                 }
                 if let Some(color) = params
@@ -804,7 +804,7 @@ pub fn apply_source_params(
                             .filter(|style| !style.is_empty())
                         {
                             let style_key = std::ffi::CString::new("style").unwrap();
-                            let style_val = std::ffi::CString::new(style).unwrap();
+                            let style_val = crate::utils::cstr::lossy(style);
                             revo_lib::obs::obs_data_set_string(
                                 font_settings,
                                 style_key.as_ptr(),
@@ -883,14 +883,14 @@ pub fn apply_source_params(
             "image_source" => {
                 if let Some(file) = params.get("file") {
                     let key = std::ffi::CString::new("file").unwrap();
-                    let val = std::ffi::CString::new(file.as_str()).unwrap();
+                    let val = crate::utils::cstr::lossy(file);
                     revo_lib::obs::obs_data_set_string(settings, key.as_ptr(), val.as_ptr());
                 }
             }
             "ffmpeg_source" => {
                 if let Some(file) = params.get("local_file").or_else(|| params.get("file")) {
                     let key = std::ffi::CString::new("local_file").unwrap();
-                    let val = std::ffi::CString::new(file.as_str()).unwrap();
+                    let val = crate::utils::cstr::lossy(file);
                     revo_lib::obs::obs_data_set_string(settings, key.as_ptr(), val.as_ptr());
                 }
 
@@ -974,7 +974,7 @@ pub fn apply_source_params(
                     .get("window")
                     .or_else(|| params.get("capture_window"))
                 {
-                    let val = std::ffi::CString::new(window.as_str()).unwrap();
+                    let val = crate::utils::cstr::lossy(window);
 
                     let key_window = std::ffi::CString::new("window").unwrap();
                     revo_lib::obs::obs_data_set_string(settings, key_window.as_ptr(), val.as_ptr());
@@ -1007,7 +1007,7 @@ pub fn apply_source_params(
                     };
                     let item = revo_lib::obs::obs_data_create();
                     let val_key = std::ffi::CString::new("value").unwrap();
-                    let val = std::ffi::CString::new(file.as_str()).unwrap();
+                    let val = crate::utils::cstr::lossy(file);
                     revo_lib::obs::obs_data_set_string(item, val_key.as_ptr(), val.as_ptr());
                     revo_lib::obs::obs_data_array_push_back(arr, item);
                     revo_lib::obs::obs_data_release(item);
@@ -1022,7 +1022,7 @@ pub fn apply_source_params(
             | "alsa_input_capture" => {
                 if let Some(device) = params.get("device") {
                     let key = std::ffi::CString::new("device_id").unwrap();
-                    let val = std::ffi::CString::new(device.as_str()).unwrap();
+                    let val = crate::utils::cstr::lossy(device);
                     revo_lib::obs::obs_data_set_string(settings, key.as_ptr(), val.as_ptr());
                 }
             }

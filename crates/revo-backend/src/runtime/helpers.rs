@@ -5,25 +5,44 @@ pub fn cstr_to_string(ptr: *const i8) -> String {
     unsafe { std::ffi::CStr::from_ptr(ptr).to_string_lossy().to_string() }
 }
 
-#[cfg(target_os = "windows")]
-fn wait_output_stopped(output: *mut revo_lib::obs::obs_output) {
-    for _ in 0..100 {
-        if !unsafe { revo_lib::obs::obs_output_active(output) } {
-            return;
+/// How long a stopping output may take to flush before it is forced.
+const OUTPUT_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Grace period after a forced stop.
+const OUTPUT_FORCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn poll_until(timeout: std::time::Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if done() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    eprintln!("[shutdown] OBS output did not stop within 2 seconds");
 }
 
-#[cfg(not(target_os = "windows"))]
-fn wait_output_stopped(_output: *mut revo_lib::obs::obs_output) {}
+/// Stops an output and waits for it to finish: releasing one that is still
+/// flushing truncates the recording.
+fn stop_output_and_wait(output: *mut revo_lib::obs::obs_output) {
+    // SAFETY: the caller owns a reference to `output` for this whole call.
+    let stopped = || unsafe { !revo_lib::obs::obs_output_active(output) };
+    unsafe { revo_lib::obs::obs_output_stop(output) };
+    if poll_until(OUTPUT_STOP_TIMEOUT, stopped) {
+        return;
+    }
+    unsafe { revo_lib::obs::obs_output_force_stop(output) };
+    if !poll_until(OUTPUT_FORCE_TIMEOUT, stopped) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "[shutdown] OBS output did not stop");
+    }
+}
 
 pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
     unsafe {
         if !runtime.output_record.is_null() {
-            revo_lib::obs::obs_output_stop(runtime.output_record);
-            wait_output_stopped(runtime.output_record);
+            stop_output_and_wait(runtime.output_record);
             revo_lib::obs::obs_output_release(runtime.output_record);
         }
         if !runtime.record_video_encoder.is_null() {
@@ -42,8 +61,7 @@ pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
 pub fn stop_streaming_internal(runtime: &mut crate::ObsRuntime) {
     unsafe {
         if !runtime.output_stream.is_null() {
-            revo_lib::obs::obs_output_stop(runtime.output_stream);
-            wait_output_stopped(runtime.output_stream);
+            stop_output_and_wait(runtime.output_stream);
             revo_lib::obs::obs_output_release(runtime.output_stream);
         }
         if !runtime.stream_service.is_null() {
@@ -205,6 +223,22 @@ pub fn resolve_record_path(output_path: &str) -> Result<std::path::PathBuf, Stri
     }
 
     Ok(path)
+}
+
+#[cfg(test)]
+mod stop_wait_tests {
+    use super::poll_until;
+    use std::time::Duration;
+
+    #[test]
+    fn polling_reports_completion_and_timeout() {
+        let mut calls = 0;
+        assert!(poll_until(Duration::from_secs(5), || {
+            calls += 1;
+            calls == 3
+        }));
+        assert!(!poll_until(Duration::from_millis(1), || false));
+    }
 }
 
 #[cfg(test)]

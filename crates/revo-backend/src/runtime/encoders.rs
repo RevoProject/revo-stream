@@ -326,7 +326,7 @@ pub unsafe fn create_output_with_id(
 
     if !settings.is_null() {
         let path_key = std::ffi::CString::new("path").unwrap();
-        let path_val = std::ffi::CString::new(output_path).unwrap();
+        let path_val = crate::utils::cstr::lossy(output_path);
         revo_lib::obs::obs_data_set_string(settings, path_key.as_ptr(), path_val.as_ptr());
 
         let url_key = std::ffi::CString::new("url").unwrap();
@@ -377,7 +377,7 @@ pub fn create_ffmpeg_stream_output(rtmp_url: &str) -> *mut revo_lib::obs::obs_ou
         if !settings.is_null() {
             let path_key = std::ffi::CString::new("path").unwrap();
             let url_key = std::ffi::CString::new("url").unwrap();
-            let path_val = std::ffi::CString::new(rtmp_url).unwrap();
+            let path_val = crate::utils::cstr::lossy(rtmp_url);
             revo_lib::obs::obs_data_set_string(settings, path_key.as_ptr(), path_val.as_ptr());
             revo_lib::obs::obs_data_set_string(settings, url_key.as_ptr(), path_val.as_ptr());
 
@@ -448,11 +448,11 @@ pub fn create_rtmp_stream_output(
         }
 
         let server_key = std::ffi::CString::new("server").unwrap();
-        let server_val = std::ffi::CString::new(server).unwrap();
+        let server_val = crate::utils::cstr::lossy(server);
         revo_lib::obs::obs_data_set_string(settings, server_key.as_ptr(), server_val.as_ptr());
 
         let key_key = std::ffi::CString::new("key").unwrap();
-        let key_val = std::ffi::CString::new(key).unwrap();
+        let key_val = crate::utils::cstr::lossy(key);
         revo_lib::obs::obs_data_set_string(settings, key_key.as_ptr(), key_val.as_ptr());
 
         let service_id = std::ffi::CString::new("rtmp_custom").unwrap();

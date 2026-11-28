@@ -2,6 +2,9 @@ pub fn start_streaming(
     runtime: &mut crate::ObsRuntime,
     stream_url: String,
 ) -> Result<String, String> {
+    if stream_url.contains('\0') {
+        return Err("stream URL contains a NUL character".to_string());
+    }
     if !runtime.output_stream.is_null() {
         return Ok("Streaming already active".to_string());
     }
