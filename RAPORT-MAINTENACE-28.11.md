@@ -167,7 +167,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Gdzie:** `backend/bin/revo-engine.rs:74`
 - **Naprawa:** limit czasu accept (np. 15 s) i powiązanie życia z rodzicem (`PR_SET_PDEATHSIG` lub pipe, Job Object).
 
-### STAB-19 (P2) [K/W] Mierniki audio prawdopodobnie zawsze pokazują 0
+### STAB-19 (P2) [K/W] Mierniki audio prawdopodobnie zawsze pokazują 0 — PATCHED
+- **PATCHED:** mierniki liczone w dB (-60..0) i po id źródła; wcześniej zawsze 0.
 - **Gdzie:** `backend/devices/levels.rs:202-210`
 - **Problem:** maksimum startuje od `0.0` i jest traktowane liniowo [K]; `obs_volmeter` przekazuje dB, zwykle <= 0 [W].
 - **Naprawa:** start od `-inf`, mapowanie zakresu dB (np. -60..0) na procenty, test jednostkowy.
@@ -217,6 +218,11 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Problem:** znalezione w serii 4. Walidator przyjmował tylko `http(s)://`, więc presety Twitch, YouTube i Facebook
   blokowały zapis ustawień.
 - **PATCHED:** osobny `validate_stream_url` i test zapisu każdego presetu.
+
+### STAB-28 (P2) [K] Escape w ustawieniach z niezapisanymi zmianami nic nie pokazuje
+- **Gdzie:** `gpui/components/modal/settings_modal.rs` (`request_cancel`, `discard_confirm`)
+- **Problem:** flaga jest ustawiana, ale pytanie o porzucenie zmian nie jest nigdzie rysowane. Przycisk Cancel działa.
+- **Naprawa:** narysować potwierdzenie (Odrzuć / Wróć do edycji) i użyć tej samej ścieżki w przycisku Cancel.
 
 ---
 
@@ -357,37 +363,41 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Naprawa:** rozmiar widoku w żądaniu. 960x540 zamiast 1080p to 4x mniej danych na każdym etapie.
 
 ### PERF-03 (P1) [K] Podgląd ograniczony do <6,7 FPS i głodzony przez żądania — PATCHED
-- **PATCHED:** niezależny zegar podglądu; pod zalewem ok. 370 żądań/s zmierzono 6,8 kl./s (nominalnie 6,7). Nie objęte: wyższe FPS, odłożone do PERF-01 i PERF-02, oraz sekwencyjne zrzuty w trybie studio.
+- **PATCHED:** niezależny zegar podglądu; pod zalewem ok. 370 żądań/s zmierzono 6,8 kl./s (nominalnie 6,7). Od serii 6: 150/100/66/33 ms zależnie od jakości podglądu; koszt po stronie okna UI niezmierzony. Nie objęte: sekwencyjne zrzuty w trybie studio.
 - **Gdzie:** `backend/engine.rs` (`serve_connection`), `gpui/app.rs:1605-1645`
 - **Problem:** push następuje wyłącznie po 150 ms ciszy na gnieździe. UI czeka 150 ms **plus** czas zrzutu, a w trybie
   studio robi dwa zrzuty sekwencyjnie. Wypchnięta wcześniej klatka może być nieaktualna.
 - **Naprawa:** niezależny zegar z absolutnym terminem, newest-wins, konfigurowalne 15/30/60 FPS.
 
-### PERF-04 (P1) [K] Wielokrotne kopiowanie klatki
-- **Częściowo (seria 2):** kolejka wysyłki nie kopiuje pikseli. Pozostają kopie po stronie UI i zamiana kanałów.
+### PERF-04 (P1) [K] Wielokrotne kopiowanie klatki — PATCHED
+- **PATCHED:** BGRA od GPU do tekstury UI (bez zamiany kanałów), odczyt pikseli wprost do własnego bufora, wysyłka bez kopii. Nie objęte: pula buforów, pamięć współdzielona i dmabuf.
 - **Gdzie:** `backend/engine.rs` (`frame.pixels().to_vec()`), `core/ipc.rs:103`, `gpui/services/engine.rs:416`, `gpui/services/mod.rs:33-36`
 - **Problem:** readback, `to_vec`, bufor enkodera, gniazdo, nowy `Vec`, zamiana kanałów RGBA na BGRA.
 - **Naprawa:** zapis nagłówka i pikseli osobno (`write_vectored`), pula buforów, od razu BGRA. Docelowo pamięć
   współdzielona z potrójnym buforem; dmabuf po decyzji ADR.
 
-### PERF-05 (P1) [K/W] Synchroniczny readback w kontekście graficznym OBS
+### PERF-05 (P1) [K/W] Synchroniczny readback w kontekście graficznym OBS — PATCHED
+- **PATCHED:** powierzchnie staging wielokrotnego użytku, odczyt 8 ms po zleceniu zamiast natychmiast, kopiowanie blokiem. CPU silnika na klatkę 13,4 → 8,8 ms, mimo większego canvasu (1080p zamiast 720p). Zero zgłoszonych opóźnionych klatek przy nagrywaniu 60 FPS z podglądem 30 FPS.
 - **Gdzie:** `backend/runtime/preview.rs:632-767`
 - **Problem:** `stagesurface` tworzone i niszczone co klatkę; `map` zaraz po `gs_stage_texture`; kopiowanie pikseli
   przed `obs_leave_graphics` [K]. Może to opóźniać render transmisji [W].
 - **Naprawa:** 2-3 wielokrotnie używane powierzchnie i odczyt klatki N-1; kopiować całe wiersze jednym `copy_from_slice`.
 
-### PERF-06 (P1) [K] Jeden wątek silnika na wszystko
+### PERF-06 (P1) [K] Jeden wątek silnika na wszystko — PATCHED
+- **PATCHED:** fonty i listy urządzeń w osobnym wątku (przeglądarka już wcześniej). Snapshot za `SystemFonts`: 49 → 5 ms. Nie objęte: import i eksport scen oraz `fc-list` przy starcie.
 - **Gdzie:** `backend/engine.rs` (`apply_request`)
 - **Problem:** `fc-list`, listy urządzeń, import/eksport, CDP i zrzuty blokują komendy oraz podgląd.
 - **Naprawa:** pula dla I/O i CDP, wątek libobs tylko dla libobs, priorytet start/stop nad podglądem.
 
-### PERF-07 (P1) [K] Każdy snapshot wykonuje I/O na dysku
+### PERF-07 (P1) [K] Każdy snapshot wykonuje I/O na dysku — PATCHED
+- **PATCHED:** katalog wtyczek, profili i typów źródeł w pamięci (5 s, unieważniany komendami). Snapshot p50 przy 20 profilach: 3,0 → 1,2 ms.
 - **Gdzie:** `backend/obs_service.rs:407-422`, `settings/plugins_profiles.rs:12-196`, `settings/core.rs:272`
 - **Problem:** tworzenie katalogów, skan pluginów, dwukrotna lista profili, odczyt każdego profilu z ponownym skanem
   pluginów (koszt profile x pluginy) oraz wpisy do logu.
 - **Naprawa:** cache unieważniany komendą, katalogi raz na start.
 
-### PERF-08 (P1) [K] Pełne snapshoty zamiast delt
+### PERF-08 (P1) [K] Pełne snapshoty zamiast delt — PATCHED
+- **PATCHED:** odświeżenia scalane (jedno w locie, jedno w kolejce), okno odrysowywane tylko przy nowej klatce, mierniki jako osobny mały komunikat. Nie objęte: delty sekcji snapshotu.
 - **Gdzie:** `backend/engine.rs`, `gpui/app.rs:1735-1747,1211-1252`
 - **Problem:** silnik odsyła snapshot po komendzie, a UI zaraz prosi o kolejny; potem `notify` trafia do wszystkich paneli.
 - **Naprawa:** użyć otrzymanego snapshotu, wersjonować sekcje i wysyłać delty; `notify` tylko przy zmianie; koalescować odświeżenia.
@@ -399,36 +409,42 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   `warm_source_settings` (`gpui/app.rs:1258`) to co najmniej ok. 3 s zajętej kolejki.
 - **Naprawa:** po korelacji ID i wątku czytającym usunąć okno; dodać żądanie zbiorcze ustawień lub leniwe pobieranie.
 
-### PERF-10 (P1) [K] Synchroniczne logowanie na wątkach libobs
+### PERF-10 (P1) [K] Synchroniczne logowanie na wątkach libobs — PATCHED
+- **PATCHED:** osobny wątek z ograniczoną kolejką, `BufWriter`, limit 10 MB na plik i 20 plików, trace tylko z `REVO_TRACE`, `VecDeque`. Log w spoczynku: 570 → 0 B/s. Przy przepełnieniu linie są liczone, nie blokują libobs.
 - **Gdzie:** `backend/logging/debug.rs:72-121`, `trace.rs`, `obs_logger.rs`
 - **Problem:** każdy wpis otwiera plik, a callback alokuje 16 KiB. `libobs-trace` loguje do 4 wpisów/s na scope nawet
   bez diagnostyki, wypierając istotne wpisy z bufora 1000. Nie ma rotacji plików.
 - **Naprawa:** ograniczona kolejka i wątek zapisu, `BufWriter`, rotacja i limit rozmiaru, trace opt-in, `VecDeque`.
 
-### PERF-11 (P1) [K] Nowy proces Chromium co ok. 2 s na źródło
+### PERF-11 (P1) [K] Nowy proces Chromium co ok. 2 s na źródło — PATCHED
+- **PATCHED:** jedna trwała przeglądarka na źródło: CPU 26 → 2,8 % rdzenia, procesy w 20 s 71 → 11, strona ładuje się raz. Zawieszona strona nie wstrzymuje zamknięcia (0,1 s). Nie objęte: jedna instancja z kartami.
 - **Gdzie:** `backend/sources/browser.rs:153-232,340-443`
 - **Problem:** każde widoczne źródło tworzy profil, uruchamia Chromium, zapisuje i dekoduje PNG, usuwa katalog. Strona traci stan.
 - **Naprawa:** do czasu ADR-004: jedna trwała instancja z wieloma kartami i limitem równoległości.
 
-### PERF-12 (P2) [K] Ciężka ścieżka Browser Interaction
+### PERF-12 (P2) [K] Ciężka ścieżka Browser Interaction — PATCHED
+- **PATCHED:** bez screencastu i oczekiwania 700 ms, identyczne klatki nie są przesyłane, usunięto `--disable-frame-rate-limit`. Klatka statycznej strony ok. 35-50 ms. Nie objęte: ramka binarna zamiast base64 i scalanie ruchu myszy.
 - **Gdzie:** `backend/sources/browser_interact.rs:237-313,484-488`, `gpui/windows/interact.rs:497-530,581-608`
 - **Problem:** PNG, base64, JSON i ponowne dekodowanie co 120 ms. Dodatkowe oczekiwanie do 700 ms na nieruchomej stronie;
   `--disable-frame-rate-limit` zwiększa obciążenie. Zdarzenia myszy blokują wątki puli.
 - **Naprawa:** JPEG/WebP i ramka binarna, pomijanie identycznych klatek, limit FPS, koalescencja ruchu myszy.
 
-### PERF-13 (P2) [K] Callback audio: dwa mutexy i alokacja
+### PERF-13 (P2) [K] Callback audio: dwa mutexy i alokacja — PATCHED
+- **PATCHED:** callback zapisuje jedną liczbę atomową; poziomy po id źródła, 20 Hz, tylko zmiany. Sprawdzone tonem -24 dB (60 %).
 - **Gdzie:** `backend/devices/levels.rs:172-215`
 - **Problem:** na każdą aktualizację blokada listy, liniowe szukanie, alokacja nazwy i blokada mapy na wątku audio. Kluczem jest nazwa, nie id.
 - **Naprawa:** `AtomicU32` na kanał we własnym kontekście callbacku, bezpiecznie zwalnianym po `remove_callback`;
   osobny lekki push poziomów 20-30 Hz.
 
-### PERF-14 (P2) [K/W] Start ignoruje skonfigurowane FPS i bitrate
+### PERF-14 (P2) [K/W] Start ignoruje skonfigurowane FPS i bitrate — PATCHED
+- **PATCHED:** silnik GPUI ignorował **wszystkie** ustawienia wideo (zawsze 720p30, 2500 kb/s). Teraz stosuje canvas, wyjście, FPS, filtr, próbkowanie i bitrate; zmiana w locie, odmowa przy aktywnym wyjściu. Sprawdzone `ffprobe`. Nie objęte: wybór enkodera, rate control, preset, profil, kanały audio i format nagrania z ustawień.
 - **Gdzie:** `backend/runtime/init.rs:889-904`, `runtime/helpers.rs:118-139`, `encoders.rs:351-358`
 - **Problem:** start wideo zawsze 1280x720/30 [K]; zmiana rozdzielczości wymusza 30 FPS. Fallback FFmpeg ma stałe
   2500/160 kb/s. Czy rozdzielczość jest korygowana później po stronie UI, wymaga potwierdzenia [W].
 - **Naprawa:** jedna konfiguracja wideo przekazywana już w pierwszym `obs_reset_video`; blokada zmian przy aktywnym wyjściu.
 
-### PERF-15 (P3) [K] Profil release i budowanie
+### PERF-15 (P3) [K] Profil release i budowanie — PATCHED
+- **PATCHED:** zmierzone i odrzucone: thin LTO z `codegen-units = 1` nie przyspiesza silnika (7,0 vs 7,7 ms na klatkę), a tylko zmniejsza plik (8,4 → 6,2 MB) kosztem builda.
 - **Problem:** brak `[profile.release]` w manifestach i wspólnego workspace: osobne `target/` i lockfile'e.
 - **Naprawa:** zmierzyć `lto = "thin"`, `codegen-units = 1`, `strip = "debuginfo"` z zachowaniem symboli osobno.
   **Nie** włączać `panic = "abort"`, dopóki STAB-07 ma używać `catch_unwind`. Workspace po usunięciu Tauri.
