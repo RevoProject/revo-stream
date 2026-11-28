@@ -1,69 +1,85 @@
-use revo_core::planner::{
-    centered_position, fit_scale, parse_resolution, stretch_scale, DEFAULT_SCENE_RESOLUTION,
+//! Graphic Planner: arranges the current scene's sources on a drawn canvas.
+//!
+//! Edits stay in the planner until Save, unless "Live preview" is on; closing
+//! without saving restores what live preview changed. Geometry lives in
+//! [`revo_core::planner`].
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    div, fill, outline, point, prelude::*, px, size, App, BorderStyle, Bounds, Context,
+    CursorStyle, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Render, RenderImage, Rgba,
+    SharedString, Window,
 };
+use revo_core::planner::{
+    normalize_angle, parse_resolution, snap, Handle, ItemRect, DEFAULT_SCENE_RESOLUTION, HANDLES,
+    MIN_ITEM_SIZE,
+};
+use revo_core::service::BackendSnapshot;
 
-use gpui::{div, prelude::*, px, Context, IntoElement, Render, SharedString, Window};
-
+use crate::components::modal_shell::{
+    action_button, close_x_button, modal_shell_with_body, prompt_layer, switch, ButtonKind,
+    ModalConfig, ModalSize,
+};
 use crate::theme::RevoTheme;
 
-const MIN_SIZE: f32 = 16.0;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PlannerOp {
-    Fit,
-    Stretch,
-    CenterH,
-    CenterV,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PlannerTransform {
-    pub pos_x: f32,
-    pub pos_y: f32,
-    pub scale_x: f32,
-    pub scale_y: f32,
-    pub rotation: f32,
-}
-
-impl Default for PlannerTransform {
-    fn default() -> Self {
-        Self {
-            pos_x: 100.0,
-            pos_y: 100.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            rotation: 0.0,
-        }
-    }
-}
-
-pub fn normalize_angle(angle: f32) -> f32 {
-    let mut next = angle % 360.0;
-    if next < 0.0 {
-        next += 360.0;
-    }
-    next
-}
+/// Screen distances, in pixels.
+const SNAP_DISTANCE: f32 = 8.;
+const HANDLE_REACH: f32 = 9.;
+const HANDLE_SIZE: f32 = 8.;
+const ROTATE_ARM: f32 = 24.;
+const STAGE_MARGIN: f32 = 36.;
+const DEFAULT_UNDO_LIMIT: usize = 25;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannerSource {
     pub id: String,
     pub name: String,
-    pub base_width: u32,
-    pub base_height: u32,
-    pub transform: PlannerTransform,
+    pub visible: bool,
+    pub locked: bool,
+    /// What can be seen of the source, i.e. without the cropped part.
+    pub rect: ItemRect,
+    /// `rect` as the backend last reported it.
+    original: ItemRect,
+    /// Unscaled, uncropped size.
+    base: (f32, f32),
+    /// Full size divided by visible size, per axis.
+    crop_ratio: (f32, f32),
+    /// Point of the item the backend's position means, as fractions of its size.
+    anchor: (f32, f32),
 }
 
 impl PlannerSource {
-    pub fn item_width(&self) -> f32 {
-        self.base_width as f32 * self.transform.scale_x
+    /// Sources without a size yet, and mirrored ones, cannot be drawn.
+    pub fn placed(&self) -> bool {
+        self.rect.width > 0. && self.rect.height > 0.
     }
 
-    pub fn item_height(&self) -> f32 {
-        self.base_height as f32 * self.transform.scale_y
+    pub fn editable(&self) -> bool {
+        self.placed() && !self.locked
+    }
+
+    pub fn changed(&self) -> bool {
+        self.rect != self.original
+    }
+
+    fn item(&self, rect: ItemRect) -> PlannerApplyItem {
+        let (x, y) = rect.point(self.anchor.0, self.anchor.1);
+        PlannerApplyItem {
+            id: self.id.clone(),
+            x: x.round() as i32,
+            y: y.round() as i32,
+            width: (rect.width * self.crop_ratio.0).round() as i32,
+            height: (rect.height * self.crop_ratio.1).round() as i32,
+            rotation: normalize_angle(rect.rotation).round() as i32 % 360,
+        }
     }
 }
 
+/// Transform in backend terms: position, full size, and rotation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlannerApplyItem {
     pub id: String,
@@ -77,489 +93,1518 @@ pub struct PlannerApplyItem {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlannerEvent {
     Select(String),
-    Op { id: String, op: PlannerOp },
-    Apply { items: Vec<PlannerApplyItem> },
-    Cancel,
+    /// Show these transforms now; they may still be reverted.
+    Preview {
+        items: Vec<PlannerApplyItem>,
+    },
+    /// Keep the edit; `previous` is how the same sources were before it.
+    Apply {
+        items: Vec<PlannerApplyItem>,
+        previous: Vec<PlannerApplyItem>,
+    },
+    /// Close; `restore` undoes what live preview changed.
+    Cancel {
+        restore: Vec<PlannerApplyItem>,
+    },
+}
+
+/// One-click arrangements of the selected source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    Fit,
+    Stretch,
+    Original,
+    Left,
+    CenterH,
+    Right,
+    Top,
+    CenterV,
+    Bottom,
+    RotateLeft,
+    RotateRight,
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    X,
+    Y,
+    Width,
+    Height,
+    Rotation,
+}
+
+const FIELDS: [(Field, &str); 5] = [
+    (Field::X, "X"),
+    (Field::Y, "Y"),
+    (Field::Width, "W"),
+    (Field::Height, "H"),
+    (Field::Rotation, "°"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grab {
+    Move,
+    Resize(Handle),
+    Rotate,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    grab: Grab,
+    /// Pointer and item when the drag began, in canvas coordinates.
+    from: (f32, f32),
+    rect: ItemRect,
+    moved: bool,
+}
+
+/// How the canvas is placed on the screen.
+#[derive(Clone, Copy, Debug)]
+struct View {
+    origin: Point<Pixels>,
+    scale: f32,
+}
+
+impl View {
+    fn new(area: Bounds<Pixels>, canvas: (u32, u32)) -> Self {
+        let (width, height) = (f32::from(area.size.width), f32::from(area.size.height));
+        let canvas = (canvas.0 as f32, canvas.1 as f32);
+        let scale = ((width - 2. * STAGE_MARGIN) / canvas.0)
+            .min((height - 2. * STAGE_MARGIN) / canvas.1)
+            .max(0.01);
+        Self {
+            origin: point(
+                area.origin.x + px((width - canvas.0 * scale) / 2.),
+                area.origin.y + px((height - canvas.1 * scale) / 2.),
+            ),
+            scale,
+        }
+    }
+
+    fn to_canvas(self, position: Point<Pixels>) -> (f32, f32) {
+        (
+            f32::from(position.x - self.origin.x) / self.scale,
+            f32::from(position.y - self.origin.y) / self.scale,
+        )
+    }
+
+    fn to_screen(self, (x, y): (f32, f32)) -> Point<Pixels> {
+        point(
+            self.origin.x + px(x * self.scale),
+            self.origin.y + px(y * self.scale),
+        )
+    }
+
+    /// Where the rotation handle is, above the item's top side.
+    fn rotate_handle(self, rect: &ItemRect) -> (f32, f32) {
+        rect.point(0.5, -ROTATE_ARM / self.scale / rect.height.max(1.))
+    }
 }
 
 pub struct GraphicPlannerPanel {
+    /// Bottom-most first, like the scene.
     pub sources: Vec<PlannerSource>,
     pub selected_id: Option<String>,
-    pub canvas: String,
-    pub open: bool,
     pub theme: RevoTheme,
+    /// Program frame drawn behind the outlines.
+    pub frame: Option<Arc<RenderImage>>,
+    pub undo_limit: usize,
+    pub live: bool,
+    canvas: (u32, u32),
+    scene: Option<String>,
+    /// Whether live preview has changed the scene.
+    pushed: bool,
+    undo: Vec<Vec<(String, ItemRect)>>,
+    redo: Vec<Vec<(String, ItemRect)>>,
+    /// Source and field of the running series of small steps, which share one
+    /// undo entry.
+    stepping: Option<(String, Option<Field>)>,
+    drag: Option<Drag>,
+    hover: Option<Grab>,
+    guides: (Option<f32>, Option<f32>),
+    editing: Option<(Field, String)>,
+    /// The first key replaces the value, as after selecting it all.
+    replace_on_type: bool,
+    confirm_discard: bool,
+    area: Rc<Cell<Option<Bounds<Pixels>>>>,
+    focus: FocusHandle,
+    needs_focus: bool,
+}
+
+impl EventEmitter<PlannerEvent> for GraphicPlannerPanel {}
+
+impl Focusable for GraphicPlannerPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl GraphicPlannerPanel {
-    pub fn canvas_resolution(&self) -> (u32, u32) {
-        parse_resolution(&self.canvas).unwrap_or(DEFAULT_SCENE_RESOLUTION)
-    }
-
-    pub fn set_canvas(&mut self, canvas: impl Into<String>) {
-        self.canvas = canvas.into();
-    }
-
-    pub fn select(&mut self, id: &str) -> Option<PlannerEvent> {
-        if !self.sources.iter().any(|source| source.id == id) {
-            return None;
+    pub fn new(theme: RevoTheme, cx: &mut Context<Self>) -> Self {
+        Self {
+            sources: Vec::new(),
+            selected_id: None,
+            theme,
+            frame: None,
+            undo_limit: DEFAULT_UNDO_LIMIT,
+            live: false,
+            canvas: DEFAULT_SCENE_RESOLUTION,
+            scene: None,
+            pushed: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            stepping: None,
+            drag: None,
+            hover: None,
+            guides: (None, None),
+            editing: None,
+            replace_on_type: false,
+            confirm_discard: false,
+            area: Rc::default(),
+            focus: cx.focus_handle(),
+            needs_focus: false,
         }
-        self.selected_id = Some(id.to_owned());
-        Some(PlannerEvent::Select(id.to_owned()))
     }
 
-    pub fn fit_to_canvas(&mut self, id: &str) -> Option<PlannerEvent> {
-        let (canvas_width, canvas_height) = self.canvas_resolution();
-        let source = self.source_mut(id)?;
-        let scale = fit_scale(
-            source.base_width,
-            source.base_height,
-            canvas_width,
-            canvas_height,
-        )?;
-        source.transform.scale_x = scale;
-        source.transform.scale_y = scale;
-        let (x, y) = centered_position(
-            canvas_width,
-            canvas_height,
-            source.item_width(),
-            source.item_height(),
-        );
-        source.transform.pos_x = x;
-        source.transform.pos_y = y;
-        Some(PlannerEvent::Op {
-            id: id.to_owned(),
-            op: PlannerOp::Fit,
-        })
+    /// Starts editing the scene as it is now.
+    pub fn open(&mut self, snapshot: &BackendSnapshot) {
+        self.forget_edits();
+        self.needs_focus = true;
+        self.sources = read_sources(snapshot);
+        self.scene = snapshot.selected_scene.clone();
+        self.selected_id = snapshot
+            .selected_source
+            .clone()
+            .filter(|id| self.source(id).is_some())
+            .or_else(|| self.sources.last().map(|source| source.id.clone()));
+        let settings = snapshot.settings.as_ref();
+        self.canvas = settings
+            .and_then(|settings| settings.scene_resolution.as_deref())
+            .and_then(parse_resolution)
+            .unwrap_or(DEFAULT_SCENE_RESOLUTION);
+        self.undo_limit = settings
+            .and_then(|settings| settings.ui_profile.as_ref())
+            .and_then(|profile| profile.get("planner_undo_limit"))
+            .and_then(|limit| limit.as_str()?.trim().parse().ok())
+            .unwrap_or(DEFAULT_UNDO_LIMIT)
+            .clamp(1, 50);
     }
 
-    pub fn stretch_to_canvas(&mut self, id: &str) -> Option<PlannerEvent> {
-        let (canvas_width, canvas_height) = self.canvas_resolution();
-        let source = self.source_mut(id)?;
-        let (scale_x, scale_y) = stretch_scale(
-            source.base_width,
-            source.base_height,
-            canvas_width,
-            canvas_height,
-        )?;
-        source.transform.scale_x = scale_x;
-        source.transform.scale_y = scale_y;
-        let (x, y) = centered_position(
-            canvas_width,
-            canvas_height,
-            source.item_width(),
-            source.item_height(),
-        );
-        source.transform.pos_x = x;
-        source.transform.pos_y = y;
-        Some(PlannerEvent::Op {
-            id: id.to_owned(),
-            op: PlannerOp::Stretch,
-        })
-    }
-
-    pub fn center_horizontal(&mut self, id: &str) -> Option<PlannerEvent> {
-        let (canvas_width, _) = self.canvas_resolution();
-        let source = self.source_mut(id)?;
-        let (x, _) = centered_position(canvas_width, 1, source.item_width(), 1.0);
-        source.transform.pos_x = x;
-        Some(PlannerEvent::Op {
-            id: id.to_owned(),
-            op: PlannerOp::CenterH,
-        })
-    }
-
-    pub fn center_vertical(&mut self, id: &str) -> Option<PlannerEvent> {
-        let (_, canvas_height) = self.canvas_resolution();
-        let source = self.source_mut(id)?;
-        let (_, y) = centered_position(1, canvas_height, 1.0, source.item_height());
-        source.transform.pos_y = y;
-        Some(PlannerEvent::Op {
-            id: id.to_owned(),
-            op: PlannerOp::CenterV,
-        })
-    }
-
-    pub fn apply(&mut self) -> PlannerEvent {
-        let (canvas_width, canvas_height) = self.canvas_resolution();
-        let max_width = canvas_width as f32;
-        let max_height = canvas_height as f32;
-        let items = self
+    /// Follows the scene while the planner is open, without losing edits.
+    pub fn sync(&mut self, snapshot: &BackendSnapshot) {
+        if self.scene != snapshot.selected_scene {
+            // Another scene: the edits have nothing left to apply to.
+            self.open(snapshot);
+            return;
+        }
+        // Once touched, a source's original is ours: with live preview on, the
+        // backend reports our own edits back, possibly outdated ones.
+        let edited: Vec<PlannerSource> = self
             .sources
             .iter()
-            .map(|source| {
-                let mut width = source.item_width().clamp(MIN_SIZE, max_width);
-                let mut height = source.item_height().clamp(MIN_SIZE, max_height);
-                let mut x = source
-                    .transform
-                    .pos_x
-                    .clamp(0.0, (max_width - width).max(0.0));
-                let mut y = source
-                    .transform
-                    .pos_y
-                    .clamp(0.0, (max_height - height).max(0.0));
-                let rotation = normalize_angle(source.transform.rotation);
-                if x.is_nan() {
-                    x = 0.0;
-                }
-                if y.is_nan() {
-                    y = 0.0;
-                }
-                if width.is_nan() {
-                    width = MIN_SIZE;
-                }
-                if height.is_nan() {
-                    height = MIN_SIZE;
-                }
-                PlannerApplyItem {
-                    id: source.id.clone(),
-                    x: x.round() as i32,
-                    y: y.round() as i32,
-                    width: width.round() as i32,
-                    height: height.round() as i32,
-                    rotation: rotation.round() as i32,
-                }
-            })
+            .filter(|source| source.changed() || self.touched(&source.id))
+            .cloned()
             .collect();
-        PlannerEvent::Apply { items }
+        self.sources = read_sources(snapshot);
+        for kept in edited {
+            if let Some(source) = self.sources.iter_mut().find(|source| source.id == kept.id) {
+                source.rect = kept.rect;
+                source.original = kept.original;
+            }
+        }
+        if self.selected().is_none() {
+            self.drag = None;
+            self.editing = None;
+            self.selected_id = self.sources.last().map(|source| source.id.clone());
+        }
+    }
+
+    fn forget_edits(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.stepping = None;
+        self.drag = None;
+        self.hover = None;
+        self.guides = (None, None);
+        self.editing = None;
+        self.confirm_discard = false;
+        self.pushed = false;
+    }
+
+    pub fn canvas(&self) -> (u32, u32) {
+        self.canvas
     }
 
     pub fn source(&self, id: &str) -> Option<&PlannerSource> {
         self.sources.iter().find(|source| source.id == id)
     }
 
-    fn source_mut(&mut self, id: &str) -> Option<&mut PlannerSource> {
+    pub fn selected(&self) -> Option<&PlannerSource> {
+        self.source(self.selected_id.as_deref()?)
+    }
+
+    fn selected_mut(&mut self) -> Option<&mut PlannerSource> {
+        let id = self.selected_id.as_deref()?;
         self.sources.iter_mut().find(|source| source.id == id)
     }
-}
 
-impl gpui::EventEmitter<PlannerEvent> for GraphicPlannerPanel {}
+    pub fn changed_count(&self) -> usize {
+        self.sources
+            .iter()
+            .filter(|source| source.changed())
+            .count()
+    }
 
-impl Render for GraphicPlannerPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let (canvas_width, canvas_height) = self.canvas_resolution();
-        let toolbar = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_2()
-            .p_2()
-            .border_1()
-            .border_color(self.theme.border)
-            .rounded_lg()
-            .bg(self.theme.surface)
-            .child("Graphic Planner")
-            .child(
-                div()
-                    .id("planner-fit")
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(self.theme.surface_active)
-                    .child("Fit to canvas")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let id = this.selected_id.clone();
-                        if let Some(id) = id {
-                            if let Some(event) = this.fit_to_canvas(&id) {
-                                cx.emit(event);
-                            }
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("planner-stretch")
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(self.theme.surface_active)
-                    .child("Stretch to canvas")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let id = this.selected_id.clone();
-                        if let Some(id) = id {
-                            if let Some(event) = this.stretch_to_canvas(&id) {
-                                cx.emit(event);
-                            }
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("planner-center-h")
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(self.theme.surface_active)
-                    .child("Center H")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let id = this.selected_id.clone();
-                        if let Some(id) = id {
-                            if let Some(event) = this.center_horizontal(&id) {
-                                cx.emit(event);
-                            }
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("planner-center-v")
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(self.theme.surface_active)
-                    .child("Center V")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let id = this.selected_id.clone();
-                        if let Some(id) = id {
-                            if let Some(event) = this.center_vertical(&id) {
-                                cx.emit(event);
-                            }
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("planner-save")
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(self.theme.accent)
-                    .text_color(self.theme.text_strong)
-                    .child("Save")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let event = this.apply();
-                        cx.emit(event);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("planner-close")
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(30.))
-                    .h(px(30.))
-                    .rounded_md()
-                    .bg(self.theme.surface_active)
-                    .hover(|style| style.bg(self.theme.danger))
-                    .child(crate::components::icon::icon(self.theme.text, "close", 14.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open = false;
-                        cx.emit(PlannerEvent::Cancel);
-                        cx.notify();
-                    })),
-            );
+    pub fn select(&mut self, id: &str) -> Option<PlannerEvent> {
+        self.source(id)?;
+        if self.selected_id.as_deref() == Some(id) {
+            return None;
+        }
+        self.commit_field();
+        self.stepping = None;
+        self.selected_id = Some(id.to_owned());
+        Some(PlannerEvent::Select(id.to_owned()))
+    }
 
-        let mut boxes = div()
-            .gap_2()
-            .child(div().text_color(self.theme.text_muted).child(format!(
-                "Canvas: {}x{} ({})",
-                canvas_width,
-                canvas_height,
-                if parse_resolution(&self.canvas).is_some() {
-                    "configured"
-                } else {
-                    "default"
+    fn select_next(&mut self, backwards: bool) -> Option<PlannerEvent> {
+        let current = self
+            .sources
+            .iter()
+            .position(|source| Some(&source.id) == self.selected_id.as_ref());
+        // The list shows the top-most source first.
+        let next =
+            crate::components::focus_nav::cycle_index(self.sources.len(), current, !backwards)?;
+        let id = self.sources[next].id.clone();
+        self.select(&id)
+    }
+
+    fn remember(&mut self) {
+        let state = self.state();
+        self.push_undo(state);
+    }
+
+    fn state(&self) -> Vec<(String, ItemRect)> {
+        self.sources
+            .iter()
+            .map(|source| (source.id.clone(), source.rect))
+            .collect()
+    }
+
+    fn push_undo(&mut self, state: Vec<(String, ItemRect)>) {
+        self.undo.push(state);
+        let surplus = self.undo.len().saturating_sub(self.undo_limit);
+        self.undo.drain(..surplus);
+        self.redo.clear();
+        self.stepping = None;
+    }
+
+    fn restore(&mut self, state: Vec<(String, ItemRect)>) {
+        for (id, rect) in state {
+            if let Some(source) = self.sources.iter_mut().find(|source| source.id == id) {
+                source.rect = rect;
+            }
+        }
+        self.stepping = None;
+        self.editing = None;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(state) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(self.state());
+        self.restore(state);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(state) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(self.state());
+        self.restore(state);
+        true
+    }
+
+    /// Changes the selected source, recording one undo step if that had an
+    /// effect.
+    fn edit(&mut self, change: impl FnOnce(ItemRect) -> ItemRect) -> bool {
+        let Some(source) = self.selected().filter(|source| source.editable()) else {
+            return false;
+        };
+        let rect = change(source.rect);
+        if rect == source.rect {
+            return false;
+        }
+        self.remember();
+        if let Some(source) = self.selected_mut() {
+            source.rect = rect;
+        }
+        true
+    }
+
+    pub fn arrange(&mut self, how: Arrange) -> bool {
+        self.commit_field();
+        let Some(source) = self.selected() else {
+            return false;
+        };
+        let canvas = (self.canvas.0 as f32, self.canvas.1 as f32);
+        let (left, top, right, bottom) = source.rect.bounds();
+        let (base, ratio, original) = (source.base, source.crop_ratio, source.original);
+        let size = self.canvas;
+        self.edit(|rect| match how {
+            Arrange::Fit => rect.fitted(size),
+            Arrange::Stretch => ItemRect {
+                x: 0.,
+                y: 0.,
+                width: canvas.0,
+                height: canvas.1,
+                rotation: 0.,
+            },
+            Arrange::Original if base.0 > 0. && base.1 > 0. => {
+                let center = rect.center();
+                ItemRect {
+                    width: base.0 / ratio.0,
+                    height: base.1 / ratio.1,
+                    ..rect
                 }
-            )));
-        for source in self.sources.clone() {
-            let selected = self.selected_id.as_deref() == Some(&source.id);
-            boxes = boxes.child(
+                .centered_at(center)
+            }
+            Arrange::Original => rect,
+            Arrange::Left => rect.moved(-left, 0.),
+            Arrange::CenterH => rect.moved((canvas.0 - left - right) / 2., 0.),
+            Arrange::Right => rect.moved(canvas.0 - right, 0.),
+            Arrange::Top => rect.moved(0., -top),
+            Arrange::CenterV => rect.moved(0., (canvas.1 - top - bottom) / 2.),
+            Arrange::Bottom => rect.moved(0., canvas.1 - bottom),
+            Arrange::RotateLeft => rect.rotated_to(rect.rotation - 90.),
+            Arrange::RotateRight => rect.rotated_to(rect.rotation + 90.),
+            Arrange::Reset => original,
+        })
+    }
+
+    pub fn field_value(&self, field: Field) -> Option<f32> {
+        let rect = self.selected()?.rect;
+        Some(match field {
+            Field::X => rect.x,
+            Field::Y => rect.y,
+            Field::Width => rect.width,
+            Field::Height => rect.height,
+            Field::Rotation => rect.rotation,
+        })
+    }
+
+    pub fn set_field(&mut self, field: Field, value: f32) -> bool {
+        self.edit(|rect| with_field(rect, field, value))
+    }
+
+    /// Applies what was typed; text that is no number changes nothing.
+    fn commit_field(&mut self) -> bool {
+        let Some((field, text)) = self.editing.take() else {
+            return false;
+        };
+        let value = text.trim().replace(',', ".").parse::<f32>();
+        // Rounded text must not move an item the user only tabbed through.
+        match (value, self.field_value(field)) {
+            (Ok(value), Some(current)) if value.is_finite() && value != current.round() => {
+                self.set_field(field, value)
+            }
+            _ => false,
+        }
+    }
+
+    fn edit_field(&mut self, field: Field) -> bool {
+        let committed = self.commit_field();
+        if let Some(value) = self.field_value(field) {
+            self.editing = Some((field, format!("{}", value.round())));
+            self.replace_on_type = true;
+        }
+        committed
+    }
+
+    /// Small steps; a series of them is undone at once.
+    fn step(&mut self, field: Option<Field>, dx: f32, dy: f32) -> bool {
+        let Some(id) = self.selected_id.clone() else {
+            return false;
+        };
+        let series = Some((id, field));
+        let Some(source) = self.selected().filter(|source| source.editable()) else {
+            return false;
+        };
+        let rect = source.rect;
+        let next = match field {
+            Some(Field::X) => rect.moved(dx, 0.),
+            Some(Field::Y) => rect.moved(0., dx),
+            Some(Field::Width) => with_field(rect, Field::Width, rect.width + dx),
+            Some(Field::Height) => with_field(rect, Field::Height, rect.height + dx),
+            Some(Field::Rotation) => rect.rotated_to(rect.rotation + dx),
+            None => rect.moved(dx, dy),
+        };
+        if next == rect {
+            return false;
+        }
+        if self.stepping != series {
+            self.remember();
+            self.stepping = series;
+        }
+        if let Some(source) = self.selected_mut() {
+            source.rect = next;
+        }
+        true
+    }
+
+    fn changes(&self, pick: impl Fn(&PlannerSource) -> ItemRect) -> Vec<PlannerApplyItem> {
+        self.sources
+            .iter()
+            .filter(|source| source.changed())
+            .map(|source| source.item(pick(source)))
+            .collect()
+    }
+
+    /// What saving would do; only changed sources are written.
+    pub fn apply(&mut self) -> PlannerEvent {
+        self.commit_field();
+        PlannerEvent::Apply {
+            items: self.changes(|source| source.rect),
+            previous: self.changes(|source| source.original),
+        }
+    }
+
+    /// Everything that differs from the saved scene, including sources that
+    /// were moved back by undo.
+    fn preview(&self) -> PlannerEvent {
+        PlannerEvent::Preview {
+            items: self
+                .sources
+                .iter()
+                .filter(|source| source.placed())
+                .filter(|source| source.changed() || self.touched(&source.id))
+                .map(|source| source.item(source.rect))
+                .collect(),
+        }
+    }
+
+    /// Whether any remembered state had this source elsewhere.
+    fn touched(&self, id: &str) -> bool {
+        let Some(source) = self.source(id) else {
+            return false;
+        };
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .flatten()
+            .any(|(other, rect)| other == id && *rect != source.original)
+    }
+
+    fn show_live(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if changed && self.live {
+            self.pushed = true;
+            cx.emit(self.preview());
+        }
+        cx.notify();
+    }
+
+    fn toggle_live(&mut self, cx: &mut Context<Self>) {
+        self.live = !self.live;
+        if self.live {
+            self.show_live(self.changed_count() > 0, cx);
+        } else if std::mem::take(&mut self.pushed) {
+            cx.emit(PlannerEvent::Preview {
+                items: self.restore_items(),
+            });
+        }
+        cx.notify();
+    }
+
+    fn restore_items(&self) -> Vec<PlannerApplyItem> {
+        self.sources
+            .iter()
+            .filter(|source| source.changed() || self.touched(&source.id))
+            .filter(|source| source.original.width > 0.)
+            .map(|source| source.item(source.original))
+            .collect()
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let event = self.apply();
+        if self.changed_count() == 0 {
+            self.close(cx);
+            return;
+        }
+        self.forget_edits();
+        cx.emit(event);
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        let restore = if self.pushed {
+            self.restore_items()
+        } else {
+            Vec::new()
+        };
+        self.forget_edits();
+        cx.emit(PlannerEvent::Cancel { restore });
+        cx.notify();
+    }
+
+    fn request_close(&mut self, cx: &mut Context<Self>) {
+        self.commit_field();
+        if self.changed_count() > 0 {
+            self.confirm_discard = true;
+            cx.notify();
+        } else {
+            self.close(cx);
+        }
+    }
+
+    fn view(&self) -> Option<View> {
+        Some(View::new(self.area.get()?, self.canvas))
+    }
+
+    /// What a press at this position would take hold of. Handles of the
+    /// selected source win over sources lying on top of it.
+    fn grab_at(&self, position: Point<Pixels>) -> Option<(String, Grab)> {
+        let view = self.view()?;
+        let at = view.to_canvas(position);
+        let near = |target: (f32, f32)| {
+            (target.0 - at.0).hypot(target.1 - at.1) * view.scale <= HANDLE_REACH
+        };
+        if let Some(source) = self.selected().filter(|source| source.editable()) {
+            if near(view.rotate_handle(&source.rect)) {
+                return Some((source.id.clone(), Grab::Rotate));
+            }
+            // Corners first: on a small item they overlap the sides.
+            let handles = HANDLES.iter().filter(|handle| handle.0 * handle.1 != 0);
+            for handle in handles.chain(HANDLES.iter()) {
+                if near(source.rect.handle_position(*handle)) {
+                    return Some((source.id.clone(), Grab::Resize(*handle)));
+                }
+            }
+            // Keeps a covered selection movable.
+            if source.rect.contains(at.0, at.1) {
+                return Some((source.id.clone(), Grab::Move));
+            }
+        }
+        self.sources
+            .iter()
+            .rev()
+            .find(|source| source.visible && source.placed() && source.rect.contains(at.0, at.1))
+            .map(|source| (source.id.clone(), Grab::Move))
+    }
+
+    /// Top-most source under the pointer, whatever is selected.
+    fn top_at(&self, at: (f32, f32)) -> Option<String> {
+        self.sources
+            .iter()
+            .rev()
+            .find(|source| source.visible && source.placed() && source.rect.contains(at.0, at.1))
+            .map(|source| source.id.clone())
+    }
+
+    fn begin_drag(&mut self, position: Point<Pixels>, double: bool) -> Option<PlannerEvent> {
+        self.commit_field();
+        let view = self.view()?;
+        let at = view.to_canvas(position);
+        // A double click reaches the source lying on top of the selection.
+        let (id, grab) = match double.then(|| self.top_at(at)).flatten() {
+            Some(top) => (top, Grab::Move),
+            None => self.grab_at(position)?,
+        };
+        let event = self.select(&id);
+        if let Some(source) = self.selected().filter(|source| source.editable()) {
+            self.drag = Some(Drag {
+                grab,
+                from: at,
+                rect: source.rect,
+                moved: false,
+            });
+        }
+        event
+    }
+
+    /// Canvas and source edges and centers, as (vertical, horizontal) lines.
+    fn snap_lines(&self) -> (Vec<f32>, Vec<f32>) {
+        let (width, height) = (self.canvas.0 as f32, self.canvas.1 as f32);
+        let mut lines = (vec![0., width / 2., width], vec![0., height / 2., height]);
+        for source in &self.sources {
+            if source.visible && source.placed() && Some(&source.id) != self.selected_id.as_ref() {
+                let (left, top, right, bottom) = source.rect.bounds();
+                lines.0.extend([left, (left + right) / 2., right]);
+                lines.1.extend([top, (top + bottom) / 2., bottom]);
+            }
+        }
+        lines
+    }
+
+    /// Moves the drag on. `free` switches snapping off; `constrain` lets
+    /// corners change the proportions and rotation move in 15° steps.
+    fn drag_to(&mut self, at: (f32, f32), scale: f32, free: bool, constrain: bool) {
+        let Some(mut drag) = self.drag else {
+            return;
+        };
+        let (dx, dy) = (at.0 - drag.from.0, at.1 - drag.from.1);
+        // A click is no edit, even with a shaky hand.
+        if !drag.moved && dx.hypot(dy) * scale < 3. {
+            return;
+        }
+        let reach = if free { -1. } else { SNAP_DISTANCE / scale };
+        let lines = self.snap_lines();
+        let mut guides = (None, None);
+        let rect = match drag.grab {
+            Grab::Move => {
+                let mut rect = drag.rect.moved(dx, dy);
+                let (left, top, right, bottom) = rect.bounds();
+                if let Some((by, line)) = snap(&[left, (left + right) / 2., right], &lines.0, reach)
+                {
+                    rect = rect.moved(by, 0.);
+                    guides.0 = Some(line);
+                }
+                if let Some((by, line)) = snap(&[top, (top + bottom) / 2., bottom], &lines.1, reach)
+                {
+                    rect = rect.moved(0., by);
+                    guides.1 = Some(line);
+                }
+                rect
+            }
+            Grab::Resize(handle) => {
+                let keep = !constrain;
+                let mut rect = drag.rect.resized(handle, dx, dy, keep);
+                // Sides of a rotated item are not parallel to any line.
+                if rect.rotation == 0. {
+                    let (edge_x, edge_y) = rect.handle_position(handle);
+                    let corner = handle.0 != 0 && handle.1 != 0;
+                    let ratio = drag.rect.width / drag.rect.height.max(1.);
+                    let by_x = snap(&[edge_x], &lines.0, reach).filter(|_| handle.0 != 0);
+                    if let Some((by, line)) = by_x {
+                        let width = rect.width + by * f32::from(handle.0);
+                        let height = if keep && corner {
+                            width / ratio
+                        } else {
+                            rect.height
+                        };
+                        rect = rect.with_size(handle, width, height);
+                        guides.0 = Some(line);
+                    }
+                    let by_y = snap(&[edge_y], &lines.1, reach).filter(|_| handle.1 != 0);
+                    // With fixed proportions only one direction can snap.
+                    if let Some((by, line)) = by_y.filter(|_| !(keep && corner && by_x.is_some())) {
+                        let height = rect.height + by * f32::from(handle.1);
+                        let width = if keep && corner {
+                            height * ratio
+                        } else {
+                            rect.width
+                        };
+                        rect = rect.with_size(handle, width, height);
+                        guides.1 = Some(line);
+                    }
+                }
+                rect
+            }
+            Grab::Rotate => {
+                let center = drag.rect.center();
+                let mut angle = (at.1 - center.1).atan2(at.0 - center.0).to_degrees() + 90.;
+                if constrain {
+                    angle = (angle / 15.).round() * 15.;
+                } else if !free && (angle / 90. - (angle / 90.).round()).abs() * 90. < 3. {
+                    angle = (angle / 90.).round() * 90.;
+                }
+                drag.rect.rotated_to(angle.round())
+            }
+        };
+        if !drag.moved {
+            drag.moved = true;
+            self.remember();
+        }
+        self.drag = Some(drag);
+        self.guides = guides;
+        if let Some(source) = self.selected_mut() {
+            source.rect = rect;
+        }
+    }
+
+    /// Ends the drag; `true` when it changed something.
+    fn end_drag(&mut self) -> bool {
+        self.guides = (None, None);
+        self.drag.take().is_some_and(|drag| drag.moved)
+    }
+
+    /// Puts the item back where the drag took it from.
+    fn abort_drag(&mut self) {
+        self.guides = (None, None);
+        if self.drag.take().is_some_and(|drag| drag.moved) {
+            if let Some(state) = self.undo.pop() {
+                self.restore(state);
+            }
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        let key = keystroke.key.as_str();
+        cx.stop_propagation();
+        if self.confirm_discard {
+            match key {
+                "escape" => {
+                    self.confirm_discard = false;
+                    cx.notify();
+                }
+                "enter" => self.close(cx),
+                _ => {}
+            }
+            return;
+        }
+        if modifiers.control || modifiers.platform {
+            let changed = match key {
+                "z" if modifiers.shift => self.redo(),
+                "z" => self.undo(),
+                "y" => self.redo(),
+                "s" => {
+                    self.save(cx);
+                    return;
+                }
+                _ => false,
+            };
+            self.show_live(changed, cx);
+            return;
+        }
+        let distance = if modifiers.shift { 10. } else { 1. };
+        if let Some((field, text)) = self.editing.clone() {
+            let changed = match key {
+                "escape" => {
+                    self.editing = None;
+                    false
+                }
+                "enter" => self.commit_field(),
+                "tab" => {
+                    let position = FIELDS.iter().position(|(other, _)| *other == field);
+                    let next = crate::components::focus_nav::cycle_index(
+                        FIELDS.len(),
+                        position,
+                        modifiers.shift,
+                    );
+                    self.edit_field(FIELDS[next.unwrap_or(0)].0)
+                }
+                "up" | "down" => {
+                    let typed = self.commit_field();
+                    let by = if key == "up" { distance } else { -distance };
+                    let stepped = self.step(Some(field), by, 0.);
+                    self.editing = self
+                        .field_value(field)
+                        .map(|value| (field, format!("{}", value.round())));
+                    self.replace_on_type = true;
+                    typed || stepped
+                }
+                _ => {
+                    let start = if std::mem::take(&mut self.replace_on_type) {
+                        ""
+                    } else {
+                        &text
+                    };
+                    if let Some(next) = crate::components::text_field::apply_line_keystroke(
+                        start,
+                        key,
+                        keystroke.key_char.as_deref(),
+                        false,
+                        modifiers.alt,
+                        false,
+                    ) {
+                        let next: String = next
+                            .chars()
+                            .filter(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | ','))
+                            .take(8)
+                            .collect();
+                        self.editing = Some((field, next));
+                    }
+                    false
+                }
+            };
+            self.show_live(changed, cx);
+            return;
+        }
+        let changed = match key {
+            "escape" if self.drag.is_some() => {
+                self.abort_drag();
+                false
+            }
+            "escape" => {
+                self.request_close(cx);
+                return;
+            }
+            "left" => self.step(None, -distance, 0.),
+            "right" => self.step(None, distance, 0.),
+            "up" => self.step(None, 0., -distance),
+            "down" => self.step(None, 0., distance),
+            "tab" => {
+                if let Some(event) = self.select_next(modifiers.shift) {
+                    cx.emit(event);
+                }
+                false
+            }
+            "f" => self.arrange(Arrange::Fit),
+            "c" => {
+                let horizontal = self.arrange(Arrange::CenterH);
+                self.arrange(Arrange::CenterV) || horizontal
+            }
+            _ => false,
+        };
+        self.show_live(changed, cx);
+    }
+
+    fn stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let area = Rc::clone(&self.area);
+        let canvas = self.canvas;
+        let frame = self.frame.clone();
+        let guides = self.guides;
+        let items: Vec<(ItemRect, bool, bool)> = self
+            .sources
+            .iter()
+            .filter(|source| source.placed() && source.visible)
+            .filter(|source| Some(&source.id) != self.selected_id.as_ref())
+            .map(|source| (source.rect, false, source.editable()))
+            // The selection is drawn last, over everything else.
+            .chain(
+                self.selected()
+                    .filter(|source| source.placed())
+                    .map(|source| (source.rect, true, source.editable())),
+            )
+            .collect();
+        let cursor = match self.drag.map(|drag| drag.grab).or(self.hover) {
+            Some(Grab::Rotate) => CursorStyle::Crosshair,
+            Some(Grab::Resize((_, 0))) => CursorStyle::ResizeLeftRight,
+            Some(Grab::Resize((0, _))) => CursorStyle::ResizeUpDown,
+            Some(Grab::Resize((x, y))) if x == y => CursorStyle::ResizeUpLeftDownRight,
+            Some(Grab::Resize(_)) => CursorStyle::ResizeUpRightDownLeft,
+            Some(Grab::Move) => CursorStyle::PointingHand,
+            None => CursorStyle::Arrow,
+        };
+        let measured = Rc::clone(&self.area);
+        let entity = cx.entity_id();
+        div()
+            .id("planner-stage")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h(px(160.))
+            .overflow_hidden()
+            .rounded_md()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            .cursor(cursor)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.focus.focus(window);
+                    if let Some(selected) = this.begin_drag(event.position, event.click_count == 2)
+                    {
+                        cx.emit(selected);
+                    }
+                    cx.notify();
+                }),
+            )
+            .child(
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        // The first layout decides where the canvas is drawn.
+                        if measured.replace(Some(bounds)) != Some(bounds) {
+                            cx.notify(entity);
+                        }
+                    },
+                    move |_, _, window, _| {
+                        let Some(view) = area.get().map(|area| View::new(area, canvas)) else {
+                            return;
+                        };
+                        let page = Bounds {
+                            origin: view.origin,
+                            size: size(
+                                px(canvas.0 as f32 * view.scale),
+                                px(canvas.1 as f32 * view.scale),
+                            ),
+                        };
+                        window.paint_quad(fill(page, gpui::rgb(0x000000)));
+                        if let Some(frame) = frame {
+                            let _ = window.paint_image(page, Default::default(), frame, 0, false);
+                        }
+                        window.paint_quad(outline(page, theme.border_strong, BorderStyle::Solid));
+                        for (rect, selected, editable) in items {
+                            paint_item(view, &rect, selected, editable, theme, window);
+                        }
+                        let line = |from: (f32, f32), to: (f32, f32), window: &mut Window| {
+                            stroke(
+                                &[view.to_screen(from), view.to_screen(to)],
+                                false,
+                                1.,
+                                theme.warning,
+                                window,
+                            );
+                        };
+                        if let Some(x) = guides.0 {
+                            line((x, 0.), (x, canvas.1 as f32), window);
+                        }
+                        if let Some(y) = guides.1 {
+                            line((0., y), (canvas.0 as f32, y), window);
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .when(self.sources.is_empty(), |stage| {
+                stage.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.text_muted)
+                        .child("This scene has no sources yet. Add one in the Sources panel."),
+                )
+            })
+    }
+
+    fn source_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let mut list = div()
+            .id("planner-sources")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_h(px(60.))
+            .flex_1()
+            .overflow_y_scroll();
+        for source in self.sources.iter().rev() {
+            let selected = Some(&source.id) == self.selected_id.as_ref();
+            let note = if !source.placed() {
+                "no size"
+            } else if source.locked {
+                "locked"
+            } else if !source.visible {
+                "hidden"
+            } else {
+                ""
+            };
+            let id = source.id.clone();
+            list = list.child(
                 div()
                     .id(SharedString::from(format!("planner-source-{}", source.id)))
                     .cursor_pointer()
                     .flex()
-                    .flex_row()
+                    .flex_none()
+                    .items_center()
                     .gap_2()
-                    .p_2()
+                    .px_2()
+                    .h(px(28.))
                     .rounded_md()
-                    .bg(if selected {
-                        self.theme.surface_selected
-                    } else {
-                        self.theme.surface_elevated
-                    })
+                    .text_size(px(13.))
                     .border_1()
                     .border_color(if selected {
-                        self.theme.border_selected
+                        theme.border_selected
                     } else {
-                        self.theme.border
+                        theme.surface
                     })
-                    .child(div().child(source.name.clone()))
-                    .child(div().text_color(self.theme.text_muted).child(format!(
-                        "x={} y={} scale=({:.2}, {:.2}) rot={}",
-                        source.transform.pos_x.round(),
-                        source.transform.pos_y.round(),
-                        source.transform.scale_x,
-                        source.transform.scale_y,
-                        normalize_angle(source.transform.rotation),
-                    )))
-                    .on_click(cx.listener({
-                        let id = source.id.clone();
-                        move |this, _, _, cx| {
-                            if let Some(event) = this.select(&id) {
-                                cx.emit(event);
-                            }
-                            cx.notify();
+                    .when(selected, |row| row.bg(theme.surface_selected))
+                    .hover(|row| row.bg(theme.surface_active))
+                    .text_color(if note.is_empty() {
+                        theme.text
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(source.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.text_muted)
+                            .child(note),
+                    )
+                    .when(source.changed(), |row| {
+                        row.child(div().text_color(theme.warning).child("•"))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window);
+                        if let Some(event) = this.select(&id) {
+                            cx.emit(event);
                         }
+                        cx.notify();
                     })),
             );
         }
+        list
+    }
 
-        crate::components::panel(self.theme)
-            .child(toolbar)
-            .child(boxes)
+    fn fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let editable = self.selected().is_some_and(PlannerSource::editable);
+        let mut grid = div().flex().flex_row().flex_wrap().gap_2();
+        for (field, label) in FIELDS {
+            let editing = self.editing.as_ref().filter(|(other, _)| *other == field);
+            let text = match editing {
+                Some((_, text)) if self.replace_on_type => text.clone(),
+                Some((_, text)) => format!("{text}|"),
+                None => self
+                    .field_value(field)
+                    .filter(|_| editable)
+                    .map(|value| format!("{}", value.round()))
+                    .unwrap_or_else(|| "–".into()),
+            };
+            grid = grid.child(
+                div()
+                    .id(label)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w(px(100.))
+                    .h(px(28.))
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if editing.is_some() {
+                        theme.accent
+                    } else {
+                        theme.border_strong
+                    })
+                    .bg(theme.surface_elevated)
+                    .text_size(px(13.))
+                    .child(div().text_color(theme.text_muted).child(label))
+                    .child(
+                        div()
+                            .px_1()
+                            .rounded_sm()
+                            .when(editing.is_some() && self.replace_on_type, |value| {
+                                value.bg(theme.surface_selected)
+                            })
+                            .text_color(if editable {
+                                theme.text
+                            } else {
+                                theme.text_disabled
+                            })
+                            .child(text),
+                    )
+                    .when(editable, |box_| {
+                        box_.cursor_text()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus.focus(window);
+                                let changed = this.edit_field(field);
+                                this.show_live(changed, cx);
+                            }))
+                    }),
+            );
+        }
+        grid
+    }
+
+    fn arrange_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let enabled = self.selected().is_some_and(PlannerSource::editable);
+        let groups: [(&str, &[(&str, Arrange)]); 3] = [
+            (
+                "Size",
+                &[
+                    ("Fit", Arrange::Fit),
+                    ("Stretch", Arrange::Stretch),
+                    ("Original", Arrange::Original),
+                ],
+            ),
+            (
+                "Align",
+                &[
+                    ("Left", Arrange::Left),
+                    ("Center", Arrange::CenterH),
+                    ("Right", Arrange::Right),
+                    ("Top", Arrange::Top),
+                    ("Middle", Arrange::CenterV),
+                    ("Bottom", Arrange::Bottom),
+                ],
+            ),
+            (
+                "Transform",
+                &[
+                    ("−90°", Arrange::RotateLeft),
+                    ("+90°", Arrange::RotateRight),
+                    ("Reset", Arrange::Reset),
+                ],
+            ),
+        ];
+        let mut column = div().flex().flex_col().gap_2();
+        for (title, buttons) in groups {
+            let mut row = div().flex().flex_row().flex_wrap().gap_1();
+            for (label, how) in buttons {
+                let how = *how;
+                row = row.child(
+                    action_button(
+                        SharedString::from(format!("planner-{how:?}")),
+                        *label,
+                        ButtonKind::Plain,
+                        enabled,
+                        theme,
+                    )
+                    .w(px(68.))
+                    .when(enabled, |button| {
+                        button.on_click(cx.listener(move |this, _, window, cx| {
+                            this.focus.focus(window);
+                            let changed = this.arrange(how);
+                            this.show_live(changed, cx);
+                        }))
+                    }),
+                );
+            }
+            column = column
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.text_muted)
+                        .child(title),
+                )
+                .child(row);
+        }
+        column
+    }
+
+    fn footer(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let changed = self.changed_count();
+        let history = |id: &'static str, label: &'static str, enabled: bool| {
+            action_button(id, label, ButtonKind::Plain, enabled, theme)
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .p_3()
+            .text_size(px(13.))
+            .child(
+                history("planner-undo", "Undo", !self.undo.is_empty()).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let changed = this.undo();
+                        this.show_live(changed, cx);
+                    },
+                )),
+            )
+            .child(
+                history("planner-redo", "Redo", !self.redo.is_empty()).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let changed = this.redo();
+                        this.show_live(changed, cx);
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .id("planner-live")
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .child(switch(self.live, theme))
+                    .child("Live preview")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(if changed > 0 {
+                        theme.warning
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(match changed {
+                        0 => "No changes".to_string(),
+                        1 => "1 source changed".to_string(),
+                        count => format!("{count} sources changed"),
+                    }),
+            )
+            .child(
+                action_button("planner-cancel", "Cancel", ButtonKind::Plain, true, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.request_close(cx))),
+            )
+            .child(
+                action_button(
+                    "planner-save",
+                    "Save",
+                    ButtonKind::Primary,
+                    changed > 0 || self.editing.is_some(),
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.changed_count() > 0 || this.editing.is_some() {
+                        this.save(cx);
+                    }
+                })),
+            )
+            .into_any_element()
+    }
+}
+
+/// Sets one value; sizes grow from the item's own top-left corner.
+fn with_field(mut rect: ItemRect, field: Field, value: f32) -> ItemRect {
+    match field {
+        Field::X => rect.x = value,
+        Field::Y => rect.y = value,
+        Field::Width => rect.width = value.clamp(MIN_ITEM_SIZE, 16384.),
+        Field::Height => rect.height = value.clamp(MIN_ITEM_SIZE, 16384.),
+        Field::Rotation => return rect.rotated_to(value),
+    }
+    rect
+}
+
+fn read_sources(snapshot: &BackendSnapshot) -> Vec<PlannerSource> {
+    snapshot
+        .source_items
+        .iter()
+        .map(|item| {
+            let placed = snapshot
+                .source_transforms
+                .iter()
+                .find(|placed| placed.id == item.id)
+                .cloned()
+                .unwrap_or_default();
+            let visible = (
+                (placed.width - placed.cropped.0) as f32,
+                (placed.height - placed.cropped.1) as f32,
+            );
+            let anchor = (placed.anchor.0 as f32 / 2., placed.anchor.1 as f32 / 2.);
+            let at_origin = ItemRect {
+                x: 0.,
+                y: 0.,
+                width: visible.0.max(0.),
+                height: visible.1.max(0.),
+                rotation: normalize_angle(placed.rotation as f32),
+            };
+            let (offset_x, offset_y) = at_origin.point(anchor.0, anchor.1);
+            let rect = at_origin.moved(placed.x as f32 - offset_x, placed.y as f32 - offset_y);
+            PlannerSource {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                visible: item.visible,
+                locked: snapshot.locked_sources.contains(&item.id),
+                rect,
+                original: rect,
+                base: (placed.base.0 as f32, placed.base.1 as f32),
+                crop_ratio: (
+                    placed.width as f32 / visible.0.max(1.),
+                    placed.height as f32 / visible.1.max(1.),
+                ),
+                anchor,
+            }
+        })
+        .collect()
+}
+
+fn stroke(points: &[Point<Pixels>], closed: bool, width: f32, color: Rgba, window: &mut Window) {
+    let mut path = PathBuilder::stroke(px(width));
+    path.add_polygon(points, closed);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_item(
+    view: View,
+    rect: &ItemRect,
+    selected: bool,
+    editable: bool,
+    theme: RevoTheme,
+    window: &mut Window,
+) {
+    let corners = rect.corners().map(|corner| view.to_screen(corner));
+    let color = match (selected, editable) {
+        (true, true) => theme.accent,
+        (true, false) => theme.warning,
+        (false, _) => Rgba {
+            a: 0.6,
+            ..theme.text_muted
+        },
+    };
+    stroke(
+        &corners,
+        true,
+        if selected { 2. } else { 1. },
+        color,
+        window,
+    );
+    if !selected || !editable {
+        return;
+    }
+    let knob = |at: Point<Pixels>, round: bool, window: &mut Window| {
+        let bounds = Bounds::centered_at(at, size(px(HANDLE_SIZE), px(HANDLE_SIZE)));
+        let quad = fill(bounds, theme.text_strong)
+            .border_widths(1.)
+            .border_color(theme.accent)
+            .corner_radii(px(if round { HANDLE_SIZE / 2. } else { 1. }));
+        window.paint_quad(quad);
+    };
+    let turn = view.to_screen(view.rotate_handle(rect));
+    let top = view.to_screen(rect.point(0.5, 0.));
+    stroke(&[top, turn], false, 1., color, window);
+    knob(turn, true, window);
+    for handle in HANDLES {
+        knob(view.to_screen(rect.handle_position(handle)), false, window);
+    }
+}
+
+impl Render for GraphicPlannerPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.needs_focus) {
+            self.focus.focus(window);
+        }
+        let theme = self.theme;
+        let mut config = ModalConfig::standard("Graphic Planner", ModalSize::Workspace).filling();
+        config.title = SharedString::from(format!(
+            "Graphic Planner — {} ({}×{})",
+            self.scene.as_deref().unwrap_or("no scene"),
+            self.canvas.0,
+            self.canvas.1
+        ));
+        let name = match self.selected() {
+            Some(source) if source.locked => format!("{} (locked)", source.name),
+            Some(source) => source.name.clone(),
+            None => "Nothing selected".into(),
+        };
+        let side = div()
+            .id("planner-side")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_3()
+            .w(px(224.))
+            .h_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(self.source_list(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_color(theme.text_strong)
+                            .text_size(px(13.))
+                            .truncate()
+                            .child(name),
+                    )
+                    .child(self.fields(cx))
+                    .child(self.arrange_buttons(cx)),
+            );
+        let hint = "Arrows move by 1 px, Shift by 10. Alt: no snapping. Shift on a corner: free \
+                    proportions, while rotating: 15° steps. Tab: next source.";
+        let body = div()
+            .flex()
+            .flex_row()
+            .gap_3()
+            .size_full()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_2()
+                    .child(self.stage(cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(theme.text_muted)
+                            .child(hint),
+                    ),
+            )
+            .child(side);
+        let close = close_x_button("planner-close", theme)
+            .on_click(cx.listener(|this, _, _, cx| this.request_close(cx)))
+            .into_any_element();
+        let shell = modal_shell_with_body(&config, theme, body, Some(self.footer(cx)), Some(close));
+        div()
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, _, cx| this.on_key(event, cx)))
+            .child(
+                shell
+                    // On the whole window, so a drag may leave the stage.
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        let Some(view) = this.view() else {
+                            return;
+                        };
+                        if this.drag.is_some() {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                this.drag_to(
+                                    view.to_canvas(event.position),
+                                    view.scale,
+                                    event.modifiers.alt,
+                                    event.modifiers.shift,
+                                );
+                                cx.notify();
+                            } else {
+                                // Released outside the window.
+                                let changed = this.end_drag();
+                                this.show_live(changed, cx);
+                            }
+                            return;
+                        }
+                        let hover = this.grab_at(event.position).map(|(_, grab)| grab);
+                        if this.hover != hover {
+                            this.hover = hover;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if this.drag.is_some() {
+                                let changed = this.end_drag();
+                                this.show_live(changed, cx);
+                            }
+                        }),
+                    ),
+            )
+            .when(self.confirm_discard, |root| {
+                root.child(prompt_layer(
+                    "planner-discard-layer",
+                    "Discard your changes?",
+                    "The new layout has not been saved.",
+                    theme,
+                    [
+                        action_button(
+                            "planner-keep",
+                            "Keep editing",
+                            ButtonKind::Plain,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_discard = false;
+                            cx.notify();
+                        })),
+                        action_button(
+                            "planner-discard",
+                            "Discard",
+                            ButtonKind::Danger,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                    ],
+                ))
+            })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn source_640x480() -> PlannerSource {
-        PlannerSource {
-            id: "camera".into(),
-            name: "Camera".into(),
-            base_width: 640,
-            base_height: 480,
-            transform: PlannerTransform::default(),
-        }
-    }
-
-    fn panel() -> GraphicPlannerPanel {
-        GraphicPlannerPanel {
-            sources: vec![source_640x480()],
-            selected_id: Some("camera".into()),
-            canvas: "1920x1080".into(),
-            open: true,
-            theme: RevoTheme::future(),
-        }
-    }
-
-    #[test]
-    fn fit_uses_core_fit_scale_and_centering() {
-        let mut planner = panel();
-        let event = planner.fit_to_canvas("camera");
-        assert_eq!(
-            event,
-            Some(PlannerEvent::Op {
-                id: "camera".into(),
-                op: PlannerOp::Fit,
-            })
-        );
-        let source = planner.source("camera").unwrap();
-        assert_eq!(fit_scale(640, 480, 1920, 1080), Some(1.0),);
-        assert_eq!(source.transform.scale_x, 1.0);
-        assert_eq!(source.transform.scale_y, 1.0);
-        assert_eq!(source.transform.pos_x, 640.0);
-        assert_eq!(source.transform.pos_y, 300.0);
-    }
-
-    #[test]
-    fn fit_downscales_oversized_sources() {
-        let mut planner = panel();
-        planner.canvas = "320x240".into();
-        planner.fit_to_canvas("camera");
-        assert_eq!(planner.source("camera").unwrap().transform.scale_x, 0.5);
-        assert_eq!(planner.source("camera").unwrap().transform.pos_x, 0.0);
-        assert_eq!(planner.source("camera").unwrap().transform.pos_y, 0.0);
-    }
-
-    #[test]
-    fn stretch_uses_core_stretch_scale() {
-        let mut planner = panel();
-        let event = planner.stretch_to_canvas("camera");
-        assert_eq!(
-            event,
-            Some(PlannerEvent::Op {
-                id: "camera".into(),
-                op: PlannerOp::Stretch,
-            })
-        );
-        let source = planner.source("camera").unwrap();
-        assert_eq!(source.transform.scale_x, 3.0);
-        assert_eq!(source.transform.scale_y, 2.25);
-        assert_eq!(source.transform.pos_x, 0.0);
-        assert_eq!(source.transform.pos_y, 0.0);
-    }
-
-    #[test]
-    fn center_horizontal_and_vertical_use_core_centering() {
-        let mut planner = panel();
-        planner.center_horizontal("camera");
-        planner.center_vertical("camera");
-        let source = planner.source("camera").unwrap();
-        assert_eq!(source.transform.pos_x, 640.0);
-        assert_eq!(source.transform.pos_y, 300.0);
-    }
-
-    #[test]
-    fn canvas_resolution_parses_and_rejects_with_default_fallback() {
-        let mut planner = panel();
-        assert_eq!(planner.canvas_resolution(), (1920, 1080));
-        planner.canvas = "1280x720".into();
-        assert_eq!(planner.canvas_resolution(), (1280, 720));
-        planner.canvas = "bogus".into();
-        assert_eq!(planner.canvas_resolution(), DEFAULT_SCENE_RESOLUTION);
-
-        assert_eq!(parse_resolution("0x1080"), None);
-        assert_eq!(parse_resolution("1920x"), None);
-        assert_eq!(parse_resolution("axb"), None);
-    }
-
-    #[test]
-    fn apply_rounds_and_clamps_like_svelte_payload() {
-        let mut planner = panel();
-        planner.sources[0].transform.scale_x = 3.0;
-        planner.sources[0].transform.scale_y = 2.25;
-        planner.sources[0].transform.pos_x = 10.4;
-        planner.sources[0].transform.pos_y = 20.6;
-        planner.sources[0].transform.rotation = -370.0;
-        let event = planner.apply();
-        assert_eq!(
-            event,
-            PlannerEvent::Apply {
-                items: vec![PlannerApplyItem {
-                    id: "camera".into(),
-                    x: 0,
-                    y: 0,
-                    width: 1920,
-                    height: 1080,
-                    rotation: 350,
-                }],
-            }
-        );
-    }
-
-    #[test]
-    fn undersized_sources_clamp_to_the_svelte_minimum() {
-        let mut planner = panel();
-        planner.sources[0].transform.scale_x = 0.0005;
-        planner.sources[0].transform.scale_y = 0.0005;
-        let event = planner.apply();
-        let PlannerEvent::Apply { items } = event else {
-            panic!("apply emits");
-        };
-        assert_eq!(items[0].width, 16);
-        assert_eq!(items[0].height, 16);
-    }
-
-    #[test]
-    fn selection_is_typed_and_rejects_unknown_sources() {
-        let mut planner = panel();
-        assert_eq!(
-            planner.select("camera"),
-            Some(PlannerEvent::Select("camera".into()))
-        );
-        assert_eq!(planner.select("missing"), None);
-    }
-}
+mod tests;

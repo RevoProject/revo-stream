@@ -423,6 +423,7 @@ fn planner_apply_routes_one_transform_command_per_source() {
             height: 480,
             rotation: 0,
         }],
+        previous: Vec::new(),
     });
     assert_eq!(
         commands,

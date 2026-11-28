@@ -25,9 +25,16 @@ pub struct ModalConfig {
     pub confirm_label: Option<SharedString>,
     pub cancel_label: Option<SharedString>,
     pub show_close: bool,
+    /// Takes the whole height; the content scrolls itself where it wants to.
+    pub fill: bool,
 }
 
 impl ModalConfig {
+    pub fn filling(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+
     pub fn standard(title: impl Into<SharedString>, size: ModalSize) -> Self {
         Self {
             title: title.into(),
@@ -36,6 +43,7 @@ impl ModalConfig {
             confirm_label: Some("Save".into()),
             cancel_label: Some("Cancel".into()),
             show_close: true,
+            fill: false,
         }
     }
 
@@ -47,6 +55,7 @@ impl ModalConfig {
             confirm_label: Some("Apply".into()),
             cancel_label: Some("Cancel".into()),
             show_close: true,
+            fill: false,
         }
     }
 
@@ -58,8 +67,125 @@ impl ModalConfig {
             confirm_label: Some(confirm.into()),
             cancel_label: Some("Cancel".into()),
             show_close: true,
+            fill: false,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonKind {
+    Plain,
+    Primary,
+    Danger,
+}
+
+/// Button with one look for every state; the caller adds the listener.
+pub fn action_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+    enabled: bool,
+    theme: RevoTheme,
+) -> gpui::Stateful<gpui::Div> {
+    let (background, hover, text) = match kind {
+        ButtonKind::Plain => (theme.surface_active, theme.surface_selected, theme.text),
+        ButtonKind::Primary => (theme.accent, theme.accent_hover, theme.text_strong),
+        ButtonKind::Danger => (theme.danger, theme.danger_hover, theme.text_strong),
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(30.))
+        .px_3()
+        .rounded_md()
+        .text_size(px(13.))
+        .map(|button| {
+            if enabled {
+                button
+                    .cursor_pointer()
+                    .bg(background)
+                    .text_color(text)
+                    .hover(move |style| style.bg(hover))
+            } else {
+                button
+                    .cursor_default()
+                    .bg(theme.surface_elevated)
+                    .text_color(theme.text_disabled)
+            }
+        })
+        .child(label.into())
+}
+
+/// On/off switch; the row around it takes the click.
+pub fn switch(on: bool, theme: RevoTheme) -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(34.))
+        .h(px(18.))
+        .p(px(2.))
+        .rounded_full()
+        .border_1()
+        .border_color(if on {
+            theme.accent
+        } else {
+            theme.border_strong
+        })
+        .bg(if on {
+            theme.accent
+        } else {
+            theme.surface_active
+        })
+        .when(on, |track| track.justify_end())
+        .child(div().w(px(12.)).h(px(12.)).rounded_full().bg(if on {
+            theme.text_strong
+        } else {
+            theme.text_muted
+        }))
+}
+
+/// Question above a modal. Covers it, so nothing below can change meanwhile.
+pub fn prompt_layer(
+    id: &'static str,
+    title: &'static str,
+    text: &'static str,
+    theme: RevoTheme,
+    buttons: impl IntoIterator<Item = gpui::Stateful<gpui::Div>>,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.overlay)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .max_w(px(360.))
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border_strong)
+                .bg(theme.surface)
+                .text_color(theme.text)
+                .child(div().text_size(px(14.)).child(title))
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .text_size(px(12.))
+                        .child(text),
+                )
+                .child(div().flex().justify_end().gap_2().children(buttons)),
+        )
 }
 
 pub struct ModalShell {
@@ -154,8 +280,13 @@ pub fn modal_card(
         .p_4()
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
-        .scrollbar_width(px(6.))
+        .map(|body| {
+            if config.fill {
+                body.overflow_hidden()
+            } else {
+                body.overflow_y_scroll().scrollbar_width(px(6.))
+            }
+        })
         .child(body);
     let mut header = div()
         .flex()
@@ -213,6 +344,7 @@ pub fn modal_card(
         .w(gpui::px(width))
         .max_w_full()
         .max_h_full()
+        .when(config.fill, |card| card.h_full().max_h(px(760.)))
         .flex()
         .flex_col()
         .bg(theme.surface)

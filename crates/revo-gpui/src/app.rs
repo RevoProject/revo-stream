@@ -41,7 +41,7 @@ use crate::{
             audio_mixer::{AudioChannel, AudioMixerPanel, MixerEvent},
             audio_mixer_advanced_modal::{AdvancedDraft, AudioMixerAdvancedModal},
             audio_mixer_context_menu::AudioMixerContextMenu,
-            graphic_planner::{GraphicPlannerPanel, PlannerEvent, PlannerSource, PlannerTransform},
+            graphic_planner::{GraphicPlannerPanel, PlannerApplyItem, PlannerEvent},
             transitions::{
                 blend_transition_params, TransitionEvent, TransitionItem, TransitionKind,
                 TransitionsPanel,
@@ -215,6 +215,20 @@ impl Default for WorkspaceState {
             splash_spin: 0.0,
         }
     }
+}
+
+fn transform_commands(items: Vec<PlannerApplyItem>) -> Vec<BackendCommand> {
+    items
+        .into_iter()
+        .map(|item| BackendCommand::SetSourceTransform {
+            id: item.id,
+            x: item.x,
+            y: item.y,
+            width: item.width,
+            height: item.height,
+            rotation: item.rotation,
+        })
+        .collect()
 }
 
 /// Pure snapshot panels: maps a `BackendSnapshot` onto the Scenes panel items
@@ -615,35 +629,27 @@ impl WorkspaceState {
 
     pub fn route_planner(&mut self, event: PlannerEvent) -> Vec<BackendCommand> {
         match event {
-            PlannerEvent::Apply { items } => {
-                let commands = items
-                    .into_iter()
-                    .map(|item| BackendCommand::SetSourceTransform {
-                        id: item.id,
-                        x: item.x,
-                        y: item.y,
-                        width: item.width,
-                        height: item.height,
-                        rotation: item.rotation,
-                    })
-                    .collect::<Vec<_>>();
-                if let Some(command) = commands.last() {
-                    self.status = format!("Backend command: {command:?}");
-                    self.last_command = Some(command.clone());
+            PlannerEvent::Apply { items, previous } => {
+                let commands = transform_commands(items);
+                if !commands.is_empty() {
+                    self.status = format!("Layout saved ({} sources)", commands.len());
+                    self.history.record(crate::history::HistoryEntry {
+                        label: "Graphic Planner layout".into(),
+                        undo: transform_commands(previous),
+                        redo: commands.clone(),
+                    });
                 }
+                self.last_command = commands.last().cloned();
                 commands
             }
+            PlannerEvent::Preview { items } => transform_commands(items),
             PlannerEvent::Select(id) => {
                 self.status = format!("Planner selected {id}");
                 Vec::new()
             }
-            PlannerEvent::Op { id, op } => {
-                self.status = format!("Planner {op:?} on {id}");
-                Vec::new()
-            }
-            PlannerEvent::Cancel => {
+            PlannerEvent::Cancel { restore } => {
                 self.status = "Planner closed".into();
-                Vec::new()
+                transform_commands(restore)
             }
         }
     }
@@ -735,6 +741,8 @@ pub struct Workspace {
     /// Studio-mode Preview column frame (the preview scene, not program).
     #[cfg(feature = "obs-backend")]
     studio_preview_frame: Option<std::sync::Arc<RenderImage>>,
+    /// State the backend reported last.
+    last_snapshot: BackendSnapshot,
     refresh_in_flight: bool,
     refresh_queued: bool,
     #[cfg(feature = "obs-backend")]
@@ -1057,28 +1065,7 @@ impl Workspace {
             ..DropdownPickerPopup::default()
         });
         let mixer_advanced = cx.new(|_| AudioMixerAdvancedModal::new(theme));
-        let planner = cx.new(|_| GraphicPlannerPanel {
-            sources: vec![
-                PlannerSource {
-                    id: "camera".into(),
-                    name: "Camera".into(),
-                    base_width: 1920,
-                    base_height: 1080,
-                    transform: PlannerTransform::default(),
-                },
-                PlannerSource {
-                    id: "lower-third".into(),
-                    name: "Lower Third".into(),
-                    base_width: 640,
-                    base_height: 480,
-                    transform: PlannerTransform::default(),
-                },
-            ],
-            selected_id: Some("lower-third".into()),
-            canvas: "1920x1080".into(),
-            open: false,
-            theme,
-        });
+        let planner = cx.new(|cx| GraphicPlannerPanel::new(theme, cx));
 
         let subscriptions = vec![
             cx.subscribe(&header, |this, _, event, cx| {
@@ -1174,6 +1161,7 @@ impl Workspace {
             preview_frame: None,
             #[cfg(feature = "obs-backend")]
             studio_preview_frame: None,
+            last_snapshot: BackendSnapshot::default(),
             refresh_in_flight: false,
             refresh_queued: false,
             #[cfg(feature = "obs-backend")]
@@ -1311,6 +1299,12 @@ impl Workspace {
             cx.notify();
         });
         self.state.apply_snapshot(&snapshot);
+        if self.state.active_modal == ActiveModal::GraphicPlanner {
+            self.planner.update(cx, |planner, cx| {
+                planner.sync(&snapshot);
+                cx.notify();
+            });
+        }
         // Keep an open Settings modal on the live catalog (plan §6–8).
         if let Some(modal) = self.settings_modal.clone() {
             modal.update(cx, |modal, cx| {
@@ -1320,6 +1314,7 @@ impl Workspace {
         self.warm_source_settings(&snapshot, cx);
         self.resolve_pending_properties(&snapshot, cx);
         self.apply_theme_style(&snapshot, cx);
+        self.last_snapshot = snapshot;
         cx.notify();
     }
 
@@ -2029,11 +2024,16 @@ impl Workspace {
     }
 
     fn handle_planner_event(&mut self, event: PlannerEvent, cx: &mut Context<'_, Self>) {
-        if let PlannerEvent::Cancel = event {
+        if matches!(
+            event,
+            PlannerEvent::Cancel { .. } | PlannerEvent::Apply { .. }
+        ) {
             self.state.close_modal();
         }
         let commands = self.state.route_planner(event);
-        self.dispatch(commands, cx);
+        if !commands.is_empty() {
+            self.dispatch(commands, cx);
+        }
         cx.notify();
     }
 
@@ -2125,6 +2125,12 @@ impl Workspace {
                 return;
             }
             _ => {}
+        }
+        if event == ComponentEvent::OpenGraphicPlanner {
+            let snapshot = &self.last_snapshot;
+            self.planner.update(cx, |planner, _| planner.open(snapshot));
+            // Sizes of text and media are only known some time after loading.
+            self.refresh_snapshot(cx);
         }
         // Undo/redo never reach the backend stubs; they replay the
         // workspace-side history log instead (Svelte parity).
@@ -3490,6 +3496,28 @@ impl Workspace {
                 cx.stop_propagation();
             },
         );
+        let planner_button = self.tool_button(
+            cx,
+            "open-graphic-planner",
+            "layers",
+            "Graphic Planner",
+            "Arrange sources on the canvas",
+            |this, _, _, cx| {
+                this.route_event(ComponentEvent::OpenGraphicPlanner, cx);
+                cx.stop_propagation();
+            },
+        );
+        let interaction_button = self.tool_button(
+            cx,
+            "open-browser-interaction-window",
+            "interact",
+            "Browser interaction",
+            "Click and type in a browser source",
+            |this, _, _, cx| {
+                this.route_event(ComponentEvent::OpenBrowserInteractionWindow, cx);
+                cx.stop_propagation();
+            },
+        );
         let transitions_button = self.tool_button(
             cx,
             "tool-transitions",
@@ -3532,48 +3560,31 @@ impl Workspace {
             .text_color(self.theme.text)
             .child(div().text_color(self.theme.text_strong).child("Tools"))
             .child(
+                // The list scrolls: in a small window the last tools would
+                // otherwise be out of reach.
                 div()
+                    .id("tool-list")
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .flex_1()
                     .min_h_0()
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .child(mixer_button)
+                    .child(planner_button)
                     .child(transitions_button)
                     .child(plugins_button)
-                    .child(templates_button),
+                    .child(templates_button)
+                    // Plan §22: the Preview and Debug Console window entries
+                    // are removed from the Tools menu; the auxiliary window
+                    // code stays reachable for the adapter/parity path.
+                    .child(interaction_button),
             )
             .child(
                 div()
-                    .id("open-graphic-planner")
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(self.theme.surface_active)
-                    .child("Graphic planner")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.route_event(ComponentEvent::OpenGraphicPlanner, cx);
-                    })),
-            )
-            // Plan §22: the Preview and Debug Console window entries are
-            // removed from the Tools menu; the auxiliary window code stays
-            // reachable for the adapter/parity path.
-            .child(
-                div()
-                    .id("open-browser-interaction-window")
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(self.theme.surface_active)
-                    .child("Browser interaction window")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.route_event(ComponentEvent::OpenBrowserInteractionWindow, cx);
-                    })),
-            )
-            .child(
-                div()
+                    .flex_none()
+                    .truncate()
+                    .text_size(px(12.))
                     .text_color(self.theme.text_muted)
                     .child(self.state.status.clone()),
             )
@@ -3598,6 +3609,7 @@ impl Workspace {
             .flex()
             .flex_row()
             .items_center()
+            .flex_none()
             .gap_2()
             .px_2()
             .py_1p5()
@@ -4903,6 +4915,11 @@ impl Render for Workspace {
                 }
             }
             ActiveModal::GraphicPlanner => {
+                #[cfg(feature = "obs-backend")]
+                {
+                    let frame = self.preview_frame.clone();
+                    self.planner.update(cx, |planner, _| planner.frame = frame);
+                }
                 root = root.child(
                     div()
                         .absolute()
@@ -4910,7 +4927,6 @@ impl Render for Workspace {
                         .right_0()
                         .bottom_0()
                         .left_0()
-                        .bg(self.theme.overlay)
                         .occlude()
                         .child(self.planner.clone()),
                 );
