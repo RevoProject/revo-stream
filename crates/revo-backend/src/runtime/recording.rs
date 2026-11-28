@@ -5,11 +5,15 @@ pub fn start_recording(
     if output_path.contains('\0') {
         return Err("recording path contains a NUL character".to_string());
     }
+    // One that ended on its own must not block a new recording.
+    super::output_monitor::poll(runtime);
     if !runtime.output_record.is_null() {
         return Ok("Recording already active".to_string());
     }
 
+    runtime.record_failure = None;
     let resolved_path = super::helpers::resolve_record_path(&output_path)?;
+    super::encoders::recording_format(&resolved_path)?;
     eprintln!("[record] path={:?}", resolved_path);
     let output = super::encoders::create_muxer_output_with_path(
         resolved_path.to_string_lossy().as_ref(),
@@ -62,11 +66,14 @@ pub fn start_recording(
         }
     }
 
+    // SAFETY: dropped before the output is released on every path.
+    let monitor = unsafe { super::output_monitor::OutputMonitor::attach(output) };
     let started = unsafe { revo_lib::obs::obs_output_start(output) };
     if !started {
         let last_error = unsafe {
             super::helpers::cstr_to_string(revo_lib::obs::obs_output_get_last_error(output))
         };
+        drop(monitor);
         unsafe {
             revo_lib::obs::obs_output_release(output);
             if !pending_video_encoder.is_null() {
@@ -124,11 +131,14 @@ pub fn start_recording(
             }
         }
 
+        // SAFETY: dropped before the output is released on every path.
+        let monitor = unsafe { super::output_monitor::OutputMonitor::attach(fallback) };
         let started_fallback = unsafe { revo_lib::obs::obs_output_start(fallback) };
         if !started_fallback {
             let last_error = unsafe {
                 super::helpers::cstr_to_string(revo_lib::obs::obs_output_get_last_error(fallback))
             };
+            drop(monitor);
             unsafe {
                 revo_lib::obs::obs_output_release(fallback);
                 if !pending_video_encoder.is_null() {
@@ -141,6 +151,7 @@ pub fn start_recording(
             return Err(format!("recording start failed: {last_error}"));
         }
         runtime.output_record = fallback;
+        runtime.record_monitor = Some(monitor);
         runtime.record_video_encoder = pending_video_encoder;
         runtime.record_audio_encoder = pending_audio_encoder;
         runtime.last_record_path = Some(resolved_path.clone());
@@ -151,6 +162,7 @@ pub fn start_recording(
     }
 
     runtime.output_record = output;
+    runtime.record_monitor = Some(monitor);
     runtime.record_video_encoder = pending_video_encoder;
     runtime.record_audio_encoder = pending_audio_encoder;
     runtime.last_record_path = Some(resolved_path.clone());

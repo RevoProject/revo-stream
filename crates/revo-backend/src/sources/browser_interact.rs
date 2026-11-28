@@ -98,8 +98,12 @@ struct InteractSession {
 
 impl InteractSession {
     fn rpc(&self, request: &serde_json::Value) -> Result<Value, String> {
+        self.rpc_within(request, Duration::from_secs(15))
+    }
+
+    fn rpc_within(&self, request: &Value, timeout: Duration) -> Result<Value, String> {
         let started = Instant::now();
-        let result = self.rpc_inner(request);
+        let result = self.rpc_inner(request, started + timeout);
         let elapsed_us = started.elapsed().as_micros() as u64;
         let timed_out = matches!(&result, Err(message) if message.contains("timeout"));
         interact_stats(|stats| {
@@ -112,13 +116,12 @@ impl InteractSession {
         result
     }
 
-    fn rpc_inner(&self, request: &serde_json::Value) -> Result<Value, String> {
+    fn rpc_inner(&self, request: &Value, deadline: Instant) -> Result<Value, String> {
         let mut connection = self
             .connection
             .lock()
             .map_err(|_| "interact socket poisoned".to_string())?;
         connection.send(request)?;
-        let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let value = connection.receive(deadline)?;
             if value.get("method").and_then(|v| v.as_str()) == Some("Page.screencastFrame") {
@@ -428,24 +431,23 @@ pub(super) fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn touch(source_id: &str) {
-    if let Ok(map) = crate::logging::mutex_probe::probe_lock(sessions(), "interact.touch") {
-        if let Some(session) = map.get(source_id) {
-            if let Ok(mut last) = session.last_used.lock() {
-                *last = Instant::now();
-            }
-        }
+/// The source's session, marked as used. Callers talk to the browser after the
+/// map is unlocked, so one slow page never blocks the other sources.
+fn session(source_id: &str) -> Result<Arc<InteractSession>, String> {
+    let session = crate::logging::mutex_probe::probe_lock(sessions(), "interact.session")
+        .map_err(|_| "interact sessions poisoned".to_string())?
+        .get(source_id)
+        .cloned()
+        .ok_or_else(|| "no interact session".to_string())?;
+    if let Ok(mut last) = session.last_used.lock() {
+        *last = Instant::now();
     }
+    Ok(session)
 }
 
 pub fn frame_png(source_id: &str) -> Result<Vec<u8>, String> {
-    touch(source_id);
     let started = Instant::now();
-    let map = crate::logging::mutex_probe::probe_lock(sessions(), "interact.frame_png")
-        .map_err(|_| "interact sessions poisoned".to_string())?;
-    let session = map
-        .get(source_id)
-        .ok_or_else(|| "no interact session".to_string())?;
+    let session = session(source_id)?;
     let result = session.screenshot_png();
     let elapsed_us = started.elapsed().as_micros() as u64;
     interact_stats(|stats| {
@@ -478,13 +480,8 @@ pub fn dispatch_mouse(
     delta_x: f64,
     delta_y: f64,
 ) -> Result<(), String> {
-    touch(source_id);
-    let map = crate::logging::mutex_probe::probe_lock(sessions(), "interact.dispatch_mouse")
-        .map_err(|_| "interact sessions poisoned".to_string())?;
     interact_stats(|stats| stats.dispatch_mouse_calls += 1);
-    let session = map
-        .get(source_id)
-        .ok_or_else(|| "no interact session".to_string())?;
+    let session = session(source_id)?;
     let mut params = serde_json::json!({
         "type": kind,
         "x": x,
@@ -515,13 +512,8 @@ pub fn dispatch_key(
     key_code: i64,
     text: &str,
 ) -> Result<(), String> {
-    touch(source_id);
-    let map = crate::logging::mutex_probe::probe_lock(sessions(), "interact.dispatch_key")
-        .map_err(|_| "interact sessions poisoned".to_string())?;
     interact_stats(|stats| stats.dispatch_key_calls += 1);
-    let session = map
-        .get(source_id)
-        .ok_or_else(|| "no interact session".to_string())?;
+    let session = session(source_id)?;
     let mut params = serde_json::json!({
         "type": kind,
         "key": key,
@@ -536,12 +528,7 @@ pub fn dispatch_key(
 }
 
 pub fn reapply_code(source_id: &str) -> Result<(), String> {
-    touch(source_id);
-    let map = crate::logging::mutex_probe::probe_lock(sessions(), "interact.reapply_code")
-        .map_err(|_| "interact sessions poisoned".to_string())?;
-    let session = map
-        .get(source_id)
-        .ok_or_else(|| "no interact session".to_string())?;
+    let session = session(source_id)?;
     session.send_only(&serde_json::json!({
         "id": session.next_rpc_id(),
         "method": "Runtime.evaluate",
@@ -550,12 +537,7 @@ pub fn reapply_code(source_id: &str) -> Result<(), String> {
 }
 
 pub fn navigate_session(source_id: &str, url: &str) -> Result<(), String> {
-    touch(source_id);
-    let map = crate::logging::mutex_probe::probe_lock(sessions(), "interact.navigate_session")
-        .map_err(|_| "interact sessions poisoned".to_string())?;
-    let session = map
-        .get(source_id)
-        .ok_or_else(|| "no interact session".to_string())?;
+    let session = session(source_id)?;
     session.navigate(&super::browser::validate_url(url)?)?;
     // Compared verbatim with the configured URL: without this the caller would
     // reload the page on every frame.
@@ -566,25 +548,26 @@ pub fn navigate_session(source_id: &str, url: &str) -> Result<(), String> {
 }
 
 pub fn close_session(source_id: &str) {
-    if let Ok(mut map) =
-        crate::logging::mutex_probe::probe_lock(sessions(), "interact.close_session")
-    {
-        if let Some(session) = map.remove(source_id) {
-            drop(map);
-            let _ = session
-                .rpc(&serde_json::json!({
-                    "id": 0,
-                    "method": "Browser.close"
-                }))
-                .is_err();
-        }
+    let removed = crate::logging::mutex_probe::probe_lock(sessions(), "interact.close_session")
+        .ok()
+        .and_then(|mut map| map.remove(source_id));
+    if let Some(session) = removed {
+        // Lets the browser save cookies, without waiting long for a hung one:
+        // dropping the session ends the process either way.
+        let _ = session.rpc_within(
+            &serde_json::json!({ "id": session.next_rpc_id(), "method": "Browser.close" }),
+            Duration::from_secs(2),
+        );
     }
 }
 
 pub fn close_all() {
-    if let Ok(mut map) = crate::logging::mutex_probe::probe_lock(sessions(), "interact.close_all") {
-        map.clear();
-    }
+    let removed: Vec<_> =
+        match crate::logging::mutex_probe::probe_lock(sessions(), "interact.close_all") {
+            Ok(mut map) => map.drain().collect(),
+            Err(_) => return,
+        };
+    drop(removed);
 }
 
 /// Ends sessions nobody used for a while. Skipped while a session is busy: the

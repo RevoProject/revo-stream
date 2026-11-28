@@ -333,7 +333,8 @@ pub unsafe fn create_output_with_id(
         revo_lib::obs::obs_data_set_string(settings, url_key.as_ptr(), path_val.as_ptr());
 
         let format_key = std::ffi::CString::new("format").unwrap();
-        let format_val = std::ffi::CString::new("mp4").unwrap();
+        let format = recording_format(std::path::Path::new(output_path)).unwrap_or("mp4");
+        let format_val = crate::utils::cstr::lossy(format);
         revo_lib::obs::obs_data_set_string(settings, format_key.as_ptr(), format_val.as_ptr());
 
         let format_name_key = std::ffi::CString::new("format_name").unwrap();
@@ -392,14 +393,6 @@ pub fn create_ffmpeg_stream_output(rtmp_url: &str) -> *mut revo_lib::obs::obs_ou
                 format_val.as_ptr(),
             );
 
-            let protocol_key = std::ffi::CString::new("protocol").unwrap();
-            let protocol_val = std::ffi::CString::new("rtmp").unwrap();
-            revo_lib::obs::obs_data_set_string(
-                settings,
-                protocol_key.as_ptr(),
-                protocol_val.as_ptr(),
-            );
-
             let venc_key = std::ffi::CString::new("video_encoder").unwrap();
             let venc_val = std::ffi::CString::new("libx264").unwrap();
             revo_lib::obs::obs_data_set_string(settings, venc_key.as_ptr(), venc_val.as_ptr());
@@ -434,14 +427,14 @@ pub fn create_ffmpeg_stream_output(rtmp_url: &str) -> *mut revo_lib::obs::obs_ou
 }
 
 pub fn create_rtmp_stream_output(
-    rtmp_url: &str,
+    target: &super::streaming::StreamTarget,
     out_service: &mut *mut revo_lib::obs::obs_service,
     out_video_encoder: &mut *mut revo_lib::obs::obs_encoder,
     out_audio_encoder: &mut *mut revo_lib::obs::obs_encoder,
     preference: crate::VideoEncoderPreference,
 ) -> *mut revo_lib::obs::obs_output {
     unsafe {
-        let (server, key) = split_rtmp_url(rtmp_url);
+        let (server, key) = (&target.server, &target.key);
         let settings = revo_lib::obs::obs_data_create();
         if settings.is_null() {
             return std::ptr::null_mut();
@@ -509,16 +502,30 @@ pub fn create_rtmp_stream_output(
     }
 }
 
-pub fn split_rtmp_url(rtmp_url: &str) -> (String, String) {
-    if let Some(idx) = rtmp_url.rfind('/') {
-        let (server, key) = rtmp_url.split_at(idx);
-        let key = key.trim_start_matches('/');
-        if server.is_empty() {
-            (rtmp_url.to_string(), String::new())
-        } else {
-            (server.to_string(), key.to_string())
-        }
-    } else {
-        (rtmp_url.to_string(), String::new())
+/// FFmpeg container for a recording path.
+pub fn recording_format(path: &std::path::Path) -> Result<&'static str, String> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "mp4" | "m4v" => Ok("mp4"),
+        "mkv" => Ok("matroska"),
+        "mov" => Ok("mov"),
+        "flv" => Ok("flv"),
+        "ts" => Ok("mpegts"),
+        _ => Err(format!(
+            "recording to .{extension} is not supported; use mp4, mkv, mov, flv, or ts"
+        )),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_container_follows_the_file_extension() {
+    let format = |name: &str| recording_format(std::path::Path::new(name));
+    assert_eq!(format("a.MKV"), Ok("matroska"));
+    assert_eq!(format("a.ts"), Ok("mpegts"));
+    assert!(format("a.webm").is_err());
 }

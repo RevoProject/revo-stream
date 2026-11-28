@@ -11,7 +11,26 @@
 use revo_core::ipc::{DebugLogEntry, PreviewFrame};
 use revo_core::service::{BackendError, BackendService};
 
-pub use crate::services::engine::{EngineClient, UI_PREVIEW_INTERVAL_MS};
+pub use crate::services::engine::{EngineClient, EngineEvents, UI_PREVIEW_INTERVAL_MS};
+
+/// Collects what the engine reported on its own and lets a crashed one be
+/// restarted.
+pub fn poll_engine(backend: &super::AnyBackend) -> Result<EngineEvents, BackendError> {
+    match backend {
+        super::AnyBackend::Obs(service) => service.call(|client: &mut EngineClient| client.poll()),
+        super::AnyBackend::Mock(_) => Ok(EngineEvents::default()),
+    }
+}
+
+/// Runs a call that may take long on the calling background thread instead of
+/// the service worker, which has to stay free for stopping outputs.
+fn detached<T>(
+    service: &BackendService<EngineClient>,
+    operation: impl FnOnce(&mut EngineClient) -> Result<T, BackendError>,
+) -> Result<T, BackendError> {
+    let mut client = service.call(|client: &mut EngineClient| Ok(client.clone()))?;
+    operation(&mut client)
+}
 
 /// Newest scene frame for the workspace preview, as raw RGBA no larger than
 /// `max_size`. Runs through [`revo_core::service::BackendService::call`] on the
@@ -103,7 +122,7 @@ pub fn filter_settings(
 pub fn system_fonts(
     service: &BackendService<EngineClient>,
 ) -> Result<Vec<revo_core::models::SourceTypeItem>, BackendError> {
-    service.call(|client: &mut EngineClient| client.system_fonts())
+    detached(service, |client| client.system_fonts())
 }
 
 /// Enumerates the engine's device catalog for one source type over IPC
@@ -114,7 +133,7 @@ pub fn source_devices(
     source_type: &str,
 ) -> Result<Vec<revo_core::models::SourceTypeItem>, BackendError> {
     let source_type = source_type.to_owned();
-    service.call(move |client: &mut EngineClient| client.source_devices(&source_type))
+    detached(service, move |client| client.source_devices(&source_type))
 }
 
 pub fn clear_debug_logs(service: &BackendService<EngineClient>) -> Result<(), BackendError> {
@@ -151,7 +170,7 @@ pub fn open_interaction_session(
     let source_id = source_id.to_owned();
     match backend {
         super::AnyBackend::Obs(service) => {
-            service.call(move |client: &mut EngineClient| client.interact_open(&source_id))
+            detached(service, move |client| client.interact_open(&source_id))
         }
         super::AnyBackend::Mock(_) => Err(BackendError::Runtime(
             "interaction sessions require the obs backend".into(),
@@ -168,7 +187,7 @@ pub fn interact_frame_png(
 ) -> Result<String, BackendError> {
     let source_id = source_id.to_owned();
     match backend {
-        super::AnyBackend::Obs(service) => service.call(move |client: &mut EngineClient| {
+        super::AnyBackend::Obs(service) => detached(service, move |client| {
             client
                 .interact_frame(&source_id)?
                 .ok_or_else(|| BackendError::Runtime("no interaction frame yet".into()))
@@ -186,7 +205,7 @@ pub fn interact_dispatch_mouse(
     payload: super::InteractMousePayload,
 ) -> Result<(), BackendError> {
     match backend {
-        super::AnyBackend::Obs(service) => service.call(move |client: &mut EngineClient| {
+        super::AnyBackend::Obs(service) => detached(service, move |client| {
             client.interact_mouse(
                 &payload.source_id,
                 payload.kind,
@@ -212,7 +231,7 @@ pub fn interact_dispatch_key(
     payload: super::InteractKeyPayload,
 ) -> Result<(), BackendError> {
     match backend {
-        super::AnyBackend::Obs(service) => service.call(move |client: &mut EngineClient| {
+        super::AnyBackend::Obs(service) => detached(service, move |client| {
             client.interact_key(
                 &payload.source_id,
                 payload.kind,
@@ -234,7 +253,7 @@ pub fn interact_reapply(backend: &super::AnyBackend, source_id: &str) -> Result<
     let source_id = source_id.to_owned();
     match backend {
         super::AnyBackend::Obs(service) => {
-            service.call(move |client: &mut EngineClient| client.interact_reapply(&source_id))
+            detached(service, move |client| client.interact_reapply(&source_id))
         }
         super::AnyBackend::Mock(_) => Err(BackendError::Runtime(
             "interaction sessions require the obs backend".into(),
@@ -248,7 +267,7 @@ pub fn interact_reapply(backend: &super::AnyBackend, source_id: &str) -> Result<
 pub fn interact_close_session(backend: &super::AnyBackend, source_id: &str) {
     if let super::AnyBackend::Obs(service) = backend {
         let source_id = source_id.to_owned();
-        let _ = service.call(move |client: &mut EngineClient| {
+        let _ = detached(service, move |client| {
             client.interact_close(&source_id);
             Ok::<(), BackendError>(())
         });

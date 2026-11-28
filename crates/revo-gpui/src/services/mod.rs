@@ -122,15 +122,11 @@ impl AnyBackend {
 
     #[cfg(feature = "obs-backend")]
     pub fn obs() -> Self {
-        // The engine spawn + Unix-socket connect runs on the backend worker
-        // thread (the constructor closure), keeping the GPUI main thread
-        // free. A failed spawn panics the worker, which surfaces to every
-        // later backend call with its message intact.
+        // The engine is spawned by the first request, on the backend worker
+        // thread; failures are that request's error.
         Self::Obs(
-            BackendService::new(OBS_QUEUE_CAPACITY, move || {
-                EngineClient::new().expect("failed to start revo-engine process")
-            })
-            .expect("failed to start engine backend service"),
+            BackendService::new(OBS_QUEUE_CAPACITY, move || EngineClient::new())
+                .expect("failed to start engine backend service"),
         )
     }
 

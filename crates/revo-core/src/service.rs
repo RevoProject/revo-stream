@@ -257,11 +257,37 @@ impl SnapshotSelectOptions {
     }
 }
 
+/// What a recording or streaming output is doing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutputState {
+    #[default]
+    Idle,
+    /// Started, not delivering yet (for a stream: connecting).
+    Starting,
+    Active,
+    /// The connection dropped and libobs is retrying.
+    Reconnecting,
+    /// Ended on its own, with the reason; kept until the next start.
+    Failed(String),
+}
+
+impl OutputState {
+    /// Whether there is something to stop.
+    pub fn is_running(&self) -> bool {
+        matches!(self, Self::Starting | Self::Active | Self::Reconnecting)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BackendSnapshot {
     pub obs_running: bool,
     pub recording: bool,
     pub streaming: bool,
+    /// Detail behind `recording` and `streaming`.
+    #[serde(default)]
+    pub record_state: OutputState,
+    #[serde(default)]
+    pub stream_state: OutputState,
     pub studio_mode: bool,
     pub realtime_refresh: bool,
     pub preview_resolution_requests: u64,
@@ -309,6 +335,8 @@ impl Default for BackendSnapshot {
             obs_running: false,
             recording: false,
             streaming: false,
+            record_state: OutputState::Idle,
+            stream_state: OutputState::Idle,
             studio_mode: false,
             realtime_refresh: true,
             preview_resolution_requests: 0,
@@ -628,10 +656,15 @@ fn run_worker<R: BackendRuntime>(
     receiver: Receiver<Request<R>>,
     dispatch_errors: Arc<DispatchErrors>,
 ) {
+    // A panicking request fails alone; the service keeps answering.
+    fn guarded<T>(operation: impl FnOnce() -> Result<T, BackendError>) -> Result<T, BackendError> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
+            .unwrap_or(Err(BackendError::WorkerPanicked))
+    }
     while let Ok(request) = receiver.recv() {
         match request {
             Request::Dispatch(command) => {
-                if let Err(error) = runtime.execute(command) {
+                if let Err(error) = guarded(|| runtime.execute(command)) {
                     let mut errors = dispatch_errors
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -642,16 +675,16 @@ fn run_worker<R: BackendRuntime>(
                 }
             }
             Request::Execute(command, reply) => {
-                let _ = reply.send(runtime.execute(command));
+                let _ = reply.send(guarded(|| runtime.execute(command)));
             }
             Request::Snapshot(reply) => {
-                let _ = reply.send(runtime.snapshot());
+                let _ = reply.send(guarded(|| runtime.snapshot()));
             }
             Request::Call(operation, reply) => {
-                let _ = reply.send(operation(&mut runtime));
+                let _ = reply.send(guarded(|| operation(&mut runtime)));
             }
             Request::Shutdown(reply) => {
-                let _ = reply.send(runtime.shutdown());
+                let _ = reply.send(guarded(|| runtime.shutdown()));
                 return;
             }
         }
@@ -792,6 +825,34 @@ mod tests {
         assert_eq!(
             service.execute(BackendCommand::StartObs),
             Err(BackendError::Runtime("expected failure".into()))
+        );
+    }
+
+    #[test]
+    fn a_panicking_request_fails_alone() {
+        struct Fragile;
+        impl BackendRuntime for Fragile {
+            fn execute(&mut self, command: BackendCommand) -> Result<(), BackendError> {
+                match command {
+                    BackendCommand::StartObs => panic!("expected by the test"),
+                    _ => Ok(()),
+                }
+            }
+            fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
+                Ok(BackendSnapshot::default())
+            }
+        }
+        let service = BackendService::new(4, || Fragile).unwrap();
+        assert_eq!(
+            service.execute(BackendCommand::StartObs),
+            Err(BackendError::WorkerPanicked)
+        );
+        assert_eq!(service.execute(BackendCommand::StopObs), Ok(()));
+        service.try_dispatch(BackendCommand::StartObs).unwrap();
+        assert!(service.snapshot().is_ok());
+        assert_eq!(
+            service.take_dispatch_errors(),
+            vec![BackendError::WorkerPanicked]
         );
     }
 

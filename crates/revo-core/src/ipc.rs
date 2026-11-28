@@ -343,6 +343,9 @@ pub enum UiToEngine {
 pub enum EngineToUi {
     /// Boot state, pushed once right after the handshake.
     Snapshot(crate::service::BackendSnapshot),
+    /// Pushed when an output changes state on its own: connected, lost its
+    /// connection, or ended.
+    StateChanged(crate::service::BackendSnapshot),
     /// Correlated reply to [`UiToEngine::Command`].
     CommandResult {
         request_id: u64,
@@ -411,7 +414,7 @@ impl EngineToUi {
     /// The request this message answers; `None` for pushes.
     pub fn request_id(&self) -> Option<u64> {
         match self {
-            Self::Snapshot(_) => None,
+            Self::Snapshot(_) | Self::StateChanged(_) => None,
             Self::CommandResult { request_id, .. }
             | Self::SnapshotData { request_id, .. }
             | Self::ShutdownComplete { request_id }

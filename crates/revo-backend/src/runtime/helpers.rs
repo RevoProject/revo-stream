@@ -43,6 +43,8 @@ pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
     unsafe {
         if !runtime.output_record.is_null() {
             stop_output_and_wait(runtime.output_record);
+            // Unsubscribe while the output still exists.
+            runtime.record_monitor = None;
             revo_lib::obs::obs_output_release(runtime.output_record);
         }
         if !runtime.record_video_encoder.is_null() {
@@ -62,6 +64,8 @@ pub fn stop_streaming_internal(runtime: &mut crate::ObsRuntime) {
     unsafe {
         if !runtime.output_stream.is_null() {
             stop_output_and_wait(runtime.output_stream);
+            // Unsubscribe while the output still exists.
+            runtime.stream_monitor = None;
             revo_lib::obs::obs_output_release(runtime.output_stream);
         }
         if !runtime.stream_service.is_null() {

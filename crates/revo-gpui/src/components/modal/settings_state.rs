@@ -392,7 +392,7 @@ impl SettingsDraft {
                 message: message.clone(),
             });
         }
-        if let Err(message) = validate_url(&self.settings.stream_url) {
+        if let Err(message) = validate_stream_url(&self.settings.stream_url) {
             issues.push(ValidationIssue {
                 section: SettingsSection::Broadcast,
                 message,
@@ -450,6 +450,17 @@ pub fn validate_url(value: &str) -> Result<(), String> {
     }
 }
 
+/// Validates the streaming server URL; empty is allowed (unset).
+pub fn validate_stream_url(value: &str) -> Result<(), String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let known = ["rtmp://", "rtmps://", "http://", "https://"];
+    if lower.is_empty() || known.iter().any(|scheme| lower.starts_with(scheme)) {
+        Ok(())
+    } else {
+        Err("stream URL must start with rtmp://, rtmps://, http://, or https://".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,6 +490,19 @@ mod tests {
         state.cancel();
         assert_eq!(state.settings.stream_url, default_settings().stream_url);
         assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn every_service_preset_can_be_saved() {
+        for url in [
+            "rtmp://live.twitch.tv/live",
+            "rtmp://a.rtmp.youtube.com/live2",
+            "rtmps://live-api-s.facebook.com:441/rtmp",
+        ] {
+            let mut state = draft();
+            state.set_field_text(TextField::StreamUrl, url.into());
+            assert!(state.commit().is_ok(), "{url}");
+        }
     }
 
     #[test]
@@ -543,7 +567,7 @@ mod tests {
         assert_eq!(state.settings.stream_url, "https://e");
         assert!(state.commit().is_ok());
 
-        state.set_field_text(TextField::StreamUrl, "rtmp://example/live".into());
+        state.set_field_text(TextField::StreamUrl, "ftp://example/live".into());
         assert!(state.commit().is_err());
 
         state.set_field_text(TextField::StreamUrl, "https://example/live".into());
@@ -593,7 +617,7 @@ mod tests {
     #[test]
     fn validation_issues_name_their_section_and_commit_returns_the_first() {
         let mut state = draft();
-        state.set_field_text(TextField::StreamUrl, "rtmp://example/live".into());
+        state.set_field_text(TextField::StreamUrl, "ftp://example/live".into());
         state.set_field_text(TextField::SceneResolution, "1920".into());
 
         let issues = state.validation_errors();

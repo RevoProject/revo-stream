@@ -19,7 +19,7 @@
 //! 3. `../revo-backend/target/{debug,release}/revo-engine` next to this
 //!    crate's manifest.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -69,6 +69,8 @@ struct Inbound {
     pending: Mutex<Option<HashMap<u64, SyncSender<Reply>>>>,
     /// Newest engine-pushed scene frame, newest-wins.
     preview_frame: Mutex<Option<PreviewFrame>>,
+    /// Newest state the engine reported on its own.
+    state: Mutex<Option<BackendSnapshot>>,
 }
 
 impl Inbound {
@@ -87,6 +89,7 @@ impl Inbound {
     fn close(&self) {
         lock(&self.pending).take();
         lock(&self.preview_frame).take();
+        lock(&self.state).take();
     }
 }
 
@@ -104,9 +107,10 @@ fn read_replies(mut stream: Box<dyn EngineStream + Send>, inbound: Arc<Inbound>)
                 let Ok(message) = control.decode::<EngineToUi>() else {
                     break;
                 };
-                // Only the boot snapshot is uncorrelated; the workspace asks
-                // for its own.
-                if let Some(request_id) = message.request_id() {
+                // The boot snapshot is ignored: the workspace asks for its own.
+                if let EngineToUi::StateChanged(snapshot) = message {
+                    *lock(&inbound.state) = Some(snapshot);
+                } else if let Some(request_id) = message.request_id() {
                     inbound.deliver(request_id, Reply::Control(message));
                 }
             }
@@ -142,7 +146,7 @@ impl Connection {
             .map_err(failed)?;
         let inbound = Arc::new(Inbound {
             pending: Mutex::new(Some(HashMap::new())),
-            preview_frame: Mutex::new(None),
+            ..Inbound::default()
         });
         let reader = stream.try_clone_stream().map_err(failed)?;
         let shared = Arc::clone(&inbound);
@@ -212,6 +216,10 @@ impl Connection {
         }
     }
 
+    fn is_alive(&self) -> bool {
+        lock(&self.inbound.pending).is_some()
+    }
+
     fn shut_down_engine(&self) -> Result<(), BackendError> {
         self.request(SHUTDOWN_TIMEOUT, |request_id| UiToEngine::Shutdown {
             request_id,
@@ -249,13 +257,82 @@ fn wait_or_kill(mut child: Child) {
     let _ = child.wait();
 }
 
-/// UI-side handle to the engine process. Implements
-/// [`revo_core::service::BackendRuntime`] so it slots straight into
-/// [`revo_core::service::BackendService`] with the same worker-thread
-/// semantics the in-process libobs runtime had.
+/// Automatic restarts allowed within [`RESTART_WINDOW`] before giving up: a
+/// scene or plugin that crashes the engine would do so every time.
+const MAX_RESTARTS: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(300);
+const RESTART_DELAY: Duration = Duration::from_secs(1);
+
+enum Link {
+    Unstarted,
+    Up(Arc<Connection>),
+    /// Lost; retried by [`EngineClient::poll`] once the delay is over.
+    Down {
+        retry_at: Instant,
+    },
+    /// Being opened by another call.
+    Opening,
+    /// Given up, with the reason. Only an explicit `StartObs` tries again.
+    Failed(String),
+    Closed,
+}
+
+struct Supervisor {
+    link: Link,
+    restarts: VecDeque<Instant>,
+    /// Whether libobs should be running, i.e. must be started again after a
+    /// restart. Recording and streaming are never resumed: going live needs
+    /// the user.
+    want_obs: bool,
+    connector: Arc<dyn Fn() -> Result<Connection, BackendError> + Send + Sync>,
+    restartable: bool,
+}
+
+impl Supervisor {
+    /// Notices a dead connection and schedules its replacement.
+    fn refresh(&mut self) -> Option<Arc<Connection>> {
+        let Link::Up(connection) = &self.link else {
+            return None;
+        };
+        if connection.is_alive() {
+            return None;
+        }
+        let dead = Arc::clone(connection);
+        let now = Instant::now();
+        while self
+            .restarts
+            .front()
+            .is_some_and(|at| now.duration_since(*at) > RESTART_WINDOW)
+        {
+            self.restarts.pop_front();
+        }
+        self.link = if !self.restartable {
+            Link::Failed("the external engine disconnected".into())
+        } else if self.restarts.len() >= MAX_RESTARTS {
+            Link::Failed("the engine keeps stopping; use Restart engine to try again".into())
+        } else {
+            Link::Down {
+                retry_at: now + RESTART_DELAY * (1 << self.restarts.len()),
+            }
+        };
+        Some(dead)
+    }
+}
+
+/// What happened since the last [`EngineClient::poll`].
+#[derive(Default)]
+pub struct EngineEvents {
+    pub snapshot: Option<BackendSnapshot>,
+    pub notice: Option<String>,
+}
+
+/// UI-side handle to the engine process, replacing the process when it dies.
+/// Implements [`revo_core::service::BackendRuntime`] so it slots straight into
+/// [`revo_core::service::BackendService`]. Clones share one engine, so slow
+/// calls can run on a clone without occupying the service worker.
 #[derive(Clone)]
 pub struct EngineClient {
-    connection: Arc<Connection>,
+    supervisor: Arc<Mutex<Supervisor>>,
 }
 
 /// Extracts one reply variant; anything else is a protocol violation.
@@ -269,11 +346,12 @@ macro_rules! expect_reply {
 }
 
 impl EngineClient {
-    /// Connects (or spawns) the engine process.
-    pub fn new() -> Result<Self, BackendError> {
-        let connection = match std::env::var("REVO_ENGINE_SOCK") {
-            Ok(value) => connect_external(&value)?,
-            Err(_) => {
+    /// Creates the handle; the engine starts with the first request, so a
+    /// failure is reported by that request instead of ending the service.
+    pub fn new() -> Self {
+        match std::env::var("REVO_ENGINE_SOCK") {
+            Ok(value) => Self::with_connector(false, move || connect_external(&value)),
+            Err(_) => Self::with_connector(true, || {
                 let binary = engine_binary_path().ok_or_else(|| {
                     BackendError::Runtime(
                         "engine binary not found; build it with `cargo build --manifest-path \
@@ -281,12 +359,117 @@ impl EngineClient {
                             .into(),
                     )
                 })?;
-                spawn_engine(&binary)?
-            }
+                spawn_engine(&binary)
+            }),
+        }
+    }
+
+    fn with_connector(
+        restartable: bool,
+        connector: impl Fn() -> Result<Connection, BackendError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            supervisor: Arc::new(Mutex::new(Supervisor {
+                link: Link::Unstarted,
+                restarts: VecDeque::new(),
+                want_obs: false,
+                connector: Arc::new(connector),
+                restartable,
+            })),
+        }
+    }
+
+    /// Opens the connection without holding the supervisor lock.
+    fn open(&self) -> Result<Arc<Connection>, BackendError> {
+        let connector = {
+            let mut supervisor = lock(&self.supervisor);
+            supervisor.link = Link::Opening;
+            Arc::clone(&supervisor.connector)
         };
-        Ok(Self {
-            connection: Arc::new(connection),
+        let opened = connector().map(Arc::new);
+        let mut supervisor = lock(&self.supervisor);
+        if matches!(supervisor.link, Link::Closed) {
+            return Err(BackendError::Disconnected);
+        }
+        supervisor.link = match &opened {
+            Ok(connection) => Link::Up(Arc::clone(connection)),
+            Err(error) => Link::Failed(error.to_string()),
+        };
+        opened
+    }
+
+    /// The live connection. Never replaces a lost one: a command queued before
+    /// a crash must fail rather than act on the new engine.
+    fn connection(&self) -> Result<Arc<Connection>, BackendError> {
+        let (dead, result) = {
+            let mut supervisor = lock(&self.supervisor);
+            let dead = supervisor.refresh();
+            let result = match &supervisor.link {
+                Link::Up(connection) => Some(Ok(Arc::clone(connection))),
+                Link::Unstarted => None,
+                Link::Failed(reason) => Some(Err(BackendError::Runtime(reason.clone()))),
+                Link::Down { .. } | Link::Opening | Link::Closed => {
+                    Some(Err(BackendError::Disconnected))
+                }
+            };
+            (dead, result)
+        };
+        // May wait for the old process; nobody else should wait with us.
+        drop(dead);
+        result.unwrap_or_else(|| self.open())
+    }
+
+    /// Regular heartbeat: collects what the engine reported on its own and
+    /// restarts it after a crash. `Err` while there is no engine.
+    pub fn poll(&mut self) -> Result<EngineEvents, BackendError> {
+        let lost = match self.connection() {
+            Ok(connection) => {
+                return Ok(EngineEvents {
+                    snapshot: lock(&connection.inbound.state).take(),
+                    notice: None,
+                })
+            }
+            Err(error) => error,
+        };
+        let restart = {
+            let mut supervisor = lock(&self.supervisor);
+            let due =
+                matches!(supervisor.link, Link::Down { retry_at } if Instant::now() >= retry_at);
+            if due {
+                supervisor.restarts.push_back(Instant::now());
+            }
+            due.then_some(supervisor.want_obs)
+        };
+        let Some(start_obs) = restart else {
+            return Err(lost);
+        };
+        self.open()?;
+        let mut notice = "The engine stopped unexpectedly and was restarted. \
+             Recording and streaming were not resumed."
+            .to_string();
+        if start_obs {
+            if let Err(error) = self.send_command(BackendCommand::StartObs) {
+                notice = format!("The engine was restarted, but OBS did not start: {error}");
+            }
+        }
+        Ok(EngineEvents {
+            snapshot: Some(self.snapshot()?),
+            notice: Some(notice),
         })
+    }
+
+    fn send_command(&self, command: BackendCommand) -> Result<(), BackendError> {
+        let timeout = match command {
+            BackendCommand::StartObs => START_TIMEOUT,
+            _ => COMMAND_TIMEOUT,
+        };
+        let result: Result<_, BackendError> = expect_reply!(
+            self.connection()?.request(timeout, |request_id| UiToEngine::Command {
+                request_id,
+                command,
+            }),
+            EngineToUi::CommandResult { result, .. } => result);
+        result?.map_err(BackendError::Runtime)
     }
 
     /// Newest pushed scene frame as raw RGBA. `max_size` is announced to the
@@ -296,17 +479,18 @@ impl EngineClient {
         &mut self,
         max_size: (u32, u32),
     ) -> Result<PreviewFrame, BackendError> {
+        let connection = self.connection()?;
         {
-            let mut announced = lock(&self.connection.preview_size);
+            let mut announced = lock(&connection.preview_size);
             if *announced != Some(max_size) {
-                self.connection.send(&UiToEngine::SetPreviewSize {
+                connection.send(&UiToEngine::SetPreviewSize {
                     width: max_size.0,
                     height: max_size.1,
                 })?;
                 *announced = Some(max_size);
             }
         }
-        if let Some(frame) = lock(&self.connection.inbound.preview_frame).take() {
+        if let Some(frame) = lock(&connection.inbound.preview_frame).take() {
             return Ok(frame);
         }
         self.request_frame(None, max_size)
@@ -327,13 +511,13 @@ impl EngineClient {
         source_id: Option<&str>,
         max_size: (u32, u32),
     ) -> Result<PreviewFrame, BackendError> {
-        let reply =
-            self.connection
-                .request(QUERY_TIMEOUT, |request_id| UiToEngine::PreviewFrameOnce {
-                    request_id,
-                    source_id: source_id.map(str::to_owned),
-                    max_size: Some(max_size),
-                })?;
+        let reply = self.connection()?.request(QUERY_TIMEOUT, |request_id| {
+            UiToEngine::PreviewFrameOnce {
+                request_id,
+                source_id: source_id.map(str::to_owned),
+                max_size: Some(max_size),
+            }
+        })?;
         match reply {
             Reply::Preview(frame) => Ok(frame),
             Reply::Control(_) => Err(BackendError::Runtime("no frame captured".into())),
@@ -423,21 +607,23 @@ impl EngineClient {
     /// Closes the source's CDP session and its headless browser.
     /// Fire-and-forget: errors cannot reach the UI once the window is gone.
     pub fn interact_close(&mut self, source_id: &str) {
-        let _ = self.connection.send(&UiToEngine::InteractClose {
-            source_id: source_id.to_owned(),
-        });
+        if let Ok(connection) = self.connection() {
+            let _ = connection.send(&UiToEngine::InteractClose {
+                source_id: source_id.to_owned(),
+            });
+        }
     }
 
     fn interact(
         &self,
         build: impl FnOnce(u64) -> UiToEngine,
     ) -> Result<Option<String>, BackendError> {
-        expect_reply!(self.connection.request(INTERACT_TIMEOUT, build),
+        expect_reply!(self.connection()?.request(INTERACT_TIMEOUT, build),
             EngineToUi::InteractReply { data_uri, .. } => data_uri)
     }
 
     fn query(&self, build: impl FnOnce(u64) -> UiToEngine) -> Result<Reply, BackendError> {
-        self.connection.request(QUERY_TIMEOUT, build)
+        self.connection()?.request(QUERY_TIMEOUT, build)
     }
 
     /// Fetches the engine process's libobs debug-log history so the debug
@@ -645,17 +831,20 @@ fn engine_binary_path() -> Option<PathBuf> {
 
 impl BackendRuntime for EngineClient {
     fn execute(&mut self, command: BackendCommand) -> Result<(), BackendError> {
-        let timeout = match command {
-            BackendCommand::StartObs => START_TIMEOUT,
-            _ => COMMAND_TIMEOUT,
-        };
-        let result: Result<_, BackendError> = expect_reply!(
-            self.connection.request(timeout, |request_id| UiToEngine::Command {
-                request_id,
-                command,
-            }),
-            EngineToUi::CommandResult { result, .. } => result);
-        result?.map_err(BackendError::Runtime)
+        match command {
+            BackendCommand::StartObs => {
+                let mut supervisor = lock(&self.supervisor);
+                supervisor.want_obs = true;
+                // An explicit start overrides waiting or having given up.
+                if matches!(supervisor.link, Link::Failed(_) | Link::Down { .. }) {
+                    supervisor.link = Link::Unstarted;
+                    supervisor.restarts.clear();
+                }
+            }
+            BackendCommand::StopObs => lock(&self.supervisor).want_obs = false,
+            _ => {}
+        }
+        self.send_command(command)
     }
 
     fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
@@ -664,7 +853,11 @@ impl BackendRuntime for EngineClient {
     }
 
     fn shutdown(&mut self) -> Result<(), BackendError> {
-        self.connection.shut_down_engine()
+        let link = std::mem::replace(&mut lock(&self.supervisor).link, Link::Closed);
+        match link {
+            Link::Up(connection) if connection.is_alive() => connection.shut_down_engine(),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -717,9 +910,8 @@ mod tests {
             far
         });
         let connection = Connection::open(near, None, None).expect("client connects");
-        let client = EngineClient {
-            connection: Arc::new(connection),
-        };
+        let client = EngineClient::with_connector(true, || unreachable!("already connected"));
+        lock(&client.supervisor).link = Link::Up(Arc::new(connection));
         let stub = StubEngine {
             stream: server.join().unwrap(),
             reader: FrameReader::for_engine(),
@@ -729,7 +921,7 @@ mod tests {
 
     fn wait_for_push(client: &EngineClient) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while lock(&client.connection.inbound.preview_frame).is_none() {
+        while lock(&client.connection().unwrap().inbound.preview_frame).is_none() {
             assert!(Instant::now() < deadline, "pushed frame never arrived");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -775,7 +967,8 @@ mod tests {
             stub.snapshot(current, false);
         });
         let timed_out = client
-            .connection
+            .connection()
+            .unwrap()
             .request(Duration::from_millis(20), |request_id| {
                 UiToEngine::RequestSnapshot { request_id }
             });
@@ -813,7 +1006,14 @@ mod tests {
             let frame = client.capture_scene_frame(size).expect("pushed frame");
             assert_eq!((frame.width, frame.height), (2, 2));
         }
-        assert_eq!(client.connection.next_request_id.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            client
+                .connection()
+                .unwrap()
+                .next_request_id
+                .load(Ordering::Relaxed),
+            1
+        );
         let announced = |width, height| UiToEngine::SetPreviewSize { width, height };
         assert_eq!(stub.request(), announced(640, 368));
         assert_eq!(stub.request(), announced(800, 464));
@@ -863,7 +1063,7 @@ mod tests {
         let error = client.snapshot().expect_err("eof disconnects");
         assert_eq!(error, BackendError::Disconnected);
         let error = client
-            .execute(BackendCommand::StartObs)
+            .execute(BackendCommand::StopRecording)
             .expect_err("still disconnected");
         assert_eq!(error, BackendError::Disconnected);
         engine.join().unwrap();
@@ -910,6 +1110,204 @@ mod tests {
         engine.join().unwrap();
     }
 
+    /// A client whose engines are stubs: each connection serves requests until
+    /// `crash` is signalled, and every `StartObs` is counted.
+    struct Fleet {
+        client: EngineClient,
+        crash: std::sync::mpsc::Sender<()>,
+        starts: Arc<AtomicU64>,
+        engines: Arc<AtomicU64>,
+        commands: Arc<Mutex<Vec<BackendCommand>>>,
+    }
+
+    fn fleet(restartable: bool) -> Fleet {
+        let (crash, crashed) = std::sync::mpsc::channel::<()>();
+        let crashed = Arc::new(Mutex::new(crashed));
+        let starts = Arc::new(AtomicU64::new(0));
+        let engines = Arc::new(AtomicU64::new(0));
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let (seen, count, log) = (starts.clone(), engines.clone(), commands.clone());
+        let client = EngineClient::with_connector(restartable, move || {
+            let (near, mut far) = revo_core::transport::test_pair().unwrap();
+            let killer = far.try_clone_stream().unwrap();
+            let crashed = Arc::clone(&crashed);
+            std::thread::spawn(move || {
+                let _ = lock(&crashed).recv();
+                let _ = killer.shutdown();
+            });
+            let (seen, log) = (Arc::clone(&seen), Arc::clone(&log));
+            count.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                if server_handshake(&mut far, None).is_err() {
+                    return;
+                }
+                let mut reader = FrameReader::for_engine();
+                while let Ok(Some(frame)) = reader.read(&mut far) {
+                    let reply = match frame.decode().unwrap() {
+                        UiToEngine::Command {
+                            request_id,
+                            command,
+                        } => {
+                            if command == BackendCommand::StartObs {
+                                seen.fetch_add(1, Ordering::SeqCst);
+                            }
+                            lock(&log).push(command);
+                            EngineToUi::CommandResult {
+                                request_id,
+                                result: Ok(()),
+                            }
+                        }
+                        UiToEngine::RequestSnapshot { request_id } => EngineToUi::SnapshotData {
+                            request_id,
+                            snapshot: BackendSnapshot::default(),
+                        },
+                        _ => continue,
+                    };
+                    if far.write_all(&encode_frame(&reply).unwrap()).is_err() {
+                        return;
+                    }
+                }
+            });
+            Connection::open(near, None, None)
+        });
+        Fleet {
+            client,
+            crash,
+            starts,
+            engines,
+            commands,
+        }
+    }
+
+    impl Fleet {
+        fn crash_and_notice(&mut self) {
+            self.crash.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.client.poll().is_ok() {
+                assert!(Instant::now() < deadline, "crash never noticed");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn skip_delay(&self) {
+            let mut supervisor = lock(&self.client.supervisor);
+            assert!(matches!(supervisor.link, Link::Down { .. }));
+            supervisor.link = Link::Down {
+                retry_at: Instant::now(),
+            };
+        }
+    }
+
+    #[test]
+    fn a_crashed_engine_is_restarted_with_obs_but_never_goes_live_again() {
+        let mut fleet = fleet(true);
+        fleet.client.execute(BackendCommand::StartObs).unwrap();
+        fleet
+            .client
+            .execute(BackendCommand::StartStreaming)
+            .unwrap();
+        fleet
+            .client
+            .execute(BackendCommand::StartRecording)
+            .unwrap();
+        fleet.crash_and_notice();
+        // Commands queued before the restart must not reach the new engine.
+        assert_eq!(
+            fleet.client.execute(BackendCommand::StartStreaming),
+            Err(BackendError::Disconnected)
+        );
+        assert!(fleet.client.poll().is_err(), "the delay must pass first");
+        fleet.skip_delay();
+        let events = fleet.client.poll().expect("restarted");
+        assert!(events.snapshot.is_some());
+        assert!(events.notice.unwrap().contains("not resumed"));
+        let commands = lock(&fleet.commands).clone();
+        let live = |wanted: &BackendCommand| commands.iter().filter(|c| *c == wanted).count();
+        assert_eq!(live(&BackendCommand::StartObs), 2);
+        assert_eq!(live(&BackendCommand::StartStreaming), 1);
+        assert_eq!(live(&BackendCommand::StartRecording), 1);
+        assert!(fleet.client.poll().unwrap().notice.is_none());
+    }
+
+    #[test]
+    fn a_stopped_obs_stays_stopped_after_a_restart() {
+        let mut fleet = fleet(true);
+        fleet.client.execute(BackendCommand::StartObs).unwrap();
+        fleet.client.execute(BackendCommand::StopObs).unwrap();
+        fleet.crash_and_notice();
+        fleet.skip_delay();
+        fleet.client.poll().unwrap();
+        assert_eq!(fleet.starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_crash_loop_is_given_up_until_the_user_starts_again() {
+        let mut fleet = fleet(true);
+        fleet.client.execute(BackendCommand::StartObs).unwrap();
+        for _ in 0..MAX_RESTARTS {
+            fleet.crash_and_notice();
+            fleet.skip_delay();
+            fleet.client.poll().expect("restart");
+        }
+        fleet.crash_and_notice();
+        let error = fleet.client.poll().map(|_| ()).unwrap_err();
+        assert!(error.to_string().contains("keeps stopping"), "{error}");
+        assert_eq!(
+            fleet.engines.load(Ordering::SeqCst),
+            1 + MAX_RESTARTS as u64
+        );
+        fleet.client.execute(BackendCommand::StartObs).unwrap();
+        assert!(fleet.client.poll().is_ok());
+    }
+
+    #[test]
+    fn neither_an_external_engine_nor_a_shut_down_one_is_replaced() {
+        let mut external = fleet(false);
+        external.client.execute(BackendCommand::StartObs).unwrap();
+        external.crash_and_notice();
+        assert!(external.client.poll().is_err());
+        assert_eq!(external.engines.load(Ordering::SeqCst), 1);
+
+        let mut closed = fleet(true);
+        closed.client.snapshot().unwrap();
+        let _ = std::mem::replace(&mut lock(&closed.client.supervisor).link, Link::Closed);
+        assert!(closed.client.poll().is_err());
+        assert_eq!(closed.engines.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failed_first_start_is_an_error_not_a_panic() {
+        let mut client =
+            EngineClient::with_connector(true, || Err(BackendError::Runtime("no binary".into())));
+        for _ in 0..2 {
+            assert!(client
+                .snapshot()
+                .unwrap_err()
+                .to_string()
+                .contains("no binary"));
+        }
+        assert!(client.poll().is_err());
+    }
+
+    #[test]
+    fn state_pushed_by_the_engine_is_delivered_once() {
+        let (mut client, mut stub) = client_and_stub();
+        stub.send(&EngineToUi::StateChanged(BackendSnapshot {
+            streaming: true,
+            ..BackendSnapshot::default()
+        }));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let snapshot = loop {
+            if let Some(snapshot) = client.poll().unwrap().snapshot {
+                break snapshot;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(snapshot.streaming);
+        assert!(client.poll().unwrap().snapshot.is_none());
+    }
+
     /// Drives the real binary over both transports:
     /// `REVO_ENGINE_BIN=... cargo test --features obs-backend -- --ignored real_engine`
     #[test]
@@ -922,14 +1320,44 @@ mod tests {
             spawn_loopback,
         ];
         for spawn in spawners {
-            let client = EngineClient {
-                connection: Arc::new(spawn(&binary).expect("engine starts")),
-            };
+            let path = binary.clone();
+            let client = EngineClient::with_connector(true, move || spawn(&path));
             assert!(!client.snapshot().expect("snapshot").obs_running);
             let started = Instant::now();
             drop(client);
             assert!(started.elapsed() < Duration::from_secs(10));
         }
+    }
+
+    /// Kills the real engine over and over, waiting out the real delays.
+    #[test]
+    #[ignore = "requires a built revo-engine and its libraries; takes about 20 s"]
+    fn real_engine_is_replaced_until_the_restart_limit() {
+        let binary = PathBuf::from(std::env::var("REVO_ENGINE_BIN").expect("REVO_ENGINE_BIN"));
+        let mut client = EngineClient::with_connector(true, move || spawn_engine(&binary));
+        client.snapshot().expect("engine starts");
+        for restarts in 0..=MAX_RESTARTS {
+            let connection = client.connection().expect("running engine");
+            lock(&connection.child).as_mut().unwrap().kill().unwrap();
+            drop(connection);
+            // Longer than any delay, so giving up is told from being slow.
+            let killed = Instant::now();
+            let mut replaced = None;
+            while killed.elapsed() < RESTART_DELAY * 12 {
+                match client.poll() {
+                    Ok(events) if events.notice.is_some() => {
+                        replaced = Some(killed.elapsed());
+                        break;
+                    }
+                    Err(BackendError::Runtime(_)) => break,
+                    _ => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+            eprintln!("restart {}: {replaced:?}", restarts + 1);
+            assert_eq!(replaced.is_some(), restarts < MAX_RESTARTS);
+        }
+        let error = client.poll().map(|_| ()).unwrap_err();
+        assert!(error.to_string().contains("keeps stopping"), "{error}");
     }
 
     #[test]

@@ -10,7 +10,6 @@
 //! state. Selection, mute, volume, and lock flags have no libobs equivalent
 //! yet, so this adapter holds them until those features migrate.
 
-use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -265,99 +264,26 @@ impl ObsBackendRuntime {
         Ok(frame)
     }
 
-    /// Opens a persistent headless-Chromium CDP session for one browser
-    /// source, resolving its interaction settings through the runtime lock.
-    pub fn interact_open(&mut self, source_id: &str) -> Result<(), BackendError> {
+    /// Opens or reuses the source's browser session. The settings are read
+    /// here; the returned job launches the browser and may take long.
+    pub fn interact_open_job(
+        &self,
+        source_id: &str,
+    ) -> Result<impl FnOnce() -> Result<(), String> + Send + 'static, BackendError> {
         let (url, css, js, user_agent, width, height) =
             source_ops::read_interaction_source(&self.runtime, source_id)
                 .map_err(BackendError::Runtime)?;
-        crate::sources::browser_interact::ensure_session(
-            source_id,
-            &url,
-            &user_agent,
-            &css,
-            &js,
-            (width.clamp(64, 4096) as u32, height.clamp(64, 4096) as u32),
-        )
-        .map_err(BackendError::Runtime)
-    }
-
-    /// Fetches the newest browser-source frame as a data-URI string; `None`
-    /// while the session has not produced a frame yet. Blocks on the
-    /// session's screencast wait — worker threads only.
-    pub fn interact_frame(&mut self, source_id: &str) -> Result<Option<String>, BackendError> {
-        if !self.runtime.initialized {
-            return Err(BackendError::Runtime("OBS not initialized".into()));
-        }
-        let png = crate::sources::browser_interact::frame_png(source_id)
-            .map_err(BackendError::Runtime)?;
-        Ok(Some(format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(png)
-        )))
-    }
-
-    /// Forwards one typed mouse interaction to the source's CDP session.
-    pub fn interact_mouse(
-        &mut self,
-        source_id: &str,
-        kind: &str,
-        x: f64,
-        y: f64,
-        button: &str,
-        buttons: i64,
-        click_count: i64,
-        delta_x: f64,
-        delta_y: f64,
-    ) -> Result<(), BackendError> {
-        if !self.runtime.initialized {
-            return Err(BackendError::Runtime("OBS not initialized".into()));
-        }
-        crate::sources::browser_interact::dispatch_mouse(
-            source_id,
-            kind,
-            x,
-            y,
-            button,
-            buttons,
-            click_count,
-            delta_x,
-            delta_y,
-        )
-        .map_err(BackendError::Runtime)
-    }
-
-    /// Forwards one typed key interaction to the source's CDP session.
-    pub fn interact_key(
-        &mut self,
-        source_id: &str,
-        kind: &str,
-        key: &str,
-        code: &str,
-        key_code: i64,
-        text: &str,
-    ) -> Result<(), BackendError> {
-        if !self.runtime.initialized {
-            return Err(BackendError::Runtime("OBS not initialized".into()));
-        }
-        crate::sources::browser_interact::dispatch_key(source_id, kind, key, code, key_code, text)
-            .map_err(BackendError::Runtime)
-    }
-
-    /// Re-runs the session's custom CSS/JS injection.
-    pub fn interact_reapply(&mut self, source_id: &str) -> Result<(), BackendError> {
-        if !self.runtime.initialized {
-            return Err(BackendError::Runtime("OBS not initialized".into()));
-        }
-        crate::sources::browser_interact::reapply_code(source_id).map_err(BackendError::Runtime)
-    }
-
-    /// Closes the source's CDP session and its headless browser.
-    /// Fire-and-forget: errors cannot reach the UI once the window is gone.
-    pub fn interact_close(&mut self, source_id: &str) {
-        if self.runtime.initialized {
-            crate::sources::browser_interact::close_session(source_id);
-        }
+        let source_id = source_id.to_owned();
+        Ok(move || {
+            crate::sources::browser_interact::ensure_session(
+                &source_id,
+                &url,
+                &user_agent,
+                &css,
+                &js,
+                (width.clamp(64, 4096) as u32, height.clamp(64, 4096) as u32),
+            )
+        })
     }
 }
 
@@ -421,10 +347,15 @@ impl BackendRuntime for ObsBackendRuntime {
             })
             .unwrap_or_default();
 
+        use crate::runtime::output_monitor;
+        let record_state = output_monitor::state(&runtime.record_monitor, &runtime.record_failure);
+        let stream_state = output_monitor::state(&runtime.stream_monitor, &runtime.stream_failure);
         Ok(BackendSnapshot {
             obs_running: runtime.initialized,
-            recording: !runtime.output_record.is_null(),
-            streaming: !runtime.output_stream.is_null(),
+            recording: record_state.is_running(),
+            streaming: stream_state.is_running(),
+            record_state,
+            stream_state,
             studio_mode: self.studio_mode,
             realtime_refresh: self.realtime_refresh,
             preview_resolution_requests: self.preview_resolution_requests,
@@ -559,8 +490,10 @@ impl ObsBackendRuntime {
             }
             BackendCommand::StopRecording => recording::stop_recording(&mut self.runtime),
             BackendCommand::StartStreaming => {
-                let url = self.resolve_stream_url();
-                streaming::start_streaming(&mut self.runtime, url)
+                let settings = crate::settings::core::settings_get()?;
+                let target =
+                    streaming::StreamTarget::new(&settings.stream_url, &settings.stream_key)?;
+                streaming::start_streaming_to(&mut self.runtime, &target)
             }
             BackendCommand::StopStreaming => streaming::stop_streaming(&mut self.runtime),
             BackendCommand::ForcePreviewResolution => {
@@ -820,6 +753,17 @@ impl ObsBackendRuntime {
         }
     }
 
+    /// Whether an output changed state on its own since the last call.
+    pub(crate) fn poll_outputs(&mut self) -> bool {
+        let Some(messages) = crate::runtime::output_monitor::poll(&mut self.runtime) else {
+            return false;
+        };
+        if let Some(message) = messages.into_iter().last() {
+            self.last_error = Some(message);
+        }
+        true
+    }
+
     /// Writes pending scene edits once they have settled. Called between
     /// requests by the engine loop.
     pub(crate) fn autosave_if_due(&mut self) {
@@ -889,28 +833,6 @@ impl ObsBackendRuntime {
             .filter(|path| !path.trim().is_empty())
             .or_else(|| Some(revo_core::settings::default_record_path()))
             .unwrap_or_default()
-    }
-
-    fn resolve_stream_url(&mut self) -> String {
-        match crate::settings::core::settings_get() {
-            Ok(settings) => {
-                let url = settings.stream_url.trim();
-                let key = settings.stream_key.trim();
-                if key.is_empty() {
-                    settings.stream_url.clone()
-                } else if url.is_empty() {
-                    key.to_string()
-                } else if url.ends_with('/') {
-                    format!("{url}{key}")
-                } else {
-                    format!("{url}/{key}")
-                }
-            }
-            Err(error) => {
-                self.last_error = Some(error.clone());
-                String::new()
-            }
-        }
     }
 }
 

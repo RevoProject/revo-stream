@@ -520,6 +520,11 @@ impl WorkspaceState {
         {
             self.status = "Backend state synced".into();
         }
+        if let Some(text) = output_status(snapshot) {
+            self.status = text;
+        } else if self.status.starts_with("Output: ") {
+            self.status = "Backend state synced".into();
+        }
         self.settings = snapshot.settings.clone();
         self.plugins = snapshot.plugins.clone();
         self.plugin_profiles = snapshot.plugin_profiles.clone();
@@ -733,10 +738,28 @@ pub struct Workspace {
     /// Display scale measured on the last render.
     #[cfg(feature = "obs-backend")]
     preview_scale: f32,
+    #[cfg(feature = "obs-backend")]
+    engine_down: bool,
     /// Measured preview container bounds for the aspect-correct frames.
     #[cfg(feature = "obs-backend")]
     preview_container_sizes: PreviewContainerSizes,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Status line for outputs that need the user's attention. Plain activity is
+/// already visible in the header.
+fn output_status(snapshot: &BackendSnapshot) -> Option<String> {
+    use revo_core::service::OutputState;
+    let describe = |name: &str, state: &OutputState| match state {
+        OutputState::Failed(reason) => Some(format!("Output: {reason}")),
+        OutputState::Reconnecting => {
+            Some(format!("Output: {name} lost the connection, reconnecting…"))
+        }
+        OutputState::Starting => Some(format!("Output: {name} is starting…")),
+        OutputState::Idle | OutputState::Active => None,
+    };
+    describe("stream", &snapshot.stream_state)
+        .or_else(|| describe("recording", &snapshot.record_state))
 }
 
 /// Commands that must reach the engine even when its queue is full.
@@ -1151,6 +1174,8 @@ impl Workspace {
             frame_retirement: Default::default(),
             #[cfg(feature = "obs-backend")]
             preview_scale: 1.0,
+            #[cfg(feature = "obs-backend")]
+            engine_down: false,
             #[cfg(feature = "obs-backend")]
             preview_container_sizes: PreviewContainerSizes {
                 program: std::rc::Rc::new(std::cell::Cell::new(None)),
@@ -1627,6 +1652,58 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Applies one engine heartbeat; `false` while there is no engine.
+    #[cfg(feature = "obs-backend")]
+    fn apply_engine_events(
+        &mut self,
+        events: Result<crate::services::obs::EngineEvents, BackendError>,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        match events {
+            Ok(events) => {
+                self.engine_down = false;
+                if let Some(snapshot) = events.snapshot {
+                    self.apply_snapshot(snapshot, cx);
+                }
+                if let Some(notice) = events.notice {
+                    // The new engine knows nothing the old one had cached.
+                    self.source_settings_cache.clear();
+                    self.settings_warmed.clear();
+                    self.state.status = notice;
+                    cx.notify();
+                }
+                true
+            }
+            Err(error) => {
+                if !self.engine_down {
+                    self.engine_down = true;
+                    // The splash has no way out; the workspace offers a restart.
+                    self.state.booted = true;
+                    // Nothing can be live without an engine, and the last
+                    // picture must not look like a running preview.
+                    self.header.update(cx, |header, cx| {
+                        header.state.recording = false;
+                        header.state.streaming = false;
+                        cx.notify();
+                    });
+                    self.preview_frame = None;
+                    self.studio_preview_frame = None;
+                }
+                let status = match error {
+                    BackendError::Disconnected => {
+                        "The engine stopped unexpectedly; restarting…".to_string()
+                    }
+                    other => format!("Backend error: {other}"),
+                };
+                if self.state.status != status {
+                    self.state.status = status;
+                    cx.notify();
+                }
+                false
+            }
+        }
+    }
+
     /// Pixels the program preview (and the equally sized studio column) can
     /// show at the configured quality.
     #[cfg(feature = "obs-backend")]
@@ -1679,6 +1756,22 @@ impl Workspace {
                 Ok(value) => value,
                 Err(_) => return,
             };
+            let events = cx
+                .background_executor()
+                .spawn({
+                    let backend = backend.clone();
+                    async move { crate::services::obs::poll_engine(&backend) }
+                })
+                .await;
+            let up = workspace.update(cx, |workspace, cx| {
+                workspace.apply_engine_events(events, cx)
+            });
+            match up {
+                Ok(true) => {}
+                // No engine: the next tick polls again, nothing to capture.
+                Ok(false) => continue,
+                Err(_) => return,
+            }
             let backend_for_program = backend.clone();
             let program = cx
                 .background_executor()
@@ -3650,6 +3743,27 @@ impl Workspace {
                     );
                 }),
             );
+        #[cfg(feature = "obs-backend")]
+        if self.engine_down {
+            return band
+                .gap_2()
+                .text_color(self.theme.text_muted)
+                .child(SharedString::from(self.state.status.clone()))
+                .child(
+                    div()
+                        .id("restart-engine")
+                        .cursor_pointer()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(self.theme.surface_active)
+                        .text_color(self.theme.text)
+                        .child("Restart engine")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dispatch([BackendCommand::StartObs], cx);
+                        })),
+                );
+        }
         #[cfg(feature = "obs-backend")]
         {
             // Scene aspect ratio for the capture frames: the configured
