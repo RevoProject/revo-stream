@@ -1,55 +1,71 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamProtocol {
+    /// RTMP and RTMPS.
+    Rtmp,
+    Srt,
+    /// WebRTC ingest over HTTP(S); the key is a bearer token.
+    Whip,
+}
+
 /// Where a stream goes. Server and key stay separate: a key may itself contain
 /// slashes, so they cannot be recovered from a joined URL.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StreamTarget {
+    pub protocol: StreamProtocol,
     pub server: String,
     pub key: String,
 }
 
 impl StreamTarget {
     /// Builds the target from the two settings fields. With only one of them
-    /// filled in, it is a complete URL ending in the key.
+    /// filled in, it is a complete URL; for RTMP that URL ends in the key.
     pub fn new(url: &str, key: &str) -> Result<Self, String> {
         let (url, key) = (url.trim(), key.trim());
         if url.contains('\0') || key.contains('\0') {
             return Err("stream URL or key contains a NUL character".to_string());
         }
-        let target = match (url.is_empty(), key.is_empty()) {
+        let (address, key) = match (url.is_empty(), key.is_empty()) {
             (true, true) => return Err("no streaming service is configured".to_string()),
-            (false, false) => Self {
-                server: url.trim_end_matches('/').to_string(),
-                key: key.to_string(),
-            },
-            (false, true) => Self::split(url),
-            (true, false) => Self::split(key),
+            (true, false) => (key, ""),
+            _ => (url, key),
         };
-        let parsed = url::Url::parse(&target.server)
-            .map_err(|error| format!("invalid stream URL: {error}"))?;
-        if !matches!(parsed.scheme(), "rtmp" | "rtmps") {
-            return Err(format!(
-                "streaming over {}:// is not supported; use rtmp:// or rtmps://",
-                parsed.scheme()
-            ));
-        }
+        let parsed =
+            url::Url::parse(address).map_err(|error| format!("invalid stream URL: {error}"))?;
         if parsed.host_str().map_or(true, str::is_empty) {
             return Err("the stream URL has no server".to_string());
         }
-        Ok(target)
-    }
-
-    /// Splits at the last slash of the path; the query belongs to the key.
-    fn split(full: &str) -> Self {
-        let authority = full.find("://").map_or(0, |at| at + 3);
-        let path_end = full.find('?').unwrap_or(full.len());
-        match full[..path_end].rfind('/').filter(|at| *at >= authority) {
-            Some(at) => Self {
-                server: full[..at].to_string(),
-                key: full[at + 1..].to_string(),
-            },
-            None => Self {
-                server: full.to_string(),
-                key: String::new(),
-            },
+        let target = |protocol, server: &str, key: &str| Self {
+            protocol,
+            server: server.to_string(),
+            key: key.to_string(),
+        };
+        match parsed.scheme() {
+            "rtmp" | "rtmps" if key.is_empty() => {
+                let (server, key) = split_rtmp(address);
+                Ok(target(StreamProtocol::Rtmp, server, key))
+            }
+            "rtmp" | "rtmps" => {
+                let server = address.trim_end_matches('/');
+                Ok(target(StreamProtocol::Rtmp, server, key))
+            }
+            // The key is the stream id. libobs passes it on verbatim, while one
+            // put into the URL would not be percent-decoded.
+            "srt" => {
+                if parsed.port().is_none() {
+                    return Err("an SRT URL needs a port, e.g. srt://host:9000".to_string());
+                }
+                if !key.is_empty() && parsed.query_pairs().any(|(name, _)| name == "streamid") {
+                    return Err(
+                        "the SRT URL already has a streamid; clear the stream key".to_string()
+                    );
+                }
+                Ok(target(StreamProtocol::Srt, address, key))
+            }
+            "http" | "https" => Ok(target(StreamProtocol::Whip, address, key)),
+            other => Err(format!(
+                "streaming over {other}:// is not supported; use rtmp://, rtmps://, srt://, \
+                 or an http(s):// WHIP address"
+            )),
         }
     }
 
@@ -60,6 +76,16 @@ impl StreamTarget {
         } else {
             format!("{}/{}", self.server, self.key)
         }
+    }
+}
+
+/// Splits at the last slash of the path; the query belongs to the key.
+fn split_rtmp(full: &str) -> (&str, &str) {
+    let authority = full.find("://").map_or(0, |at| at + 3);
+    let path_end = full.find('?').unwrap_or(full.len());
+    match full[..path_end].rfind('/').filter(|at| *at >= authority) {
+        Some(at) => (&full[..at], &full[at + 1..]),
+        None => (full, ""),
     }
 }
 
@@ -86,14 +112,14 @@ pub fn start_streaming_to(
         let mut service = std::ptr::null_mut();
         let mut video_encoder = std::ptr::null_mut();
         let mut audio_encoder = std::ptr::null_mut();
-        let output = super::encoders::create_rtmp_stream_output(
+        let output = super::encoders::create_service_stream_output(
             target,
             &mut service,
             &mut video_encoder,
             &mut audio_encoder,
             preference,
-        );
-        let output = if output.is_null() {
+        )?;
+        let output = if output.is_null() && target.protocol == StreamProtocol::Rtmp {
             super::encoders::create_ffmpeg_stream_output(&target.full_url())
         } else {
             output
@@ -170,29 +196,52 @@ pub fn stop_streaming(runtime: &mut crate::ObsRuntime) -> Result<String, String>
 
 #[cfg(test)]
 mod tests {
-    use super::StreamTarget;
+    use super::{StreamProtocol, StreamTarget};
 
-    fn target(url: &str, key: &str) -> (String, String) {
+    fn target(url: &str, key: &str) -> (StreamProtocol, String, String) {
         let target = StreamTarget::new(url, key).unwrap();
-        (target.server, target.key)
+        (target.protocol, target.server, target.key)
     }
 
     #[test]
-    fn keys_with_slashes_and_queries_stay_whole() {
+    fn rtmp_keys_with_slashes_and_queries_stay_whole() {
+        let rtmp = |server: &str, key: &str| (StreamProtocol::Rtmp, server.into(), key.into());
         let app = "rtmp://host/app";
-        assert_eq!(
-            target("rtmp://host/app/", "a/b/c"),
-            (app.into(), "a/b/c".into())
-        );
+        assert_eq!(target("rtmp://host/app/", "a/b/c"), rtmp(app, "a/b/c"));
         for (url, key) in [
             ("rtmp://host/app/k?x=a/b", ""),
             ("", "rtmp://host/app/k?x=a/b"),
         ] {
-            assert_eq!(target(url, key), (app.into(), "k?x=a/b".into()));
+            assert_eq!(target(url, key), rtmp(app, "k?x=a/b"));
         }
-        assert_eq!(target("rtmp://host", ""), ("rtmp://host".into(), "".into()));
+        assert_eq!(target("rtmps://host", ""), rtmp("rtmps://host", ""));
         let joined = StreamTarget::new(app, "a/b").unwrap().full_url();
         assert_eq!(joined, "rtmp://host/app/a/b");
+    }
+
+    #[test]
+    fn srt_keys_are_passed_on_verbatim() {
+        let srt = |server: &str, key: &str| (StreamProtocol::Srt, server.into(), key.into());
+        assert_eq!(target("srt://host:9000", ""), srt("srt://host:9000", ""));
+        assert_eq!(
+            target("srt://host:9000?latency=200", "publish:a/b&c"),
+            srt("srt://host:9000?latency=200", "publish:a/b&c")
+        );
+        let given = "srt://host:9000?streamid=x";
+        assert_eq!(target("", given), srt(given, ""));
+    }
+
+    #[test]
+    fn web_addresses_are_whip_with_the_key_as_token() {
+        let url = "https://host/app/whip";
+        assert_eq!(
+            target(url, "token"),
+            (StreamProtocol::Whip, url.into(), "token".into())
+        );
+        assert_eq!(
+            target("", url),
+            (StreamProtocol::Whip, url.into(), "".into())
+        );
     }
 
     #[test]
@@ -200,8 +249,9 @@ mod tests {
         for (url, key, reason) in [
             ("", "", "no streaming service"),
             ("", "just-a-key", "invalid stream URL"),
-            ("https://host/live", "k", "not supported"),
-            ("srt://host:9000", "k", "not supported"),
+            ("ftp://host/live", "k", "not supported"),
+            ("srt://host", "k", "needs a port"),
+            ("srt://host:1?streamid=a", "k", "already has a streamid"),
             ("rtmp://host/a\0b", "", "NUL"),
         ] {
             let error = StreamTarget::new(url, key).unwrap_err();

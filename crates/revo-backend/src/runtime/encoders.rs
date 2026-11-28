@@ -253,13 +253,16 @@ pub fn create_x264_encoder() -> *mut revo_lib::obs::obs_encoder {
 }
 
 pub fn create_audio_encoder() -> *mut revo_lib::obs::obs_encoder {
+    create_audio_encoder_with(c"ffmpeg_aac")
+}
+
+fn create_audio_encoder_with(id: &std::ffi::CStr) -> *mut revo_lib::obs::obs_encoder {
     unsafe {
         let settings = revo_lib::obs::obs_data_create();
         if !settings.is_null() {
             let key = std::ffi::CString::new("bitrate").unwrap();
             revo_lib::obs::obs_data_set_int(settings, key.as_ptr(), 160);
         }
-        let id = std::ffi::CString::new("ffmpeg_aac").unwrap();
         let name = std::ffi::CString::new("revo_audio").unwrap();
         let enc = revo_lib::obs::obs_audio_encoder_create(
             id.as_ptr(),
@@ -426,56 +429,90 @@ pub fn create_ffmpeg_stream_output(rtmp_url: &str) -> *mut revo_lib::obs::obs_ou
     }
 }
 
-pub fn create_rtmp_stream_output(
+/// Whether a module registered this output type. `obs_output_create` cannot be
+/// asked: it returns an unusable placeholder for unknown types.
+fn output_id_available(id: &str) -> bool {
+    let mut index = 0;
+    let mut current: *const std::os::raw::c_char = std::ptr::null();
+    // SAFETY: libobs fills `current` with a string it owns while returning true.
+    unsafe {
+        while revo_lib::obs::obs_enum_output_types(index, &mut current) {
+            if !current.is_null() && std::ffi::CStr::from_ptr(current).to_bytes() == id.as_bytes() {
+                return true;
+            }
+            index += 1;
+        }
+    }
+    false
+}
+
+/// Creates the service output for `target`. Null when it could not be created;
+/// `Err` when this build has no module for the protocol.
+pub fn create_service_stream_output(
     target: &super::streaming::StreamTarget,
     out_service: &mut *mut revo_lib::obs::obs_service,
     out_video_encoder: &mut *mut revo_lib::obs::obs_encoder,
     out_audio_encoder: &mut *mut revo_lib::obs::obs_encoder,
     preference: crate::VideoEncoderPreference,
-) -> *mut revo_lib::obs::obs_output {
+) -> Result<*mut revo_lib::obs::obs_output, String> {
+    use super::streaming::StreamProtocol;
+    let (output_id, service_id, key_name) = match target.protocol {
+        StreamProtocol::Rtmp => ("rtmp_output", "rtmp_custom", "key"),
+        StreamProtocol::Srt => ("ffmpeg_mpegts_muxer", "rtmp_custom", "key"),
+        StreamProtocol::Whip => ("whip_output", "whip_custom", "bearer_token"),
+    };
+    if !output_id_available(output_id) {
+        return match target.protocol {
+            StreamProtocol::Rtmp => Ok(std::ptr::null_mut()),
+            StreamProtocol::Srt => Err("this build of OBS has no SRT support".to_string()),
+            StreamProtocol::Whip => {
+                Err("this build of OBS has no WHIP support (obs-webrtc module)".to_string())
+            }
+        };
+    }
+    let whip = target.protocol == StreamProtocol::Whip;
+    // SAFETY: plain libobs object creation; every path releases what it made.
     unsafe {
-        let (server, key) = (&target.server, &target.key);
         let settings = revo_lib::obs::obs_data_create();
         if settings.is_null() {
-            return std::ptr::null_mut();
+            return Ok(std::ptr::null_mut());
         }
-
-        let server_key = std::ffi::CString::new("server").unwrap();
-        let server_val = crate::utils::cstr::lossy(server);
-        revo_lib::obs::obs_data_set_string(settings, server_key.as_ptr(), server_val.as_ptr());
-
-        let key_key = std::ffi::CString::new("key").unwrap();
-        let key_val = crate::utils::cstr::lossy(key);
-        revo_lib::obs::obs_data_set_string(settings, key_key.as_ptr(), key_val.as_ptr());
-
-        let service_id = std::ffi::CString::new("rtmp_custom").unwrap();
-        let service_name = std::ffi::CString::new("revo_service").unwrap();
+        for (name, value) in [("server", &target.server), (key_name, &target.key)] {
+            let name = crate::utils::cstr::lossy(name);
+            let value = crate::utils::cstr::lossy(value);
+            revo_lib::obs::obs_data_set_string(settings, name.as_ptr(), value.as_ptr());
+        }
+        let service_id = crate::utils::cstr::lossy(service_id);
         let service = revo_lib::obs::obs_service_create(
             service_id.as_ptr(),
-            service_name.as_ptr(),
+            c"revo_service".as_ptr(),
             settings,
             std::ptr::null_mut(),
         );
         revo_lib::obs::obs_data_release(settings);
         if service.is_null() {
-            return std::ptr::null_mut();
+            return Ok(std::ptr::null_mut());
         }
 
-        let output_id = std::ffi::CString::new("rtmp_output").unwrap();
-        let output_name = std::ffi::CString::new("revo_stream").unwrap();
+        let output_id = crate::utils::cstr::lossy(output_id);
         let output = revo_lib::obs::obs_output_create(
             output_id.as_ptr(),
-            output_name.as_ptr(),
+            c"revo_stream".as_ptr(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         );
         if output.is_null() {
             revo_lib::obs::obs_service_release(service);
-            return std::ptr::null_mut();
+            return Ok(std::ptr::null_mut());
         }
 
         let video_encoder = create_video_encoder(preference);
-        let audio_encoder = create_audio_encoder();
+        // WebRTC carries Opus; everything else AAC.
+        let audio_encoder = if whip {
+            create_audio_encoder_with(c"ffmpeg_opus")
+        } else {
+            create_audio_encoder()
+        };
         if video_encoder.is_null() || audio_encoder.is_null() {
             if !video_encoder.is_null() {
                 revo_lib::obs::obs_encoder_release(video_encoder);
@@ -485,7 +522,16 @@ pub fn create_rtmp_stream_output(
             }
             revo_lib::obs::obs_output_release(output);
             revo_lib::obs::obs_service_release(service);
-            return std::ptr::null_mut();
+            return Ok(std::ptr::null_mut());
+        }
+        if whip {
+            // Browsers cannot decode B-frames over WebRTC, and late viewers
+            // need the headers repeated.
+            let overrides = revo_lib::obs::obs_data_create();
+            revo_lib::obs::obs_data_set_int(overrides, c"bf".as_ptr(), 0);
+            revo_lib::obs::obs_data_set_bool(overrides, c"repeat_headers".as_ptr(), true);
+            revo_lib::obs::obs_encoder_update(video_encoder, overrides);
+            revo_lib::obs::obs_data_release(overrides);
         }
 
         revo_lib::obs::obs_encoder_set_video(video_encoder, revo_lib::obs::obs_get_video());
@@ -497,8 +543,7 @@ pub fn create_rtmp_stream_output(
         *out_service = service;
         *out_video_encoder = video_encoder;
         *out_audio_encoder = audio_encoder;
-
-        output
+        Ok(output)
     }
 }
 

@@ -453,11 +453,11 @@ pub fn validate_url(value: &str) -> Result<(), String> {
 /// Validates the streaming server URL; empty is allowed (unset).
 pub fn validate_stream_url(value: &str) -> Result<(), String> {
     let lower = value.trim().to_ascii_lowercase();
-    let known = ["rtmp://", "rtmps://", "http://", "https://"];
+    let known = ["rtmp://", "rtmps://", "srt://", "http://", "https://"];
     if lower.is_empty() || known.iter().any(|scheme| lower.starts_with(scheme)) {
         Ok(())
     } else {
-        Err("stream URL must start with rtmp://, rtmps://, http://, or https://".into())
+        Err("stream URL must start with rtmp://, rtmps://, srt://, or http(s):// for WHIP".into())
     }
 }
 
@@ -493,11 +493,13 @@ mod tests {
     }
 
     #[test]
-    fn every_service_preset_can_be_saved() {
+    fn every_service_preset_and_protocol_can_be_saved() {
         for url in [
             "rtmp://live.twitch.tv/live",
             "rtmp://a.rtmp.youtube.com/live2",
             "rtmps://live-api-s.facebook.com:441/rtmp",
+            "srt://example:9000",
+            "https://example/app/whip",
         ] {
             let mut state = draft();
             state.set_field_text(TextField::StreamUrl, url.into());
@@ -623,7 +625,7 @@ mod tests {
         let issues = state.validation_errors();
         assert_eq!(issues.len(), 2);
         assert_eq!(issues[0].section, SettingsSection::Broadcast);
-        assert!(issues[0].message.contains("http://"));
+        assert!(issues[0].message.contains("rtmp://"));
         assert_eq!(issues[1].section, SettingsSection::Video);
         assert!(issues[1].message.contains("WIDTHxHEIGHT"));
         assert_eq!(state.commit().unwrap_err(), issues[0].message);
