@@ -65,7 +65,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   uszkodzony plik przenieść do `.corrupt-<czas>` i powiadomić użytkownika. Zapisywać tylko przy zmianie.
 - **Dotyczy też:** profili pluginów, kolekcji scen, motywów, `global.ini`.
 
-### STAB-04 (P0) [K] Stan LIVE/REC to „wskaźnik niepusty"
+### STAB-04 (P0) [K] Stan LIVE/REC to „wskaźnik niepusty" — PATCHED
+- **PATCHED:** stan z sygnałów libobs (Starting/Active/Reconnecting/Failed) wypychany do UI. Sprawdzone z prawdziwym serwerem RTMP: odmowa, zerwanie, powrót, stop w trakcie wznawiania. Pełny dysk niesprawdzony.
 - **Gdzie:** `backend/obs_service.rs:377-378`
 - **Problem:** snapshot nie sprawdza `obs_output_active`. Po zerwaniu RTMP lub zapełnieniu dysku UI nadal
   pokaże aktywność, a ponowny start zwróci „already active" (`streaming.rs:5`, `recording.rs:5`).
@@ -86,7 +87,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Naprawa:** zwracać `Result`, a literały zamienić na `c"..."`. Przejrzeć pozostałe `unwrap` w `encoders.rs`
   (64 trafienia `unwrap/expect/panic!`, w większości stałe literały) i `helpers.rs`.
 
-### STAB-07 (P1) [K] Awaria silnika jest nieodwracalna w danej sesji
+### STAB-07 (P1) [K] Awaria silnika jest nieodwracalna w danej sesji — PATCHED
+- **PATCHED:** automatyczny restart (1, 2, 4 s; maks. 3 na 5 min) z odtworzeniem scen, bez wznawiania nagrania i streamu; potem przycisk „Restart engine". Panika żądania nie kończy usługi. Sprawdzone przez `kill -9` prawdziwego silnika. Nie objęte: wykrywanie zawieszonego (żyjącego) silnika i tryb awaryjny bez wtyczek. W jednej próbie z oknem silnik wstał po wyczerpaniu limitu; test bez okna tego nie odtworzył, a jedyną drogą w kodzie jest przycisk, więc prawdopodobnie było to kliknięcie.
 - **Gdzie:** `gpui/services/mod.rs:104-108`, `core/service.rs:603-625`
 - **Problem:** błąd startu to `expect` w workerze, więc kolejne wywołania dostają tylko `Disconnected` (komentarz
   o zachowaniu komunikatu jest nieprawdziwy). Brak supervisora i reconnectu; jedna panika kończy worker.
@@ -140,7 +142,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   GPUI wymaga potwierdzenia w działaniu [W].
 - **Naprawa:** autozapis w silniku z debounce, atomowy, z rotacją kopii, i odtwarzanie przy `StartObs`.
 
-### STAB-15 (P1) [K] Sesje przeglądarki blokują cały silnik
+### STAB-15 (P1) [K] Sesje przeglądarki blokują cały silnik — PATCHED
+- **PATCHED:** osobny wątek przeglądarki, mapa sesji nie jest trzymana podczas I/O, zamknięcie czeka maks. 2 s. Przy zawieszonej stronie najgorsza odpowiedź silnika 0,06 s, zamknięcie 0,3 s. Nie objęte: aktor na sesję (wątek jest wspólny) i `sleep` po nawigacji.
 - **Gdzie:** `backend/sources/browser_interact.rs:132-204,590-731`
 - **Problem:** globalny mutex mapy jest trzymany podczas RPC (do 15 s) i `sleep(900 ms)`. `touch` z wątku IPC czeka
   na ten sam mutex. `close_session` może blokować do 15 s.
@@ -175,7 +178,8 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
   `SetActivePluginProfile` nie wywołuje trwałego `plugin_profile_set_active`; blokady są tylko w pamięci.
 - **Naprawa:** czytać głośność i mute z libobs, zmieniać stan po sukcesie, utrwalać resztę.
 
-### STAB-21 (P2) [K] Błędny fallback FFmpeg i retry streamu
+### STAB-21 (P2) [K] Błędny fallback FFmpeg i retry streamu — PATCHED
+- **PATCHED:** serwer i klucz osobno, klucz z `/` działa (sprawdzone), tylko `rtmp(s)`, kontener wynika z rozszerzenia (MKV sprawdzony). SRT jest odrzucane z komunikatem.
 - **Gdzie:** `backend/runtime/streaming.rs:21-25,52-81`, `encoders.rs:335-340,512`
 - **Problem:** fallback wymusza protokół `rtmp` także dla innych schematów, a `split_rtmp_url` dzieli po ostatnim `/`
   (klucz zawierający `/` zostanie źle rozdzielony). Nagrywanie ustawia format `mp4` niezależnie od rozszerzenia.
@@ -207,6 +211,12 @@ Skróty ścieżek: `backend/` = `crates/revo-backend/src/`, `core/` = `crates/re
 - **Problem:** znalezione w serii 3. `gs_ortho` używało rozmiaru wyjścia, więc miniatury scen i podgląd studio
   pokazywały lewy górny fragment sceny zamiast całości.
 - **PATCHED:** rzutowanie w rozmiarze źródła, z zachowaniem proporcji. Potwierdzone pomiarem pikseli przed i po.
+
+### STAB-27 (P0) [K] Adresu `rtmp://` nie dało się zapisać w ustawieniach — PATCHED
+- **Gdzie:** `gpui/components/modal/settings_state.rs` (`validate_url` użyte dla `stream_url`)
+- **Problem:** znalezione w serii 4. Walidator przyjmował tylko `http(s)://`, więc presety Twitch, YouTube i Facebook
+  blokowały zapis ustawień.
+- **PATCHED:** osobny `validate_stream_url` i test zapisu każdego presetu.
 
 ---
 
