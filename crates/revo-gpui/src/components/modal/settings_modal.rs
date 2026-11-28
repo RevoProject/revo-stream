@@ -2226,6 +2226,77 @@ impl SettingsModal {
         }
     }
 
+    /// Drops the unsaved edits the prompt asked about.
+    fn discard_edits(&mut self, cx: &mut Context<Self>) {
+        self.discard_confirm = false;
+        self.draft.cancel();
+        cx.emit(SettingsEvent::Cancelled);
+    }
+
+    /// Asks before unsaved edits are dropped. Covers the form, so nothing below
+    /// can be changed meanwhile.
+    fn discard_prompt(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .child(label)
+        };
+        div()
+            .id("settings-discard-layer")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::rgba(0x00000099))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .max_w(px(360.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border_strong)
+                    .bg(theme.surface)
+                    .text_color(theme.text)
+                    .child(div().text_size(px(14.)).child("Discard unsaved changes?"))
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .text_size(px(12.))
+                            .child("Your edits in Settings have not been saved."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                button("settings-keep-editing", "Keep editing")
+                                    .bg(theme.surface_active)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.discard_confirm = false;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                button("settings-discard", "Discard")
+                                    .bg(theme.danger)
+                                    .text_color(theme.text_strong)
+                                    .on_click(cx.listener(|this, _, _, cx| this.discard_edits(cx))),
+                            ),
+                    ),
+            )
+    }
+
     /// Shared Cancel/Escape path (plan §13.2): a dirty draft asks before its
     /// edits are dropped, a clean one closes immediately.
     fn request_cancel(&mut self, cx: &mut Context<Self>) {
@@ -2461,9 +2532,7 @@ impl Render for SettingsModal {
                             .rounded_md()
                             .bg(theme.surface_active)
                             .text_color(theme.text)
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(SettingsEvent::Cancelled);
-                            }))
+                            .on_click(cx.listener(|this, _, _, cx| this.request_cancel(cx)))
                             .child("Cancel"),
                     )
                     .child(
@@ -2506,6 +2575,10 @@ impl Render for SettingsModal {
                 } else {
                     this.request_cancel(cx);
                 }
+                return;
+            }
+            // The prompt owns the keyboard: typing must not reach the form.
+            if this.discard_confirm {
                 return;
             }
             if keystroke.key == "tab"
@@ -2583,6 +2656,9 @@ impl Render for SettingsModal {
                     .child(modal),
             );
         }
+        if self.discard_confirm {
+            root = root.child(self.discard_prompt(cx));
+        }
         root
     }
 }
@@ -2639,6 +2715,47 @@ mod tests {
             );
             cx.notify();
         });
+    }
+
+    #[gpui::test]
+    fn cancelling_asks_before_dropping_edits(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|_, cx| {
+            SettingsModal::new(
+                revo_core::settings::default_settings(),
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        let mut events = cx.events(&entity);
+        cx.update(|window, cx| {
+            entity.update(cx, |modal, cx| {
+                modal
+                    .draft
+                    .set_field_text(TextField::StreamUrl, "rtmp://host/app".into());
+                modal.focused_field = Some(TextField::StreamUrl);
+                modal.field_focus.focus(window);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        entity.update(cx, |modal, _| assert!(modal.discard_confirm));
+        // Nothing typed under the prompt reaches the form, and Escape returns.
+        cx.simulate_keystrokes("x escape");
+        entity.update(cx, |modal, _| {
+            assert!(!modal.discard_confirm);
+            assert_eq!(modal.draft.settings().stream_url, "rtmp://host/app");
+        });
+        assert!(events.try_recv().is_err(), "nothing was closed");
+        entity.update(cx, |modal, cx| {
+            modal.request_cancel(cx);
+            modal.discard_edits(cx);
+            assert!(!modal.draft.is_dirty());
+        });
+        assert!(matches!(events.try_recv(), Ok(SettingsEvent::Cancelled)));
+        // A clean draft closes without asking.
+        entity.update(cx, |modal, cx| modal.request_cancel(cx));
+        assert!(matches!(events.try_recv(), Ok(SettingsEvent::Cancelled)));
     }
 
     #[gpui::test]
