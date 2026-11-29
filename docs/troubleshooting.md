@@ -23,7 +23,6 @@ elsewhere.
 **Fix:** run `bash scripts/nix/stage-obs-root.sh`, or just enter `shell.nix` again.
 
 ## Windows: obs.dll not found
-**Known:** Windows is partially supported.
 **Check:**
 - `launch.cmd` in the package.
 - Runtime paths (`revo-root`).

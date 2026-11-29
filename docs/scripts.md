@@ -110,9 +110,6 @@ cargo build --release --bin revo-engine --manifest-path crates/revo-backend/Carg
   loopback endpoint, connect, and verify the boot snapshot. The UI is not
   started because it needs a GPU-backed desktop session.
 
-Windows is partially supported: the GPUI interface runs, but core libobs
-functionality may not work.
-
 ## macOS packaging (`scripts/macos/`)
 
 - `populate-revo-root.sh` — stage the OBS runtime and RevoStream data into

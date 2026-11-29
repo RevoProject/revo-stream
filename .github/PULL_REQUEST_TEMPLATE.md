@@ -26,7 +26,7 @@ Closes #
 ## 🖥️ Platforms tested
 
 - [ ] Linux
-- [ ] Windows (partially supported)
+- [ ] Windows
 - [ ] macOS (experimental)
 - [ ] Mock backend
 - [ ] Real engine (`--features obs-backend -- --obs`)

@@ -19,7 +19,7 @@ There is no root Cargo workspace. Build each crate by manifest path. Node.js,
 
 - [Linux (supported)](#linux-supported)
 - [NixOS](#nixos)
-- [Windows (partially supported)](#windows-partially-supported)
+- [Windows](#windows)
 - [macOS (experimental)](#macos-experimental)
 - [Legacy Tauri/Svelte path](#legacy-taurisvelte-path)
 - [OBS bootstrapper (if needed)](#obs-bootstrapper-if-needed)
@@ -153,12 +153,7 @@ linked from the Nix store) on every entry through `stage-obs-root.sh`, so an
 updated OBS is picked up by itself. Both plugin layouts are known:
 `lib/obs-plugins` up to OBS 32 and `lib/obs-modules/core` since OBS 33.
 
-## Windows (partially supported)
-
-> [!WARNING]
-> The GPUI interface runs on Windows, but core functionality (libobs engine,
-> capture, recording, and streaming) may not work. Use Windows builds for
-> development and testing only.
+## Windows
 
 Windows uses a loopback TCP endpoint instead of a Unix socket. The engine
 reports its endpoint through its stdout pipe and only accepts the UI that gave

@@ -5,6 +5,7 @@
 ![OBS/libobs](https://img.shields.io/badge/OBS-libobs-302E31?style=for-the-badge)
 
 ![Linux](https://img.shields.io/badge/Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)
+![Windows](https://img.shields.io/badge/Windows-0078D6?style=for-the-badge)
 ![License](https://img.shields.io/github/license/revoproject/revo-stream?style=for-the-badge)
 
 Desktop application for streamers and live production teams — build scenes,
@@ -18,9 +19,7 @@ retained only as a compatibility and behavioral-parity reference while the
 GPUI migration completes.
 
 > [!WARNING]
-> RevoStream is officially supported on Linux.
-> Windows is **partially supported**: the GPUI interface runs, but core
-> functionality (libobs engine, capture, recording, and streaming) may not work.
+> RevoStream is officially supported on Linux and Windows.
 > macOS can be run in experimental/dev mode — see
 > [docs/building.md](docs/building.md).
 
@@ -161,7 +160,7 @@ Human-friendly docs for new contributors and testers:
 | Engine | Rust + OBS/libobs via `revo-lib` (`crates/revo-backend`, `revo-engine` binary) |
 | UI ↔ engine | Length-prefixed JSON over a Unix socket or loopback TCP, with newest-wins preview frames |
 | Legacy compatibility | Tauri 2 + Svelte 5/SvelteKit (frozen reference, not compiled; removed at final cutover) |
-| Packaging | Linux: tar.gz, `.run`, DEB, RPM, AppImage · Windows: ZIP, NSIS, MSI · macOS: `.app`, DMG (Windows/macOS experimental) |
+| Packaging | Linux: tar.gz, `.run`, DEB, RPM, AppImage · Windows: ZIP, NSIS, MSI · macOS: `.app`, DMG (macOS experimental) |
 
 ### Repository layout
 

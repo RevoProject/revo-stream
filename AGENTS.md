@@ -107,10 +107,9 @@
 - Migration specification and dependency analysis: `MIGRATIONS.md`. Its
   original single-process target is superseded by the engine-process split
   described here and implemented in the code.
-- Supported production platform is Linux. Windows is partially supported: the
-  GPUI interface runs, but core functionality (libobs engine, capture,
-  recording, and streaming) may not work. macOS remains experimental. Both have
-  active release/runtime tooling.
+- Supported production platforms are Linux and Windows (working as of
+  `0.5.0-pre3`). macOS remains experimental. All three have active
+  release/runtime tooling.
 
 The GPUI application has not replaced the Tauri application yet. The Tauri/Svelte
 path is frozen: it is read as the parity reference, need not compile, and changes
