@@ -35,7 +35,7 @@ use crate::{
         modal::{
             AddSceneEvent, AddSceneModal, AddSourceEvent, AddSourceModal, PluginsEvent,
             PluginsModal, SettingsEvent, SettingsModal, SourcePropertiesEvent,
-            SourcePropertiesModal,
+            SourcePropertiesModal, TemplatesEvent, TemplatesModal,
         },
         modal_shell::{
             action_button, modal_card, modal_shell_with_body, ButtonKind, ModalConfig, ModalSize,
@@ -407,7 +407,7 @@ impl WorkspaceState {
                 return None;
             }
             ComponentEvent::OpenTemplates => {
-                self.status = "Templates: ready-made scene layouts are on the way".into();
+                self.active_modal = ActiveModal::Templates;
                 return None;
             }
             ComponentEvent::OpenGraphicPlanner => {
@@ -740,6 +740,9 @@ pub struct Workspace {
     pub dropdown_picker: Entity<DropdownPickerPopup>,
     pub settings_modal: Option<Entity<SettingsModal>>,
     pub plugins_modal: Option<Entity<PluginsModal>>,
+    pub templates_modal: Option<Entity<TemplatesModal>>,
+    /// Files to open once the engine is up.
+    waiting_files: Vec<std::path::PathBuf>,
     pub add_scene_modal: Option<Entity<AddSceneModal>>,
     pub add_source_modal: Option<Entity<AddSourceModal>>,
     pub quick_action_modal: Option<Entity<QuickActionModal>>,
@@ -1196,6 +1199,8 @@ impl Workspace {
             dropdown_picker,
             settings_modal: None,
             plugins_modal: None,
+            templates_modal: None,
+            waiting_files: Vec::new(),
             add_scene_modal: None,
             add_source_modal: None,
             quick_action_modal: None,
@@ -1415,6 +1420,14 @@ impl Workspace {
         if !first && snapshot.imported_theme.0 > self.last_snapshot.imported_theme.0 {
             self.theme_installed(&snapshot.imported_theme.1, &snapshot, cx);
         }
+        if snapshot.imported_template.0 > self.last_snapshot.imported_template.0 {
+            if let Some(modal) = &self.templates_modal {
+                modal.update(cx, |modal, cx| {
+                    modal.imported(snapshot.imported_template.1.clone());
+                    cx.notify();
+                });
+            }
+        }
         self.warm_source_settings(&snapshot, cx);
         self.resolve_pending_source(&snapshot, cx);
         self.apply_theme_style(&snapshot, cx);
@@ -1434,6 +1447,10 @@ impl Workspace {
             });
         }
         self.last_snapshot = snapshot;
+        // What has to wait longer puts itself back.
+        for path in std::mem::take(&mut self.waiting_files) {
+            self.open_file(path, cx);
+        }
         cx.notify();
     }
 
@@ -1858,6 +1875,9 @@ impl Workspace {
         if let Some(modal) = &self.plugins_modal {
             seed!(modal);
         }
+        if let Some(modal) = &self.templates_modal {
+            seed!(modal);
+        }
         if let Some(modal) = &self.add_scene_modal {
             seed!(modal);
         }
@@ -2039,6 +2059,91 @@ impl Workspace {
         }
     }
 
+    fn open_templates_modal(&mut self, cx: &mut Context<'_, Self>) {
+        let offer = crate::components::modal::Offer {
+            scenes: self.last_snapshot.scenes.clone(),
+            sources: self
+                .last_snapshot
+                .source_items
+                .iter()
+                .rev()
+                .map(|item| (item.id.clone(), item.name.clone(), item.source_type.clone()))
+                .collect(),
+        };
+        let (backend, theme) = (self.backend.clone(), self.theme);
+        let entity = cx.new(|cx| TemplatesModal::new(backend, offer, theme, cx));
+        let subscription = cx.subscribe(&entity, |this, _, event, cx| match event {
+            TemplatesEvent::Import(template) => {
+                this.dispatch([BackendCommand::ImportTemplate(template.clone())], cx);
+            }
+            TemplatesEvent::Failed(reason) => {
+                this.output_errors.push(OutputError {
+                    title: "Template",
+                    stream: None,
+                    reason: reason.clone(),
+                });
+                cx.notify();
+            }
+            TemplatesEvent::Close => this.close_templates_modal(cx),
+        });
+        self._subscriptions.push(subscription);
+        self.templates_modal = Some(entity);
+    }
+
+    fn close_templates_modal(&mut self, cx: &mut Context<'_, Self>) {
+        self.templates_modal = None;
+        if self.state.active_modal == ActiveModal::Templates {
+            self.state.close_modal();
+            cx.notify();
+        }
+    }
+
+    /// Opens a file that was dropped on the window, or opened with RevoStream.
+    pub fn open_file(&mut self, path: std::path::PathBuf, cx: &mut Context<'_, Self>) {
+        let template = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("revotemplate"));
+        if !crate::services::instance::is_ours(&path) {
+            self.output_errors.push(OutputError {
+                title: "The file was not opened",
+                stream: None,
+                reason: "RevoStream opens .revotemplate and .revotheme files".into(),
+            });
+            cx.notify();
+            return;
+        }
+        // What a template needs is only known once OBS runs.
+        if !self.state.booted || (template && !self.last_snapshot.obs_running) {
+            self.waiting_files.push(path);
+            return;
+        }
+        if !template {
+            let path = path.to_string_lossy().into_owned();
+            self.dispatch([BackendCommand::ImportTheme { path }], cx);
+            return;
+        }
+        if !matches!(
+            self.state.active_modal,
+            ActiveModal::None | ActiveModal::Templates
+        ) {
+            self.output_errors.push(OutputError {
+                title: "The template was not opened",
+                stream: None,
+                reason: "Close the dialog that is open first".into(),
+            });
+            cx.notify();
+            return;
+        }
+        self.state.active_modal = ActiveModal::Templates;
+        if self.templates_modal.is_none() {
+            self.open_templates_modal(cx);
+        }
+        if let Some(modal) = self.templates_modal.clone() {
+            modal.update(cx, |modal, cx| modal.open(path, cx));
+        }
+        cx.notify();
+    }
+
     /// Selects a theme that was just installed: in Settings where they are
     /// open, otherwise at once.
     fn theme_installed(
@@ -2080,8 +2185,15 @@ impl Workspace {
             BackendCommand::StartRecording => "Recording failed",
             BackendCommand::ImportTheme { .. } => "The theme was not installed",
             BackendCommand::RemoveTheme(_) => "The theme was not removed",
+            BackendCommand::ImportTemplate(_) => "The template was not imported",
             _ => return,
         };
+        if let (BackendCommand::ImportTemplate(_), Some(modal)) = (command, &self.templates_modal) {
+            modal.update(cx, |modal, cx| {
+                modal.import_failed();
+                cx.notify();
+            });
+        }
         let reason = match error {
             BackendError::Runtime(message) => message.clone(),
             other => other.to_string(),
@@ -2824,6 +2936,9 @@ impl Workspace {
         }
         if self.state.active_modal == ActiveModal::Plugins && self.plugins_modal.is_none() {
             self.open_plugins_modal(cx);
+        }
+        if self.state.active_modal == ActiveModal::Templates && self.templates_modal.is_none() {
+            self.open_templates_modal(cx);
         }
         if self.state.active_modal == ActiveModal::AddScene && self.add_scene_modal.is_none() {
             self.open_add_scene_modal(cx);
@@ -4159,7 +4274,8 @@ impl Workspace {
                 self.state.close_modal();
                 cx.notify();
             }
-            ActiveModal::History | ActiveModal::Templates | ActiveModal::SourceEditor(_) => {
+            ActiveModal::Templates => self.close_templates_modal(cx),
+            ActiveModal::History | ActiveModal::SourceEditor(_) => {
                 self.state.close_modal();
                 cx.notify();
             }
@@ -4902,42 +5018,8 @@ impl Workspace {
                 ))
             }
             ActiveModal::Templates => {
-                // Mirrors the Svelte "Templates availability" dialog.
-                let footer = div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .p_3()
-                    .child(
-                        div()
-                            .id("templates-ok")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(self.theme.accent)
-                            .text_color(self.theme.on_accent)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_active_modal(cx);
-                            }))
-                            .child("OK"),
-                    )
-                    .into_any_element();
-                Some((
-                    ModalConfig::standard("Templates", ModalSize::Small),
-                    vec![div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child("Templates")
-                        .child(
-                            div()
-                                .text_color(self.theme.text_muted)
-                                .child("Template management will be available in future versions."),
-                        )
-                        .into_any_element()],
-                    Some(footer),
-                ))
+                // Hosted by its own entity.
+                None
             }
             ActiveModal::AddScene => None,
             ActiveModal::AddSource => None,
@@ -5626,6 +5708,11 @@ impl Render for Workspace {
                     )),
             );
         }
+        if let Some(entity) = self.templates_modal.clone() {
+            if self.state.active_modal == ActiveModal::Templates {
+                root = root.child(div().absolute().inset_0().occlude().child(entity));
+            }
+        }
         if self.state.active_modal == ActiveModal::Transitions {
             root = root.child(
                 div()
@@ -5886,6 +5973,11 @@ impl Render for Workspace {
             );
         }
 
+        root = root.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+            for path in paths.paths() {
+                this.open_file(path.clone(), cx);
+            }
+        }));
         root = root.children(self.output_error_layer(cx));
 
         // First-run macOS permission onboarding is the final, topmost layer:
@@ -5915,12 +6007,22 @@ fn register_ui_fonts(cx: &mut App) {
 }
 
 pub fn run_native_app() {
-    Application::new()
-        .with_assets(crate::assets::EmbeddedAssets)
-        .run(|cx: &mut App| {
-            register_ui_fonts(cx);
-            let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
-            cx.open_window(
+    use crate::services::instance;
+    let files = instance::files(std::env::args_os().skip(1));
+    if !files.is_empty() && instance::hand_over(&files) {
+        return;
+    }
+    let inbox = instance::Inbox::listen();
+    let opened = inbox.sender.clone();
+    let application = Application::new().with_assets(crate::assets::EmbeddedAssets);
+    application.on_open_urls(move |urls| {
+        let _ = opened.send(urls.iter().map(|url| instance::from_url(url)).collect());
+    });
+    application.run(move |cx: &mut App| {
+        register_ui_fonts(cx);
+        let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
+        let window = cx
+            .open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(1080.), px(600.))),
@@ -5957,12 +6059,36 @@ pub fn run_native_app() {
                         }
                         !keep
                     });
+                    workspace.update(cx, |workspace, cx| {
+                        for file in files {
+                            workspace.open_file(file, cx);
+                        }
+                    });
                     workspace
                 },
             )
             .expect("failed to open RevoStream native window");
-            cx.activate(true);
-        });
+        cx.spawn(async move |cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let requests = inbox.requests();
+            if requests.is_empty() {
+                continue;
+            }
+            let updated = window.update(cx, |workspace, window, cx| {
+                for file in requests.into_iter().flatten() {
+                    workspace.open_file(file, cx);
+                }
+                window.activate_window();
+            });
+            if updated.is_err() {
+                return;
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
 }
 
 #[cfg(test)]

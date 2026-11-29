@@ -38,6 +38,8 @@ mod preview_modal;
 mod settings_modal;
 mod settings_state;
 mod shortcut_capture_modal;
+mod templates_modal;
+pub use templates_modal::{Offer, TemplatesEvent, TemplatesModal};
 mod source_info_modal;
 mod source_instance_modal;
 mod source_properties_modal;
