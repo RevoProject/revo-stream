@@ -121,6 +121,7 @@ pub fn start_streaming_to(
             &mut video_encoder,
             &mut audio_encoder,
             preference,
+            &config,
         )?;
         let output = if output.is_null() && target.protocol == StreamProtocol::Rtmp {
             super::encoders::create_ffmpeg_stream_output(&target.full_url())
@@ -142,7 +143,7 @@ pub fn start_streaming_to(
             };
         }
 
-        config.apply(video_encoder, audio_encoder);
+        config.apply(video_encoder);
         // SAFETY: dropped before the output is released on every path.
         let monitor = unsafe { super::output_monitor::OutputMonitor::attach(output) };
         if unsafe { revo_lib::obs::obs_output_start(output) } {

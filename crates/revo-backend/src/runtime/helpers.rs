@@ -50,13 +50,12 @@ pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
         if !runtime.record_video_encoder.is_null() {
             revo_lib::obs::obs_encoder_release(runtime.record_video_encoder);
         }
-        if !runtime.record_audio_encoder.is_null() {
-            revo_lib::obs::obs_encoder_release(runtime.record_audio_encoder);
+        for encoder in runtime.record_audio_encoders.drain(..) {
+            revo_lib::obs::obs_encoder_release(encoder);
         }
     }
     runtime.output_record = std::ptr::null_mut();
     runtime.record_video_encoder = std::ptr::null_mut();
-    runtime.record_audio_encoder = std::ptr::null_mut();
     runtime.last_record_path = None;
     release_free_memory();
 }

@@ -82,6 +82,9 @@ else
 fi
 chmod -R u+rwX "$PKG/revo-root"
 test -f "$PKG/revo-root/core/lib/libobs.so"
+# libobs starts its recording helper from the directory of the engine.
+ln -sfn revo-root/core/bin/obs-ffmpeg-mux "$PKG/obs-ffmpeg-mux"
+test -x "$PKG/obs-ffmpeg-mux"
 test -f "$PKG/revo-root/data/share/obs/libobs/default.effect"
 
 echo "=== Staging desktop entry and icons ==="

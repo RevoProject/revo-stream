@@ -461,6 +461,7 @@ pub fn start_with_platform(
             "obs-ffmpeg-mux"
         });
         if mux.is_file() {
+            place_mux_helper(&mux);
             std::env::set_var("OBS_FFMPEG_MUX_PATH", mux);
         }
     }
@@ -911,6 +912,36 @@ pub fn cleanup_scene(runtime: &mut crate::ObsRuntime) {
     runtime.preview_view = std::ptr::null_mut();
     runtime.preview_texrender = std::ptr::null_mut();
     runtime.last_record_path = None;
+}
+
+/// libobs starts the muxer from the directory of the running executable, not
+/// from where the OBS runtime is. Packages put it there; everywhere else it is
+/// linked when that is possible, and recording falls back to FFmpeg's own
+/// encoders when it is not.
+fn place_mux_helper(mux: &std::path::Path) {
+    // Adding files would break the signature of a macOS bundle.
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let Some(beside) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(mux.file_name()?)))
+    else {
+        return;
+    };
+    // A dangling link, e.g. to an OBS that was removed, does not count.
+    if beside.exists() || !mux.is_file() {
+        return;
+    }
+    let _ = std::fs::remove_file(&beside);
+    let mux = std::fs::canonicalize(mux).unwrap_or_else(|_| mux.to_path_buf());
+    #[cfg(unix)]
+    let placed = std::os::unix::fs::symlink(&mux, &beside);
+    #[cfg(not(unix))]
+    let placed = std::fs::copy(&mux, &beside).map(|_| ());
+    if let Err(error) = placed {
+        eprintln!("[record] cannot place {}: {error}", beside.display());
+    }
 }
 
 pub fn reset_video_audio(

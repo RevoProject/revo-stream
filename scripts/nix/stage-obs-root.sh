@@ -38,6 +38,8 @@ if [ -n "$OBS_STORE" ]; then
 	mkdir -p "$REVO_ROOT/share/obs/libobs"
 	ln -sf "$OBS_STORE/share/obs/libobs/"* "$REVO_ROOT/share/obs/libobs/"
 	# Relinked every time, so an updated OBS replaces the old one everywhere.
+	# The helper that writes recordings
+	ln -sfnT "$OBS_STORE/bin" "$REVO_ROOT/core/bin"
 	ln -sfnT "$plugins" "$REVO_ROOT/core/lib/obs-plugins"
 	ln -sfnT "$plugin_data" "$REVO_ROOT/core/share/obs/obs-plugins"
 	for dir in libobs obs-studio; do

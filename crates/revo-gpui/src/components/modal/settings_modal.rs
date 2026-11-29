@@ -1655,20 +1655,18 @@ impl SettingsModal {
                 OutputTab::Streaming => {
                     body = body
                         .child(self.group_label("Basic settings"))
-                        .child(self.option_field_row(
-                            window,
+                        .child(self.device_row(
                             "Audio encoder",
                             "streaming_audio_encoder",
                             |options| &options.streaming_audio_encoders,
-                            &["aac", "opus"],
+                            ("auto", "Automatic (AAC)"),
                             cx,
                         ))
-                        .child(self.option_field_row(
-                            window,
+                        .child(self.device_row(
                             "Video encoder",
                             "streaming_video_encoder",
                             |options| &options.streaming_video_encoders,
-                            &["x264", "h264_nvenc"],
+                            ("auto", "Automatic (see Other)"),
                             cx,
                         ))
                         .child(self.profile_field_row(
@@ -1754,11 +1752,11 @@ impl SettingsModal {
                                 ),
                             ),
                         )
-                        .child(self.option_row(
+                        .child(self.device_row(
                             "Recording format",
                             "record_format",
                             |options| &options.recording_formats,
-                            &RECORD_FORMATS,
+                            ("auto", "As in the path"),
                             cx,
                         ))
                         .child(self.profile_field_row(
@@ -1782,20 +1780,18 @@ impl SettingsModal {
                     {
                         body = body
                             .child(self.group_label("Advanced encoder settings"))
-                            .child(self.option_field_row(
-                                window,
+                            .child(self.device_row(
                                 "Video Encoder",
                                 "record_video_encoder",
                                 |options| &options.recording_video_encoders,
-                                &["x264", "h264_nvenc"],
+                                ("auto", "As the stream"),
                                 cx,
                             ))
-                            .child(self.option_field_row(
-                                window,
+                            .child(self.device_row(
                                 "Audio Encoder",
                                 "record_audio_encoder",
                                 |options| &options.recording_audio_encoders,
-                                &["aac", "mp4_aac"],
+                                ("auto", "As the stream"),
                                 cx,
                             ))
                             .child(self.profile_field_row(
@@ -1858,6 +1854,7 @@ impl SettingsModal {
                     }
                 }
                 OutputTab::Audio => {
+                    body = body.child(self.extra("", div().text_color(self.theme.text_muted).text_size(px(11.)).child("Track 1 is streamed and always recorded. Tracks 2 to 5 are recorded when they have a name.")));
                     for (channel, (bitrate, name)) in (1..).zip(AUDIO_CHANNEL_KEYS) {
                         body = body
                             .child(self.group_label(&format!("Channel {channel}")))

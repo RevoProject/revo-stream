@@ -200,7 +200,7 @@ EOF
 copy_runtime() {
   local root="$1"
   mkdir -p "$root$EXEC_PREFIX"
-  cp -a "$STAGED/revo-gpui" "$STAGED/revo-engine" "$root$EXEC_PREFIX/"
+  cp -a "$STAGED/revo-gpui" "$STAGED/revo-engine" "$STAGED/obs-ffmpeg-mux" "$root$EXEC_PREFIX/"
   cp -a "$STAGED/revo-root" "$root$EXEC_PREFIX/revo-root"
   write_launcher "$root$EXEC_PREFIX/launch.sh" "$EXEC_PREFIX"
   mkdir -p "$root/usr/bin"

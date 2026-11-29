@@ -1,3 +1,5 @@
+use crate::settings::output_config::{CustomOutput, EncoderConfig, RecordingConfig};
+
 pub fn start_recording(
     runtime: &mut crate::ObsRuntime,
     output_path: String,
@@ -12,15 +14,83 @@ pub fn start_recording(
     }
 
     runtime.record_failure = None;
-    let config = crate::settings::output_config::EncoderConfig::recording(
-        &crate::settings::core::settings_get()?,
-    );
-    let resolved_path = super::helpers::resolve_record_path(&output_path)?;
-    let started = start_recording_to(runtime, &resolved_path, config);
-    if started.is_err() {
-        super::helpers::release_reserved_file(&resolved_path);
+    let settings = crate::settings::core::settings_get()?;
+    let plan = Plan {
+        encoders: EncoderConfig::recording(&settings),
+        recording: RecordingConfig::from_settings(&settings),
+    };
+    let url = plan
+        .recording
+        .custom
+        .as_ref()
+        .filter(|custom| custom.is_url);
+    if let Some(custom) = url {
+        return start_custom(runtime, custom, &custom.target, &plan)
+            .map(|()| "Recording to URL started".to_string());
     }
-    started
+    let path = plan.recording.path(&output_path);
+    let resolved_path = super::helpers::resolve_record_path(&path)?;
+    let started = match &plan.recording.custom {
+        Some(custom) => check_free_space(&resolved_path)
+            .and_then(|()| {
+                let target = resolved_path.to_string_lossy();
+                start_custom(runtime, custom, &target, &plan)
+            })
+            .map(|()| runtime.last_record_path = Some(resolved_path.clone())),
+        None => start_recording_to(runtime, &resolved_path, &plan),
+    };
+    match started {
+        Ok(()) => Ok(format!("Recording started: {}", resolved_path.display())),
+        Err(error) => {
+            super::helpers::release_reserved_file(&resolved_path);
+            Err(error)
+        }
+    }
+}
+
+struct Plan {
+    encoders: EncoderConfig,
+    recording: RecordingConfig,
+}
+
+/// Records through FFmpeg's own encoders.
+fn start_custom(
+    runtime: &mut crate::ObsRuntime,
+    custom: &CustomOutput,
+    target: &str,
+    plan: &Plan,
+) -> Result<(), String> {
+    if target.is_empty() {
+        return Err("the custom recording output has no URL".to_string());
+    }
+    let muxer_settings = plan.recording.muxer_settings.as_deref();
+    let output =
+        super::encoders::create_custom_output(custom, target, &plan.encoders, muxer_settings);
+    if output.is_null() {
+        return Err("failed to create the custom recording output".to_string());
+    }
+    // SAFETY: the output was just created and is owned here; the monitor is
+    // dropped before the output on failure.
+    unsafe {
+        revo_lib::obs::obs_output_set_mixers(output, 1);
+        revo_lib::obs::obs_output_set_media(
+            output,
+            revo_lib::obs::obs_get_video(),
+            revo_lib::obs::obs_get_audio(),
+        );
+        let monitor = super::output_monitor::OutputMonitor::attach(output);
+        if !revo_lib::obs::obs_output_start(output) {
+            let error =
+                super::helpers::cstr_to_string(revo_lib::obs::obs_output_get_last_error(output));
+            drop(monitor);
+            revo_lib::obs::obs_output_release(output);
+            return Err(format!("recording start failed: {error}"));
+        }
+        runtime.record_monitor = Some(monitor);
+    }
+    runtime.output_record = output;
+    runtime.last_record_path = None;
+    Ok(())
 }
 
 /// Space a recording may not eat into: the rest of the system needs it, and a
@@ -51,170 +121,138 @@ pub fn stop_if_disk_full(runtime: &mut crate::ObsRuntime) -> Option<String> {
     Some(message)
 }
 
+/// Starts the muxer with the configured encoder; if it does not start, once more
+/// with x264, which always works.
 fn start_recording_to(
     runtime: &mut crate::ObsRuntime,
-    resolved_path: &std::path::Path,
-    config: crate::settings::output_config::EncoderConfig,
-) -> Result<String, String> {
-    check_free_space(resolved_path)?;
-    eprintln!("[record] path={:?}", resolved_path);
-    let output = super::encoders::create_muxer_output_with_path(
-        resolved_path.to_string_lossy().as_ref(),
-        true,
-    );
+    path: &std::path::Path,
+    plan: &Plan,
+) -> Result<(), String> {
+    check_free_space(path)?;
+    let preference = runtime.video_encoder_preference;
+    let error = match try_start(runtime, path, plan, &plan.encoders, preference) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    eprintln!("[record] start failed ({error}); retrying with x264");
+    let software = EncoderConfig {
+        video_encoder: None,
+        ..plan.encoders.clone()
+    };
+    let preference = crate::VideoEncoderPreference::Software;
+    if try_start(runtime, path, plan, &software, preference).is_ok() {
+        return Ok(());
+    }
+    // The muxer cannot run at all. Better a recording without the chosen encoder
+    // than none.
+    eprintln!("[record] the muxer does not start; recording through FFmpeg");
+    let fallback = CustomOutput {
+        target: String::new(),
+        is_url: false,
+        container: path
+            .extension()
+            .map(|extension| extension.to_string_lossy().to_lowercase())
+            .unwrap_or_default(),
+        video_encoder: "libx264".into(),
+        video_settings: String::new(),
+        audio_encoder: "aac".into(),
+        audio_settings: String::new(),
+    };
+    start_custom(runtime, &fallback, &path.to_string_lossy(), plan)
+        .map_err(|_| format!("recording start failed: {error}"))?;
+    runtime.last_record_path = Some(path.to_path_buf());
+    Ok(())
+}
+
+fn try_start(
+    runtime: &mut crate::ObsRuntime,
+    path: &std::path::Path,
+    plan: &Plan,
+    encoders: &EncoderConfig,
+    preference: crate::VideoEncoderPreference,
+) -> Result<(), String> {
+    use revo_lib::obs::*;
+    let output =
+        super::encoders::create_muxer_output_with_path(path.to_string_lossy().as_ref(), true);
     if output.is_null() {
-        eprintln!("[record] FAILED to create output");
         return Err("failed to create recording output".to_string());
     }
-
-    let flags = unsafe { revo_lib::obs::obs_output_get_flags(output) };
-    eprintln!("[record] output flags={}", flags);
+    let mut video = std::ptr::null_mut();
+    let mut audio = Vec::new();
+    // SAFETY: everything used here was created here and is released on failure;
+    // the monitor is dropped before the output.
     unsafe {
-        // Ensure recording uses at least mix 1 (bit 0), otherwise some outputs may start with video-only.
-        revo_lib::obs::obs_output_set_mixers(output, 1);
-    }
-    let mut pending_video_encoder: *mut revo_lib::obs::obs_encoder = std::ptr::null_mut();
-    let mut pending_audio_encoder: *mut revo_lib::obs::obs_encoder = std::ptr::null_mut();
-    if (flags & revo_lib::obs::OBS_OUTPUT_ENCODED) != 0 {
-        let video_encoder = super::encoders::create_video_encoder(runtime.video_encoder_preference);
-        let audio_encoder = super::encoders::create_audio_encoder();
-        if video_encoder.is_null() || audio_encoder.is_null() {
-            unsafe {
-                if !video_encoder.is_null() {
-                    revo_lib::obs::obs_encoder_release(video_encoder);
-                }
-                if !audio_encoder.is_null() {
-                    revo_lib::obs::obs_encoder_release(audio_encoder);
-                }
-                revo_lib::obs::obs_output_release(output);
-            }
-            return Err("failed to create encoders".to_string());
+        if let Some(muxer_settings) = &plan.recording.muxer_settings {
+            let data = obs_data_create();
+            let value = crate::utils::cstr::lossy(muxer_settings);
+            obs_data_set_string(data, c"muxer_settings".as_ptr(), value.as_ptr());
+            obs_output_update(output, data);
+            obs_data_release(data);
         }
-        config.apply(video_encoder, audio_encoder);
-        unsafe {
-            revo_lib::obs::obs_encoder_set_video(video_encoder, revo_lib::obs::obs_get_video());
-            revo_lib::obs::obs_encoder_set_audio(audio_encoder, revo_lib::obs::obs_get_audio());
-            revo_lib::obs::obs_output_set_video_encoder(output, video_encoder);
-            revo_lib::obs::obs_output_set_audio_encoder(output, audio_encoder, 0);
-        }
-        // Publish to runtime only after a successful start (see below).
-        pending_video_encoder = video_encoder;
-        pending_audio_encoder = audio_encoder;
-    } else {
-        unsafe {
-            revo_lib::obs::obs_output_set_media(
-                output,
-                revo_lib::obs::obs_get_video(),
-                revo_lib::obs::obs_get_audio(),
-            );
-        }
-    }
-
-    // SAFETY: dropped before the output is released on every path.
-    let monitor = unsafe { super::output_monitor::OutputMonitor::attach(output) };
-    let started = unsafe { revo_lib::obs::obs_output_start(output) };
-    if !started {
-        let last_error = unsafe {
-            super::helpers::cstr_to_string(revo_lib::obs::obs_output_get_last_error(output))
-        };
-        drop(monitor);
-        unsafe {
-            revo_lib::obs::obs_output_release(output);
-            if !pending_video_encoder.is_null() {
-                revo_lib::obs::obs_encoder_release(pending_video_encoder);
-            }
-            if !pending_audio_encoder.is_null() {
-                revo_lib::obs::obs_encoder_release(pending_audio_encoder);
-            }
-        }
-        pending_video_encoder = std::ptr::null_mut();
-        pending_audio_encoder = std::ptr::null_mut();
-        let fallback = super::encoders::create_muxer_output_with_path(
-            resolved_path.to_string_lossy().as_ref(),
-            false,
-        );
-        if fallback.is_null() {
-            return Err(format!("recording start failed: {last_error}"));
-        }
-        let flags = unsafe { revo_lib::obs::obs_output_get_flags(fallback) };
-        unsafe {
-            // Ensure fallback recording output uses at least mix 1 as well.
-            revo_lib::obs::obs_output_set_mixers(fallback, 1);
-        }
-        if (flags & revo_lib::obs::OBS_OUTPUT_ENCODED) != 0 {
-            let video_encoder =
-                super::encoders::create_video_encoder(crate::VideoEncoderPreference::Software);
-            let audio_encoder = super::encoders::create_audio_encoder();
-            if video_encoder.is_null() || audio_encoder.is_null() {
-                unsafe {
-                    if !video_encoder.is_null() {
-                        revo_lib::obs::obs_encoder_release(video_encoder);
-                    }
-                    if !audio_encoder.is_null() {
-                        revo_lib::obs::obs_encoder_release(audio_encoder);
-                    }
-                    revo_lib::obs::obs_output_release(fallback);
-                }
-                return Err("failed to create encoders".to_string());
-            }
-            config.apply(video_encoder, audio_encoder);
-            unsafe {
-                revo_lib::obs::obs_encoder_set_video(video_encoder, revo_lib::obs::obs_get_video());
-                revo_lib::obs::obs_encoder_set_audio(audio_encoder, revo_lib::obs::obs_get_audio());
-                revo_lib::obs::obs_output_set_video_encoder(fallback, video_encoder);
-                revo_lib::obs::obs_output_set_audio_encoder(fallback, audio_encoder, 0);
-            }
-            pending_video_encoder = video_encoder;
-            pending_audio_encoder = audio_encoder;
+        let multi_track = obs_output_get_flags(output) & OBS_OUTPUT_MULTI_TRACK != 0;
+        let count = if multi_track {
+            encoders.tracks.len()
         } else {
-            unsafe {
-                revo_lib::obs::obs_output_set_media(
-                    fallback,
-                    revo_lib::obs::obs_get_video(),
-                    revo_lib::obs::obs_get_audio(),
-                );
+            1
+        };
+        let started = (|| {
+            if obs_output_get_flags(output) & OBS_OUTPUT_ENCODED == 0 {
+                obs_output_set_mixers(output, 1);
+                obs_output_set_media(output, obs_get_video(), obs_get_audio());
+            } else {
+                video = super::encoders::create_configured_video_encoder(encoders, preference);
+                if video.is_null() {
+                    return Err("failed to create the video encoder".to_string());
+                }
+                encoders.apply(video);
+                obs_encoder_set_video(video, obs_get_video());
+                obs_output_set_video_encoder(output, video);
+                // FLV carries nothing but AAC.
+                let flv = path.extension().is_some_and(|extension| extension == "flv");
+                for (index, track) in encoders.tracks[..count].iter().enumerate() {
+                    let encoder = super::encoders::create_track_encoder(
+                        encoders,
+                        track,
+                        flv.then_some("aac"),
+                    );
+                    if encoder.is_null() {
+                        return Err("failed to create an audio encoder".to_string());
+                    }
+                    audio.push(encoder);
+                    obs_encoder_set_audio(encoder, obs_get_audio());
+                    obs_output_set_audio_encoder(output, encoder, index);
+                }
+            }
+            let monitor = super::output_monitor::OutputMonitor::attach(output);
+            if obs_output_start(output) {
+                return Ok(monitor);
+            }
+            let error = super::helpers::cstr_to_string(obs_output_get_last_error(output));
+            Err(if error.is_empty() {
+                "the output did not start".to_string()
+            } else {
+                error
+            })
+        })();
+        match started {
+            Ok(monitor) => runtime.record_monitor = Some(monitor),
+            Err(error) => {
+                obs_output_release(output);
+                if !video.is_null() {
+                    obs_encoder_release(video);
+                }
+                for encoder in audio {
+                    obs_encoder_release(encoder);
+                }
+                return Err(error);
             }
         }
-
-        // SAFETY: dropped before the output is released on every path.
-        let monitor = unsafe { super::output_monitor::OutputMonitor::attach(fallback) };
-        let started_fallback = unsafe { revo_lib::obs::obs_output_start(fallback) };
-        if !started_fallback {
-            let last_error = unsafe {
-                super::helpers::cstr_to_string(revo_lib::obs::obs_output_get_last_error(fallback))
-            };
-            drop(monitor);
-            unsafe {
-                revo_lib::obs::obs_output_release(fallback);
-                if !pending_video_encoder.is_null() {
-                    revo_lib::obs::obs_encoder_release(pending_video_encoder);
-                }
-                if !pending_audio_encoder.is_null() {
-                    revo_lib::obs::obs_encoder_release(pending_audio_encoder);
-                }
-            }
-            return Err(format!("recording start failed: {last_error}"));
-        }
-        runtime.output_record = fallback;
-        runtime.record_monitor = Some(monitor);
-        runtime.record_video_encoder = pending_video_encoder;
-        runtime.record_audio_encoder = pending_audio_encoder;
-        runtime.last_record_path = Some(resolved_path.to_path_buf());
-        return Ok(format!(
-            "Recording started: {}",
-            resolved_path.to_string_lossy()
-        ));
     }
-
     runtime.output_record = output;
-    runtime.record_monitor = Some(monitor);
-    runtime.record_video_encoder = pending_video_encoder;
-    runtime.record_audio_encoder = pending_audio_encoder;
-    runtime.last_record_path = Some(resolved_path.to_path_buf());
-    Ok(format!(
-        "Recording started: {}",
-        resolved_path.to_string_lossy()
-    ))
+    runtime.record_video_encoder = video;
+    runtime.record_audio_encoders = audio;
+    runtime.last_record_path = Some(path.to_path_buf());
+    Ok(())
 }
 
 pub fn stop_recording(runtime: &mut crate::ObsRuntime) -> Result<String, String> {

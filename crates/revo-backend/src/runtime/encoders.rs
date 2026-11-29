@@ -1,5 +1,7 @@
 // Encoder/output-related runtime bridge module.
 
+use crate::settings::output_config::{AudioTrack, CustomOutput, EncoderConfig};
+
 const NVENC_TEXTURE_IDS: &[&str] = &["obs_nvenc_h264_tex"];
 const NVENC_LEGACY_IDS: &[&str] = &["obs_nvenc_h264", "h264_nvenc", "ffmpeg_nvenc"];
 
@@ -252,23 +254,76 @@ pub fn create_x264_encoder() -> *mut revo_lib::obs::obs_encoder {
     }
 }
 
-pub fn create_audio_encoder() -> *mut revo_lib::obs::obs_encoder {
-    create_audio_encoder_with(c"ffmpeg_aac")
+/// The configured video encoder if this build has it, otherwise the one the
+/// general preference leads to.
+pub fn create_configured_video_encoder(
+    config: &EncoderConfig,
+    preference: crate::VideoEncoderPreference,
+) -> *mut revo_lib::obs::obs_encoder {
+    let encoder = match config.video_encoder.as_deref() {
+        Some("obs_x264") => create_x264_encoder(),
+        Some(id) if encoder_id_available(id) => try_create_encoder(id, "revo_video_custom"),
+        Some(id) => {
+            eprintln!("[encoder] {id} is not available; using the general preference");
+            std::ptr::null_mut()
+        }
+        None => std::ptr::null_mut(),
+    };
+    if encoder.is_null() {
+        create_video_encoder(preference)
+    } else {
+        encoder
+    }
 }
 
-fn create_audio_encoder_with(id: &std::ffi::CStr) -> *mut revo_lib::obs::obs_encoder {
+/// Encoder for one track. `codec` is what the container or protocol carries; a
+/// configured encoder for another codec is not used.
+pub fn create_track_encoder(
+    config: &EncoderConfig,
+    track: &AudioTrack,
+    codec: Option<&str>,
+) -> *mut revo_lib::obs::obs_encoder {
+    let fits = |id: &str| {
+        let Ok(id) = std::ffi::CString::new(id) else {
+            return false;
+        };
+        // SAFETY: libobs returns a static string or null.
+        let found = unsafe { revo_lib::obs::obs_get_encoder_codec(id.as_ptr()) };
+        !found.is_null()
+            && codec.map_or(true, |codec| {
+                // SAFETY: checked above.
+                unsafe { std::ffi::CStr::from_ptr(found) }.to_bytes() == codec.as_bytes()
+            })
+    };
+    let default = match codec {
+        Some("opus") => "ffmpeg_opus",
+        _ => "ffmpeg_aac",
+    };
+    let id = config
+        .audio_encoder
+        .as_deref()
+        .filter(|id| encoder_id_available(id) && fits(id))
+        .unwrap_or(default);
+    create_audio_encoder_with(&crate::utils::cstr::lossy(id), track)
+}
+
+fn create_audio_encoder_with(
+    id: &std::ffi::CStr,
+    track: &AudioTrack,
+) -> *mut revo_lib::obs::obs_encoder {
     unsafe {
         let settings = revo_lib::obs::obs_data_create();
         if !settings.is_null() {
             let key = std::ffi::CString::new("bitrate").unwrap();
-            revo_lib::obs::obs_data_set_int(settings, key.as_ptr(), 160);
+            revo_lib::obs::obs_data_set_int(settings, key.as_ptr(), track.kbps.into());
         }
-        let name = std::ffi::CString::new("revo_audio").unwrap();
+        // Becomes the title of the track in the file.
+        let name = crate::utils::cstr::lossy(&track.name);
         let enc = revo_lib::obs::obs_audio_encoder_create(
             id.as_ptr(),
             name.as_ptr(),
             settings,
-            0,
+            track.mixer,
             std::ptr::null_mut(),
         );
         if !settings.is_null() {
@@ -429,6 +484,56 @@ pub fn create_ffmpeg_stream_output(rtmp_url: &str) -> *mut revo_lib::obs::obs_ou
     }
 }
 
+/// Output that lets FFmpeg encode, for a custom recording target.
+pub fn create_custom_output(
+    custom: &CustomOutput,
+    target: &str,
+    config: &EncoderConfig,
+    muxer_settings: Option<&str>,
+) -> *mut revo_lib::obs::obs_output {
+    let format = match custom.container.as_str() {
+        "mkv" => "matroska",
+        "ts" => "mpegts",
+        other => other,
+    };
+    // SAFETY: plain libobs object creation; every string is copied.
+    unsafe {
+        let settings = revo_lib::obs::obs_data_create();
+        for (key, value) in [
+            (c"url", target),
+            (c"path", target),
+            (c"format_name", format),
+            (c"video_encoder", custom.video_encoder.as_str()),
+            (c"video_settings", custom.video_settings.as_str()),
+            (c"audio_encoder", custom.audio_encoder.as_str()),
+            (c"audio_settings", custom.audio_settings.as_str()),
+            (c"muxer_settings", muxer_settings.unwrap_or_default()),
+        ] {
+            let value = crate::utils::cstr::lossy(value);
+            revo_lib::obs::obs_data_set_string(settings, key.as_ptr(), value.as_ptr());
+        }
+        let fps = revo_lib::obs::obs_get_active_fps().round() as i64;
+        for (key, value) in [
+            (c"video_bitrate", i64::from(config.video_kbps)),
+            (c"audio_bitrate", i64::from(config.tracks[0].kbps)),
+            (c"gop_size", fps * i64::from(config.keyframe_seconds)),
+            // Any codec: FFmpeg looks the encoders up by name.
+            (c"video_encoder_id", 27),
+            (c"audio_encoder_id", 86018),
+        ] {
+            revo_lib::obs::obs_data_set_int(settings, key.as_ptr(), value);
+        }
+        let output = revo_lib::obs::obs_output_create(
+            c"ffmpeg_output".as_ptr(),
+            c"revo_record".as_ptr(),
+            settings,
+            std::ptr::null_mut(),
+        );
+        revo_lib::obs::obs_data_release(settings);
+        output
+    }
+}
+
 /// Whether a module registered this output type. `obs_output_create` cannot be
 /// asked: it returns an unusable placeholder for unknown types.
 fn output_id_available(id: &str) -> bool {
@@ -454,6 +559,7 @@ pub fn create_service_stream_output(
     out_video_encoder: &mut *mut revo_lib::obs::obs_encoder,
     out_audio_encoder: &mut *mut revo_lib::obs::obs_encoder,
     preference: crate::VideoEncoderPreference,
+    config: &EncoderConfig,
 ) -> Result<*mut revo_lib::obs::obs_output, String> {
     use super::streaming::StreamProtocol;
     let (output_id, service_id, key_name) = match target.protocol {
@@ -506,13 +612,10 @@ pub fn create_service_stream_output(
             return Ok(std::ptr::null_mut());
         }
 
-        let video_encoder = create_video_encoder(preference);
+        let video_encoder = create_configured_video_encoder(config, preference);
         // WebRTC carries Opus; everything else AAC.
-        let audio_encoder = if whip {
-            create_audio_encoder_with(c"ffmpeg_opus")
-        } else {
-            create_audio_encoder()
-        };
+        let codec = if whip { "opus" } else { "aac" };
+        let audio_encoder = create_track_encoder(config, &config.tracks[0], Some(codec));
         if video_encoder.is_null() || audio_encoder.is_null() {
             if !video_encoder.is_null() {
                 revo_lib::obs::obs_encoder_release(video_encoder);

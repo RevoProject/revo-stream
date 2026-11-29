@@ -324,6 +324,9 @@ pub fn get_settings_select_options(
     let audio_encoders = collect_encoder_options(revo_lib::obs::obs_encoder_type_OBS_ENCODER_AUDIO);
     let video_encoders = collect_encoder_options(revo_lib::obs::obs_encoder_type_OBS_ENCODER_VIDEO);
     let mut recording_formats = collect_output_format_options("ffmpeg_muxer");
+    let supported = |option: &crate::SelectOption| {
+        crate::settings::output_config::RECORDING_FORMATS.contains(&option.value.as_str())
+    };
     if recording_formats.is_empty() {
         recording_formats = collect_output_format_options("ffmpeg_output");
     }
@@ -349,9 +352,13 @@ pub fn get_settings_select_options(
         } else {
             video_encoders
         },
-        recording_formats: if recording_formats.is_empty() {
-            defaults.recording_formats
-        } else {
+        // Only what recordings can actually be written to.
+        recording_formats: {
+            recording_formats.retain(supported);
+            if recording_formats.is_empty() {
+                recording_formats = defaults.recording_formats;
+                recording_formats.retain(supported);
+            }
             recording_formats
         },
         audio_sample_rates: defaults.audio_sample_rates,

@@ -35,7 +35,8 @@ pub struct ObsRuntime {
     pub scene_order: Vec<String>,
     pub output_record: *mut obs::obs_output,
     pub record_video_encoder: *mut obs::obs_encoder,
-    pub record_audio_encoder: *mut obs::obs_encoder,
+    /// One per recorded track.
+    pub record_audio_encoders: Vec<*mut obs::obs_encoder>,
     /// Captured device by output channel, see `runtime::global_audio`.
     pub global_audio: std::collections::HashMap<u32, String>,
     pub output_stream: *mut obs::obs_output,
@@ -91,7 +92,7 @@ impl Default for ObsRuntime {
             scene_order: Vec::new(),
             output_record: std::ptr::null_mut(),
             record_video_encoder: std::ptr::null_mut(),
-            record_audio_encoder: std::ptr::null_mut(),
+            record_audio_encoders: Vec::new(),
             global_audio: Default::default(),
             output_stream: std::ptr::null_mut(),
             record_monitor: None,

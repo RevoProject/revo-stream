@@ -127,28 +127,9 @@ const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 7] = [
 
 /// Options that are stored but that neither the engine nor the interface acts on
 /// yet. Rows say so, instead of looking broken.
-const INACTIVE: [&str; 23] = [
+const INACTIVE: [&str; 4] = [
     "auto_record_on_stream",
     "language",
-    "record_audio_encoder",
-    "record_custom_audio_encoder",
-    "record_custom_audio_settings",
-    "record_custom_container",
-    "record_custom_path",
-    "record_custom_type",
-    "record_custom_video_encoder",
-    "record_custom_video_settings",
-    "record_format",
-    "record_muxer_settings",
-    "record_no_spaces",
-    "record_video_encoder",
-    "streaming_audio_encoder",
-    "streaming_cpu_preset",
-    "streaming_extra_options",
-    "streaming_profile",
-    "streaming_rate_control",
-    "streaming_tune",
-    "streaming_video_encoder",
     // Rows of typed settings go by their element id.
     "toggle-minimize-tray",
     "toggle-autorescale",
@@ -171,9 +152,14 @@ pub fn default_choice(key: &str) -> &'static str {
         "video_downscale_filter" => "Bicubic",
         "streaming_rate_control" => "CBR",
         "streaming_cpu_preset" => "veryfast",
-        "streaming_tune" => "none",
-        "streaming_profile" => "high",
-        "record_format" | "record_custom_container" => "mkv",
+        "streaming_tune" => "zerolatency",
+        "streaming_profile" => "baseline",
+        "streaming_video_encoder"
+        | "streaming_audio_encoder"
+        | "record_video_encoder"
+        | "record_audio_encoder"
+        | "record_format" => "auto",
+        "record_custom_container" => "mkv",
         "record_custom_type" => "file",
         "language" => "English",
         _ if key.starts_with("audio_channel_") => "160",
@@ -183,7 +169,7 @@ pub fn default_choice(key: &str) -> &'static str {
 
 /// Whether an option has no effect yet.
 pub fn is_inactive(key: &str) -> bool {
-    INACTIVE.contains(&key) || key == "toggle-auto-retry" || key.starts_with("audio_channel_")
+    INACTIVE.contains(&key) || key == "toggle-auto-retry"
 }
 
 /// Rail order, used by [`SettingsDraft::dirty_sections`].
