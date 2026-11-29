@@ -39,7 +39,7 @@ Runs: `git diff --check`, `cargo fmt --check`, tests for `revo-core`/`revo-gpui`
 - `crates/revo-core/` — domain models, settings, IPC, transport, `BackendService`
 - `crates/revo-backend/` — libobs runtime, operations, IPC server, `revo-engine`
 - `crates/revo-gpui/` — UI (views, modals, windows, client services)
-- `src/`, `src-tauri/`, `static/` — legacy (parity reference, do not remove)
+- `src/`, `src-tauri/`, `static/` — legacy (frozen reference, not compiled; do not remove)
 
 ## 7. Mental model (basic flow)
 1. The GPUI view triggers an action.
@@ -48,7 +48,7 @@ Runs: `git diff --check`, `cargo fmt --check`, tests for `revo-core`/`revo-gpui`
 4. The UI receives a snapshot (and optionally a preview frame).
 
 ## 8. Common pitfalls
-- Missing host packages (libobs, GTK/WebKit) — see `docs/building.md`.
+- Missing host packages (libobs) — see `docs/building.md`.
 - Wrong manifest path — each crate is built separately with `--manifest-path`.
 - Treating Tauri as the primary UI — it is legacy, not the main target.
 

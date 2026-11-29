@@ -7,10 +7,6 @@
 - `docs/building.md` → platform section.
 - Whether you use the real engine: `--features obs-backend -- --obs`.
 
-## Build: missing GTK/WebKit (legacy Tauri)
-**Symptoms:** errors with `cargo check --manifest-path src-tauri/Cargo.toml`.
-**Note:** this is the legacy path. GPUI does not need these.
-
 ## Run: engine does not start
 **Check:**
 - Whether `revo-engine` is built.

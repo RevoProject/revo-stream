@@ -48,7 +48,7 @@ Dedicated engine process (revo-engine, libobs)
 
 ## Legacy (parity reference)
 `src-tauri/`, `src/`, `static/` remain until the final cutover.  
-They are not the primary target, but support parity and behavior tests.
+They are a frozen reference that CI does not compile; see ADR-009.
 
 ## Key rules (from AGENTS.md)
 - Backend is independent of Tauri/GPUI.

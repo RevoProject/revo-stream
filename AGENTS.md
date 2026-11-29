@@ -20,9 +20,10 @@
   browser interaction, logs, source/filter settings, fonts, and devices travel
   over `revo_core::ipc` using the platform transport in
   `revo_core::transport`.
-- Legacy compatibility target: `src-tauri/` remains buildable as the parity
-  reference (Tauri commands, `TauriObsPlatform`, webview auxiliary windows) but
-  has no interactive UI. `src/routes/+page.svelte` is a placeholder notice.
+- Legacy compatibility target: `src-tauri/` is a frozen parity reference (Tauri
+  commands, `TauriObsPlatform`, webview auxiliary windows) without interactive
+  UI; `src/routes/+page.svelte` is a placeholder notice. Neither CI nor any
+  script compiles it (ADR-009).
 - Extracted backend: `crates/revo-backend/` owns `ObsRuntime`, `SceneState`,
   `ObsState`, preview stats, and the runtime/scenes/sources/settings/devices/
   logging/permissions/utils modules with zero Tauri dependencies. It also hosts
@@ -94,8 +95,7 @@
   verify the macOS libobs hooks on hardware, validate installed artifacts,
   implement the accepted embedded browser-dock strategy (ADR-004), and decide
   the tray strategy. The WebRTC/native video surface is retired at cutover
-  (ADR-005: libobs preview only). The Linux release job still `cargo check`s
-  the Tauri adapter as the parity reference.
+  (ADR-005: libobs preview only). CI does not compile the Tauri adapter (ADR-009).
 - The migrated Svelte component families (`Home`, `Modal`, `QuickModal`,
   `Modules`) and all auxiliary routes are removed. `src/routes/+page.svelte`
   is a placeholder notice; the legacy Tauri adapter has no interactive UI.
@@ -112,9 +112,9 @@
   recording, and streaming) may not work. macOS remains experimental. Both have
   active release/runtime tooling.
 
-The GPUI application has not replaced the Tauri application yet. Keep the
-Tauri/Svelte path buildable as the parity reference until the corresponding
-GPUI migration checkpoints pass. Do not remove frontend files, Tauri
+The GPUI application has not replaced the Tauri application yet. The Tauri/Svelte
+path is frozen: it is read as the parity reference, need not compile, and changes
+in `crates/` need not be mirrored there (ADR-009). Do not remove frontend files, Tauri
 configuration, packaging code, or compatibility adapters merely because they
 are absent from the final architecture.
 
@@ -183,7 +183,7 @@ are absent from the final architecture.
 ## Development Commands
 
 The native GPUI application is the primary target. The legacy Tauri/Svelte
-commands are kept for parity checks until final cutover.
+path has no commands any more.
 
 ### Native GPUI
 
@@ -213,17 +213,7 @@ commands are kept for parity checks until final cutover.
 
 ### Legacy Tauri/Svelte compatibility
 
-The adapter has no run or packaging scripts; it only has to keep compiling.
-
-- `pnpm install --frozen-lockfile`: install pinned frontend/Tauri CLI
-  dependencies.
-- `pnpm check`: run SvelteKit synchronization and Svelte type checking.
-- `pnpm build`: create the legacy static frontend build.
-- `pnpm dev`: run only the Vite development server.
-- `cargo check --manifest-path src-tauri/Cargo.toml`: check the legacy adapter
-  when host Tauri/GTK/WebKit and libobs development dependencies are available.
-- `cargo test --manifest-path src-tauri/Cargo.toml`: run legacy adapter tests in
-  a fully provisioned native environment.
+Frozen and not compiled; there are no commands for it (ADR-009).
 
 ### NixOS
 

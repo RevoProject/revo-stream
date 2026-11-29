@@ -1,7 +1,8 @@
 # Scripts
 
 The GPUI application (`revo-gpui` + `revo-engine`) is the primary build target.
-The legacy Tauri adapter has no run or packaging scripts any more.
+The legacy Tauri adapter has no scripts any more and is not compiled in CI
+([ADR-009](adr/ADR-009-tauri-out-of-ci.md)).
 
 ## Core validation (`scripts/core/`)
 
@@ -142,8 +143,8 @@ real hardware.
 `.github/workflows/release.yml` builds the GPUI UI and engine for every
 platform:
 
-- **Linux:** install dependencies -> build OBS -> stage runtime -> check the
-  legacy Tauri adapter -> build GPUI + engine -> `package-gpui.sh` ->
+- **Linux:** install dependencies -> build OBS -> stage runtime ->
+  build GPUI + engine -> `package-gpui.sh` ->
   `package-gpui-bundles.sh` -> `verify-gpui-release.sh`.
 - **Windows:** stage runtime -> bootstrap OBS -> build GPUI + engine ->
   `package-gpui.ps1` -> `verify-gpui-package.ps1` ->

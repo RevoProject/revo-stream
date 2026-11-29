@@ -67,7 +67,8 @@ risks, and test strategy.
 
 ### Remaining
 
-- [x] Remove the Tauri run, build, and packaging scripts
+- [x] Remove the Tauri scripts and its CI build to reduce complexity
+      ([ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md))
 - [ ] Final cutover: remove `src-tauri`, the remaining Svelte routes, Vite/pnpm
       frontend, and Tauri configuration
 - [ ] Remove WebKitGTK/libsoup and other webview-only dependencies after
@@ -125,14 +126,6 @@ Run the standard core/GPUI validation gate:
 bash scripts/core/verify.sh
 ```
 
-### Legacy Tauri compatibility path
-
-The legacy adapter only has to compile, as the parity reference:
-
-```bash
-cargo check --manifest-path src-tauri/Cargo.toml
-```
-
 ### NixOS
 
 ```bash
@@ -163,7 +156,7 @@ Human-friendly docs for new contributors and testers:
 | Domain/core | `crates/revo-core` — typed models, settings, planner, plugins, IPC, transport, bounded worker service |
 | Engine | Rust + OBS/libobs via `revo-lib` (`crates/revo-backend`, `revo-engine` binary) |
 | UI ↔ engine | Length-prefixed JSON over a Unix socket or loopback TCP, with newest-wins preview frames |
-| Legacy compatibility | Tauri 2 + Svelte 5/SvelteKit (parity reference; removed at final cutover) |
+| Legacy compatibility | Tauri 2 + Svelte 5/SvelteKit (frozen reference, not compiled; removed at final cutover) |
 | Packaging | Linux: tar.gz, `.run`, DEB, RPM, AppImage · Windows: ZIP, NSIS, MSI · macOS: `.app`, DMG (Windows/macOS experimental) |
 
 ### Repository layout

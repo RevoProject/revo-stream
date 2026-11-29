@@ -15,9 +15,7 @@ It can also connect to an already running engine through
 processes then need the same `REVO_ENGINE_TOKEN` (at least 32 characters).
 
 There is no root Cargo workspace. Build each crate by manifest path. Node.js,
-`pnpm`, WebKitGTK, and Tauri are **not** required for the GPUI application;
-WebKitGTK is only needed to check that the legacy adapter described at the end of
-this document still compiles.
+`pnpm`, WebKitGTK, and Tauri are **not** required for the GPUI application.
 
 - [Linux (supported)](#linux-supported)
 - [NixOS](#nixos)
@@ -252,15 +250,10 @@ not started because CI runners have no GPU-backed window session.
 
 ## Legacy Tauri/Svelte path
 
-The Tauri 2 + Svelte adapter remains buildable as the behavior-parity reference
-until the GPUI cutover completes. Its main window has no interactive UI; the
-Svelte routes were removed and `src/routes/+page.svelte` is a placeholder.
-
-It has no run or packaging scripts any more; only check that it compiles:
-
-```bash
-cargo check --manifest-path src-tauri/Cargo.toml
-```
+The Tauri 2 + Svelte adapter is frozen. It stays in the repository as a readable
+behavior reference until the final cutover, is not compiled in CI, and may stop
+compiling. This is an intentional migration step that reduces the complexity of
+the code; see [ADR-009](adr/ADR-009-tauri-out-of-ci.md).
 
 ## OBS bootstrapper (if needed)
 

@@ -45,10 +45,6 @@ jobs:
         run: bash scripts/linux/build-obs.sh
       - name: Stage OBS libraries, plugins and helper dependencies
         run: bash scripts/linux/prepare-runtime.sh "$RUNNER_TEMP/obs-install"
-      - name: Disable unavailable sibling CEF dependency
-        run: python3 scripts/release/disable-cef.py
-      - name: Check the legacy Tauri adapter still builds
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
       - name: Build GPUI application
         run: cargo build --release --locked --features obs-backend --manifest-path crates/revo-gpui/Cargo.toml
       - name: Build engine process

@@ -18,3 +18,4 @@ Short notes about architectural decisions.
 - [ADR-006: System tray integration (proposed)](ADR-006-tray-integration.md)
 - [ADR-007: OS permission handling (accepted, hardware verification pending)](ADR-007-os-permissions.md)
 - [ADR-008: Authenticated, correlated engine protocol (accepted)](ADR-008-engine-protocol-v2.md)
+- [ADR-009: The Tauri adapter is no longer compiled in CI (accepted)](ADR-009-tauri-out-of-ci.md)

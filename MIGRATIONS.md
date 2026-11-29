@@ -768,6 +768,20 @@ by chosen dialog/tray crates.
    release artifacts on all supported platforms.
 5. Checkpoint: installed-package smoke tests pass, not only development runs.
 
+### Phase 7.5: Retire the Tauri build (done)
+
+An intentional step to reduce the complexity of the code and of the build; see
+[ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md).
+
+1. Remove the Tauri run, build, and packaging scripts.
+2. Stop compiling `src-tauri/` in CI and build the GPUI bundle in the macOS
+   diagnostics.
+3. Freeze the adapter as a readable reference that need not compile.
+
+Exit: no script or workflow compiles the adapter. Still open for Phase 8: move
+the icons, `Info.plist`, staged runtime, and Windows OBS bootstrap out of
+`src-tauri/`.
+
 ### Phase 8: Final cutover
 
 1. Run the full parity, accessibility, performance, and packaging matrix.
