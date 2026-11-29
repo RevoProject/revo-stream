@@ -750,6 +750,7 @@ pub fn start_with_platform(
                 if !transition.is_null() {
                     revo_lib::obs::obs_set_output_source(0, transition);
                     runtime.transition_source = transition;
+                    runtime.live_transition_kind = "cut".to_string();
                 }
             }
         }

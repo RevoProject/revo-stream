@@ -17,10 +17,8 @@ pub enum DropdownField {
     AddSourcePlugin,
     /// The add-filter kind selector in the source editor.
     AddFilterKind { source_id: String },
-    /// The selected transition's kind (re-blends default params).
-    TransitionKind { transition_id: String },
-    /// One typed param of the selected transition draft.
-    TransitionParam { transition_id: String, key: String },
+    /// The pattern of a luma wipe.
+    TransitionPattern,
 }
 
 /// Which auxiliary (separate native window) surface a Tools-panel request
@@ -170,8 +168,8 @@ pub enum ColorField {
         filter_name: String,
         key: String,
     },
-    /// One param of the selected transition draft.
-    TransitionParam { transition_id: String, key: String },
+    /// The color a transition fades through.
+    Transition,
 }
 
 /// Which editing field a font-picker result belongs to.

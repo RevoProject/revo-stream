@@ -96,8 +96,13 @@ pub enum BackendCommand {
         id: String,
         locked: bool,
     },
-    SetTransitionKind(String),
-    SetTransitionDuration(u32),
+    /// The transition between scenes; what the parameters mean depends on the
+    /// kind.
+    SetTransition {
+        kind: String,
+        duration_ms: u32,
+        params: std::collections::BTreeMap<String, String>,
+    },
     /// Studio-mode transition controls (plan §19.2): take the preview scene to
     /// program with an immediate cut.
     StudioCut {
@@ -116,9 +121,6 @@ pub enum BackendCommand {
         scene: String,
         duration_ms: u32,
     },
-    /// Per-kind transition settings (direction, color, softness, stinger
-    /// files…); applied to the live transition source by the engine.
-    SetTransitionParams(std::collections::BTreeMap<String, String>),
     SetSourceTransform {
         id: String,
         x: i32,
@@ -359,6 +361,8 @@ pub struct BackendSnapshot {
     pub volume_locked_sources: Vec<String>,
     pub transition_kind: Option<String>,
     pub transition_duration_ms: u32,
+    #[serde(default)]
+    pub transition_params: std::collections::BTreeMap<String, String>,
     pub source_transforms: Vec<PlacedSource>,
     pub audio_levels: Vec<(String, u32)>,
     pub last_error: Option<String>,
@@ -411,6 +415,7 @@ impl Default for BackendSnapshot {
             volume_locked_sources: Vec::new(),
             transition_kind: Some("fade".into()),
             transition_duration_ms: 300,
+            transition_params: Default::default(),
             source_transforms: Vec::new(),
             audio_levels: Vec::new(),
             last_error: None,

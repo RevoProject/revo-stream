@@ -30,19 +30,13 @@ const PROGRAM_TRANSITION_TYPES: &[(&str, &str)] = &[
     ("swipe", "swipe_transition"),
     ("slide", "slide_transition"),
     ("fade_to_color", "fade_to_color_transition"),
-    ("luma_wipe", "luma_wipe_transition"),
-    ("stinger", "stinger_transition"),
+    ("luma_wipe", "wipe_transition"),
+    ("stinger", "obs_stinger_transition"),
 ];
 
 /// Creates (or reuses) the live program transition source for `kind` and
-/// applies `duration`. Pure side effect on the runtime — it does not persist
-/// the selection, so a one-off studio Fade cannot rewrite the configured
-/// transition.
-fn ensure_transition_source(
-    runtime: &mut crate::ObsRuntime,
-    kind: &str,
-    duration: u32,
-) -> Result<(), String> {
+/// puts the current scene on it. The configured transition is not changed.
+fn ensure_transition_source(runtime: &mut crate::ObsRuntime, kind: &str) -> Result<(), String> {
     let trimmed = kind.trim();
     let type_id = PROGRAM_TRANSITION_TYPES
         .iter()
@@ -52,7 +46,7 @@ fn ensure_transition_source(
 
     unsafe {
         let needs_new =
-            runtime.transition_source.is_null() || runtime.program_transition_kind != trimmed;
+            runtime.transition_source.is_null() || runtime.live_transition_kind != trimmed;
         if needs_new {
             if !runtime.transition_source.is_null() {
                 crate::logging::trace::step("transition-replace", "obs_source_release:enter");
@@ -78,6 +72,7 @@ fn ensure_transition_source(
             }
             revo_lib::obs::obs_set_output_source(0, transition);
             runtime.transition_source = transition;
+            runtime.live_transition_kind = trimmed.to_string();
         }
 
         if let Some(current) = runtime.current_scene.as_deref() {
@@ -92,87 +87,135 @@ fn ensure_transition_source(
                 }
             }
         }
-        // The duration lives on the transition source's settings ("duration"
-        // in ms) — apply it here so kind switches keep the configured speed.
-        unsafe {
-            let duration_settings = revo_lib::obs::obs_data_create();
-            revo_lib::obs::obs_data_set_int(
-                duration_settings,
-                c"duration".as_ptr(),
-                duration as i64,
-            );
-            revo_lib::obs::obs_source_update(runtime.transition_source, duration_settings);
-            revo_lib::obs::obs_data_release(duration_settings);
-        }
     }
-
     Ok(())
 }
 
-/// Selects and applies the program transition, persisting the choice.
+/// Selects the transition between scenes.
 pub fn set_program_transition(
     runtime: &mut crate::ObsRuntime,
-    kind: String,
-    duration_ms: Option<u32>,
+    kind: &str,
+    duration_ms: u32,
+    params: std::collections::BTreeMap<String, String>,
 ) -> Result<String, String> {
-    let trimmed = kind.trim().to_string();
-    let duration = duration_ms.unwrap_or(300).max(50).min(20_000);
-    ensure_transition_source(runtime, &trimmed, duration)?;
-    runtime.program_transition_kind = trimmed.clone();
+    let kind = kind.trim();
+    let duration = duration_ms.clamp(50, 20_000);
+    let path = params.get("media_file").map(|path| path.trim());
+    if kind == "stinger" && !path.is_some_and(|path| std::path::Path::new(path).is_file()) {
+        return Err("a stinger needs an existing video file".to_string());
+    }
+    if !PROGRAM_TRANSITION_TYPES.iter().any(|(key, _)| *key == kind) {
+        return Err(format!("unknown transition kind: {kind}"));
+    }
+    if runtime.initialized {
+        ensure_transition_source(runtime, kind)?;
+    }
+    runtime.program_transition_kind = kind.to_string();
     runtime.program_transition_duration_ms = duration;
-    Ok(format!("program transition: {trimmed} ({duration}ms)"))
+    runtime.program_transition_params = params;
+    apply_transition_params(runtime);
+    Ok(format!("program transition: {kind} ({duration}ms)"))
 }
 
-/// Applies per-kind transition settings to the live transition source
-/// (duration, direction, color, softness, stinger files…). Values arrive as
-/// strings from the UI; the known keys map to typed obs_data writes.
-pub fn set_program_transition_params(
-    runtime: &mut crate::ObsRuntime,
+/// Makes the live transition the configured one, after a one-off fade.
+pub fn ensure_configured_transition(runtime: &mut crate::ObsRuntime) -> Result<(), String> {
+    if runtime.transition_source.is_null()
+        || runtime.live_transition_kind == runtime.program_transition_kind
+    {
+        return Ok(());
+    }
+    let kind = runtime.program_transition_kind.clone();
+    ensure_transition_source(runtime, &kind)?;
+    apply_transition_params(runtime);
+    Ok(())
+}
+
+/// One setting of a transition, by the name libobs has for it.
+#[derive(Debug, PartialEq)]
+enum TransitionSetting {
+    Text(&'static std::ffi::CStr, String),
+    Int(&'static std::ffi::CStr, i64),
+    Double(&'static std::ffi::CStr, f64),
+    Bool(&'static std::ffi::CStr, bool),
+}
+
+fn transition_settings(
+    kind: &str,
     params: &std::collections::BTreeMap<String, String>,
-) -> Result<String, String> {
-    if !runtime.initialized {
-        return Ok("transition params stored (offline)".to_string());
+) -> Vec<TransitionSetting> {
+    use TransitionSetting::*;
+    let text = |key: &str| params.get(key).map(|value| value.trim().to_string());
+    let number = |key: &str| text(key).and_then(|value| value.parse::<i64>().ok());
+    let flag = |key: &str| text(key).map(|value| value == "true");
+    let percent = |key: &str| number(key).map(|value| value.clamp(0, 100));
+    let mut out = Vec::new();
+    match kind {
+        "slide" | "swipe" => {
+            out.extend(text("direction").map(|value| Text(c"direction", value)));
+            if kind == "swipe" {
+                out.extend(flag("swipe_in").map(|value| Bool(c"swipe_in", value)));
+            }
+        }
+        "fade_to_color" => {
+            let color =
+                text("color").and_then(|value| crate::sources::helpers::parse_color_abgr(&value));
+            out.extend(color.map(|value| Int(c"color", value.into())));
+            out.extend(percent("switch_point").map(|value| Int(c"switch_point", value)));
+        }
+        "luma_wipe" => {
+            out.extend(text("luma_image").map(|value| Text(c"luma_image", value)));
+            let softness = percent("softness_pct").map(|value| value as f64 / 100.0);
+            out.extend(softness.map(|value| Double(c"luma_softness", value)));
+            out.extend(flag("luma_invert").map(|value| Bool(c"luma_invert", value)));
+        }
+        "stinger" => {
+            out.extend(text("media_file").map(|value| Text(c"path", value)));
+            // By time, not by frame.
+            out.push(Int(c"tp_type", 0));
+            let point = number("transition_point_ms").map(|value| value.max(0));
+            out.extend(point.map(|value| Int(c"transition_point", value)));
+        }
+        _ => {}
     }
-    if runtime.transition_source.is_null() {
-        return Err("transition source unavailable".to_string());
+    out
+}
+
+/// Gives the live transition the configured settings.
+fn apply_transition_params(runtime: &crate::ObsRuntime) {
+    if runtime.transition_source.is_null()
+        || runtime.live_transition_kind != runtime.program_transition_kind
+    {
+        return;
     }
+    let settings = transition_settings(
+        &runtime.program_transition_kind,
+        &runtime.program_transition_params,
+    );
+    // SAFETY: the source is alive while the runtime holds it, and libobs copies
+    // the strings.
     unsafe {
-        let settings = revo_lib::obs::obs_data_create();
-        for (key, value) in params {
-            let key_c = std::ffi::CString::new(key.as_str())
-                .map_err(|_| "invalid transition param key".to_string())?;
-            let wire_key = match key.as_str() {
-                // libobs calls the fade/slide duration simply "duration".
-                "duration_ms" => "duration",
-                other => other,
-            };
-            let wire_c = std::ffi::CString::new(wire_key)
-                .map_err(|_| "invalid transition param key".to_string())?;
-            match key.as_str() {
-                "duration_ms" | "sequence_fps" | "transition_point_ms" | "softness_pct" => {
-                    if let Ok(number) = value.trim().parse::<i64>() {
-                        revo_lib::obs::obs_data_set_int(settings, wire_c.as_ptr(), number);
+        let data = revo_lib::obs::obs_data_create();
+        for setting in settings {
+            match setting {
+                TransitionSetting::Text(key, value) => {
+                    if let Ok(value) = std::ffi::CString::new(value) {
+                        revo_lib::obs::obs_data_set_string(data, key.as_ptr(), value.as_ptr());
                     }
                 }
-                "color" => {
-                    if let Some(abgr) = crate::sources::helpers::parse_color_abgr(value) {
-                        revo_lib::obs::obs_data_set_int(settings, wire_c.as_ptr(), abgr as i64);
-                    }
+                TransitionSetting::Int(key, value) => {
+                    revo_lib::obs::obs_data_set_int(data, key.as_ptr(), value)
                 }
-                // direction, source_mode, media_file, sequence_dir and
-                // unknown string keys travel as strings.
-                _ => {
-                    let value_c = std::ffi::CString::new(value.as_str())
-                        .map_err(|_| "invalid transition param value".to_string())?;
-                    revo_lib::obs::obs_data_set_string(settings, wire_c.as_ptr(), value_c.as_ptr());
+                TransitionSetting::Double(key, value) => {
+                    revo_lib::obs::obs_data_set_double(data, key.as_ptr(), value)
+                }
+                TransitionSetting::Bool(key, value) => {
+                    revo_lib::obs::obs_data_set_bool(data, key.as_ptr(), value)
                 }
             }
         }
-        revo_lib::obs::obs_source_update(runtime.transition_source, settings);
-        revo_lib::obs::obs_data_release(settings);
+        revo_lib::obs::obs_source_update(runtime.transition_source, data);
+        revo_lib::obs::obs_data_release(data);
     }
-    crate::logging::trace::step("transition-params", "applied");
-    Ok("transition params applied".to_string())
 }
 
 /// Which studio-mode transition control takes the preview scene to program
@@ -188,11 +231,9 @@ pub enum ProgramSwitch {
 }
 
 /// Studio-mode transition controls: take `scene` (the armed preview) to
-/// program. `Cut` switches instantly without touching the configured
-/// transition; `Fade` swaps in a fade source at the requested duration (the
-/// configured kind follows, its duration does not); and `Configured` re-uses
-/// the configured kind, re-timed for this switch only. The per-scene
-/// transition assignment is never rewritten.
+/// program. `Cut` switches instantly, `Fade` fades at the requested duration,
+/// and `Configured` uses the configured kind, re-timed for this switch only.
+/// None of them changes the configured transition.
 pub fn switch_program_scene(
     runtime: &mut crate::ObsRuntime,
     scene: &str,
@@ -216,13 +257,8 @@ pub fn switch_program_scene(
         }
         ProgramSwitch::Fade { duration_ms } => {
             let duration = duration_ms.clamp(1, 20_000);
-            // A fade needs a fade source, so the live source is replaced and
-            // the configured kind follows it (as OBS does when a transition is
-            // taken); the configured duration is left alone.
-            let configured_duration = runtime.program_transition_duration_ms;
-            ensure_transition_source(runtime, "fade", duration)?;
-            runtime.program_transition_kind = "fade".to_string();
-            runtime.program_transition_duration_ms = configured_duration;
+            // The next ordinary switch brings the configured kind back.
+            ensure_transition_source(runtime, "fade")?;
             crate::set_current_scene_with(
                 runtime,
                 scene,
@@ -234,14 +270,12 @@ pub fn switch_program_scene(
             Ok(format!("fade to program: {scene} ({duration}ms)"))
         }
         ProgramSwitch::Configured { duration_ms } => {
-            let kind = runtime.program_transition_kind.clone();
             let fallback = runtime.program_transition_duration_ms;
             let duration = if duration_ms > 0 {
                 duration_ms
             } else {
                 fallback
             };
-            ensure_transition_source(runtime, &kind, duration)?;
             crate::set_current_scene_with(
                 runtime,
                 scene,
@@ -433,4 +467,49 @@ pub fn reorder_scene(
     index = std::cmp::min(index, runtime.scene_order.len());
     runtime.scene_order.insert(index, scene_name);
     Ok(())
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    #[test]
+    fn params_become_the_settings_libobs_knows() {
+        use TransitionSetting::*;
+        let params = std::collections::BTreeMap::from(
+            [
+                ("direction", "up"),
+                ("color", "#ff0000"),
+                ("softness_pct", "35"),
+                ("luma_image", "clock.png"),
+                ("media_file", "/a.webm"),
+                ("transition_point_ms", "400"),
+            ]
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+        );
+        assert_eq!(
+            transition_settings("slide", &params),
+            [Text(c"direction", "up".into())]
+        );
+        assert_eq!(
+            transition_settings("fade_to_color", &params),
+            [Int(c"color", 0xFF0000FF)]
+        );
+        assert_eq!(
+            transition_settings("luma_wipe", &params),
+            [
+                Text(c"luma_image", "clock.png".into()),
+                Double(c"luma_softness", 0.35)
+            ]
+        );
+        assert_eq!(
+            transition_settings("stinger", &params),
+            [
+                Text(c"path", "/a.webm".into()),
+                Int(c"tp_type", 0),
+                Int(c"transition_point", 400)
+            ]
+        );
+        assert!(transition_settings("cut", &params).is_empty());
+    }
 }

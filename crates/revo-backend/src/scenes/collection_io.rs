@@ -373,6 +373,11 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
     let doc = serde_json::json!({
         "name": "RevoStream",
         "current_scene": runtime.current_scene,
+        "transition": {
+            "kind": runtime.program_transition_kind,
+            "duration_ms": runtime.program_transition_duration_ms,
+            "params": runtime.program_transition_params
+        },
         "scenes": scenes_json
     });
     serde_json::to_string_pretty(&doc).map_err(|e| format!("export failed: {e}"))
@@ -573,6 +578,24 @@ struct Plan {
 }
 
 /// Reads and checks a collection without touching anything.
+/// The transition of the collection. One that cannot be used any more, such as
+/// a stinger without its file, leaves the one there is.
+fn apply_transition(runtime: &mut crate::ObsRuntime, saved: Option<&serde_json::Value>) {
+    let Some(saved) = saved else { return };
+    let kind = saved.get("kind").and_then(|v| v.as_str()).unwrap_or("cut");
+    let duration = saved.get("duration_ms").and_then(|v| v.as_u64());
+    let params = saved.get("params").cloned().unwrap_or_default();
+    let result = crate::scenes::scene_ops::set_program_transition(
+        runtime,
+        kind,
+        duration.unwrap_or(300).min(20_000) as u32,
+        serde_json::from_value(params).unwrap_or_default(),
+    );
+    if let Err(error) = result {
+        eprintln!("[scenes] transition not restored: {error}");
+    }
+}
+
 fn parse_collection(json: &str) -> Result<Plan, String> {
     let doc: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
@@ -877,6 +900,8 @@ fn apply_collection(
     if let Some(selected) = selected {
         let _ = crate::set_current_scene_internal(runtime, selected.as_str());
     }
+
+    apply_transition(runtime, doc.get("transition"));
 
     Ok(Loaded {
         created,

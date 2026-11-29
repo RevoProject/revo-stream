@@ -366,20 +366,17 @@ impl BackendRuntime for MockBackendRuntime {
                     }
                 }
             }
-            BackendCommand::SetTransitionKind(kind) => {
-                self.snapshot.transition_kind = Some(kind);
-            }
-            BackendCommand::SetSourceFilters {
-                id: _id,
-                filters: _,
+            BackendCommand::SetTransition {
+                kind,
+                duration_ms,
+                params,
             } => {
-                // Filters have no mock representation.
-            }
-            BackendCommand::SetTransitionParams(_params) => {
-                // Per-kind transition params have no mock representation.
-            }
-            BackendCommand::SetTransitionDuration(duration_ms) => {
+                self.snapshot.transition_kind = Some(kind);
                 self.snapshot.transition_duration_ms = duration_ms;
+                self.snapshot.transition_params = params;
+            }
+            BackendCommand::SetSourceFilters { .. } => {
+                // Filters have no mock representation.
             }
             BackendCommand::SetSourceTransform {
                 id,

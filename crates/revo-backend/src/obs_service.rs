@@ -48,6 +48,7 @@ fn changes_collection(command: &BackendCommand) -> bool {
             | AddScene(_)
             | AddSource { .. }
             | AddExistingSource(_)
+            | SetTransition { .. }
             | ToggleSourceVisibility(_)
             | SetSourcesVisible { .. }
             | MoveSource { .. }
@@ -108,8 +109,6 @@ pub struct ObsBackendRuntime {
     settings: Option<revo_core::models::AppSettings>,
     // UI-mode and selection state kept on the adapter.
     selected_source: Option<String>,
-    transition_kind: String,
-    transition_duration_ms: u32,
     studio_mode: bool,
     realtime_refresh: bool,
     preview_resolution_requests: u64,
@@ -285,8 +284,6 @@ impl ObsBackendRuntime {
             last_error: None,
             settings: crate::settings::core::settings_get().ok(),
             selected_source: None,
-            transition_kind: "cut".to_string(),
-            transition_duration_ms: 300,
             studio_mode: false,
             realtime_refresh: true,
             preview_resolution_requests: 0,
@@ -545,16 +542,9 @@ impl BackendRuntime for ObsBackendRuntime {
                 .collect(),
             muted_sources: having(|flags| flags.muted),
             volume_locked_sources: having(|flags| flags.volume_locked),
-            transition_kind: Some(if runtime.initialized {
-                runtime.program_transition_kind.clone()
-            } else {
-                self.transition_kind.clone()
-            }),
-            transition_duration_ms: if runtime.initialized {
-                runtime.program_transition_duration_ms
-            } else {
-                self.transition_duration_ms
-            },
+            transition_kind: Some(runtime.program_transition_kind.clone()),
+            transition_duration_ms: runtime.program_transition_duration_ms,
+            transition_params: runtime.program_transition_params.clone(),
             source_transforms,
             audio_levels,
             last_error: self.last_error.clone(),
@@ -798,28 +788,11 @@ impl ObsBackendRuntime {
                 })?;
                 Ok(format!("source volume lock: {id} -> {locked}"))
             }
-            BackendCommand::SetTransitionKind(kind) => {
-                self.transition_kind = kind.clone();
-                let kind = kind.clone();
-                if self.runtime.initialized {
-                    let duration = self.transition_duration_ms;
-                    scene_ops::set_program_transition(&mut self.runtime, kind, Some(duration))
-                } else {
-                    Ok(format!("transition kind: {kind} (offline)"))
-                }
-            }
-            BackendCommand::SetTransitionDuration(duration_ms) => {
-                self.transition_duration_ms = duration_ms;
-                if self.runtime.initialized {
-                    let kind = self.transition_kind.clone();
-                    scene_ops::set_program_transition(&mut self.runtime, kind, Some(duration_ms))
-                } else {
-                    Ok(format!("transition duration: {duration_ms}ms (offline)"))
-                }
-            }
-            BackendCommand::SetTransitionParams(params) => {
-                scene_ops::set_program_transition_params(&mut self.runtime, &params)
-            }
+            BackendCommand::SetTransition {
+                kind,
+                duration_ms,
+                params,
+            } => scene_ops::set_program_transition(&mut self.runtime, &kind, duration_ms, params),
             BackendCommand::StudioCut { scene } => scene_ops::switch_program_scene(
                 &mut self.runtime,
                 &scene,
@@ -1248,8 +1221,8 @@ mod tests {
     #[test]
     fn new_runtime_defaults_track_libobs_reference_values() {
         let runtime = movable();
-        assert_eq!(runtime.transition_kind, "cut");
-        assert_eq!(runtime.transition_duration_ms, 300);
+        assert_eq!(runtime.runtime.program_transition_kind, "cut");
+        assert_eq!(runtime.runtime.program_transition_duration_ms, 300);
         assert!(!runtime.runtime.initialized);
         assert_eq!(runtime.last_error, None);
     }

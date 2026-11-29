@@ -387,26 +387,22 @@ fn mixer_events_route_into_typed_backend_commands() {
 }
 
 #[test]
-fn transition_apply_routes_kind_then_clamped_duration() {
+fn applying_a_transition_is_one_command_and_closes_the_dialog() {
     let mut state = WorkspaceState::default();
+    state.active_modal = ActiveModal::Transitions;
     let commands = state.route_transition(TransitionEvent::Apply {
-        kind: "fade".into(),
-        duration_ms: 5,
+        kind: crate::components::modules::TransitionKind::Fade,
+        duration_ms: 500,
         params: Default::default(),
     });
-    assert_eq!(
-        commands,
-        vec![
-            BackendCommand::SetTransitionKind("fade".into()),
-            BackendCommand::SetTransitionDuration(5),
-            BackendCommand::SetTransitionParams(Default::default()),
-        ]
-    );
-    assert_eq!(
-        state.last_command,
-        Some(BackendCommand::SetTransitionParams(Default::default()))
-    );
-    assert!(state.route_transition(TransitionEvent::Discard).is_empty());
+    let expected = BackendCommand::SetTransition {
+        kind: "fade".into(),
+        duration_ms: 500,
+        params: Default::default(),
+    };
+    assert_eq!(commands, [expected]);
+    assert_eq!(state.active_modal, ActiveModal::None);
+    assert!(state.route_transition(TransitionEvent::Close).is_empty());
 }
 
 #[test]

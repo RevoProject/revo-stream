@@ -8,4 +8,4 @@ pub use audio_mixer::{AudioChannel, AudioMixerPanel, MixerEvent, VolumeMode};
 pub use audio_mixer_advanced_modal::{AdvancedDraft, AudioMixerAdvancedModal, Monitoring};
 pub use audio_mixer_context_menu::{AudioMixerContextMenu, ContextMenuEntry};
 pub use graphic_planner::{GraphicPlannerPanel, PlannerApplyItem, PlannerEvent, PlannerSource};
-pub use transitions::{TransitionEvent, TransitionItem, TransitionKind, TransitionsPanel};
+pub use transitions::{TransitionEvent, TransitionKind, TransitionsPanel};

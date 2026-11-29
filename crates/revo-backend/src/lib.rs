@@ -79,6 +79,10 @@ pub struct ObsRuntime {
     pub transition_source: *mut obs::obs_source,
     pub program_transition_kind: String,
     pub program_transition_duration_ms: u32,
+    pub program_transition_params: std::collections::BTreeMap<String, String>,
+    /// Kind of `transition_source`, which a one-off fade makes differ from the
+    /// configured kind until the next ordinary switch.
+    pub live_transition_kind: String,
 }
 
 impl Default for ObsRuntime {
@@ -124,6 +128,8 @@ impl Default for ObsRuntime {
             transition_source: std::ptr::null_mut(),
             program_transition_kind: "cut".to_string(),
             program_transition_duration_ms: 300,
+            program_transition_params: Default::default(),
+            live_transition_kind: "cut".to_string(),
         }
     }
 }

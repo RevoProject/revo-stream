@@ -42,10 +42,7 @@ use crate::{
             audio_mixer_advanced_modal::{AdvancedDraft, AudioMixerAdvancedModal},
             audio_mixer_context_menu::AudioMixerContextMenu,
             graphic_planner::{GraphicPlannerPanel, PlannerApplyItem, PlannerEvent},
-            transitions::{
-                blend_transition_params, TransitionEvent, TransitionItem, TransitionKind,
-                TransitionsPanel,
-            },
+            transitions::{TransitionEvent, TransitionsPanel},
         },
         quick_modal::{QuickActionEvent, QuickActionModal},
         scroll_area::ScrollArea,
@@ -606,36 +603,24 @@ impl WorkspaceState {
     }
 
     pub fn route_transition(&mut self, event: TransitionEvent) -> Vec<BackendCommand> {
-        let commands = match event {
+        self.close_modal();
+        match event {
             TransitionEvent::Apply {
                 kind,
                 duration_ms,
                 params,
             } => {
-                vec![
-                    BackendCommand::SetTransitionKind(kind),
-                    BackendCommand::SetTransitionDuration(duration_ms),
-                    BackendCommand::SetTransitionParams(params),
-                ]
+                self.status = format!("Transition: {}", kind.label());
+                let command = BackendCommand::SetTransition {
+                    kind: kind.value().to_owned(),
+                    duration_ms,
+                    params,
+                };
+                self.last_command = Some(command.clone());
+                vec![command]
             }
-            TransitionEvent::Added { name } => {
-                self.status = format!("Transition '{name}' added to the draft list");
-                Vec::new()
-            }
-            TransitionEvent::Removed => {
-                self.status = "Transition removed from the draft list".into();
-                Vec::new()
-            }
-            TransitionEvent::Discard => {
-                self.status = "Transitions draft discarded".into();
-                Vec::new()
-            }
-        };
-        if let Some(command) = commands.last() {
-            self.status = format!("Backend command: {command:?}");
-            self.last_command = Some(command.clone());
+            TransitionEvent::Close => Vec::new(),
         }
-        commands
     }
 
     pub fn route_planner(&mut self, event: PlannerEvent) -> Vec<BackendCommand> {
@@ -1082,21 +1067,7 @@ impl Workspace {
             .map(|channel| (channel.id.clone(), AdvancedDraft::default()))
             .collect();
         let tools_mixer = cx.new(|_| AudioMixerPanel::new(mixer_channels, theme));
-        let tools_transitions = cx.new(|_| {
-            let fade = blend_transition_params(&BTreeMap::new(), TransitionKind::Fade);
-            let item = TransitionItem {
-                id: "transition-1".into(),
-                name: "Transition 1".into(),
-                kind: TransitionKind::Fade,
-                params: fade,
-            };
-            TransitionsPanel::new(vec![item], theme)
-        });
-        tools_transitions.update(cx, |panel, cx| {
-            panel.set_active("transition-1");
-            panel.begin_edit();
-            cx.notify();
-        });
+        let tools_transitions = cx.new(|cx| TransitionsPanel::new(theme, cx));
         let mixer_menu = cx.new(|_| AudioMixerContextMenu {
             theme,
             ..AudioMixerContextMenu::default()
@@ -2509,6 +2480,18 @@ impl Workspace {
             }
             _ => {}
         }
+        if event == ComponentEvent::OpenTransitions {
+            let snapshot = &self.last_snapshot;
+            let reduce_motion = self.state.accessibility.reduce_motion;
+            self.tools_transitions.update(cx, |panel, _| {
+                panel.reduce_motion = reduce_motion;
+                panel.open(
+                    snapshot.transition_kind.as_deref().unwrap_or("cut"),
+                    snapshot.transition_duration_ms,
+                    &snapshot.transition_params,
+                );
+            });
+        }
         if event == ComponentEvent::OpenGraphicPlanner {
             let snapshot = &self.last_snapshot;
             self.planner.update(cx, |planner, _| planner.open(snapshot));
@@ -2662,9 +2645,9 @@ impl Workspace {
                     }
                 }
             }
-            crate::actions::ColorField::TransitionParam { transition_id, key } => {
+            crate::actions::ColorField::Transition => {
                 self.tools_transitions.update(cx, |panel, cx| {
-                    panel.update_transition_param(&transition_id, &key, color.clone());
+                    panel.set_param("color", color.clone());
                     cx.notify();
                 });
             }
@@ -2738,25 +2721,9 @@ impl Workspace {
                     }
                 }
             }
-            DropdownField::TransitionKind { transition_id } => {
-                if transition_id == "__new__" {
-                    if let Some(kind) =
-                        crate::components::modules::transitions::TransitionKind::from_value(&value)
-                    {
-                        self.tools_transitions.update(cx, |panel, cx| {
-                            panel.set_new_kind(kind);
-                            cx.notify();
-                        });
-                    }
-                } else {
-                    self.tools_transitions.update(cx, |panel, cx| {
-                        panel.set_transition_kind_value(&transition_id, &value, cx);
-                    });
-                }
-            }
-            DropdownField::TransitionParam { transition_id, key } => {
+            DropdownField::TransitionPattern => {
                 self.tools_transitions.update(cx, |panel, cx| {
-                    panel.update_transition_param(&transition_id, &key, value.clone());
+                    panel.set_param("luma_image", value.clone());
                     cx.notify();
                 });
             }
@@ -5352,22 +5319,8 @@ impl Render for Workspace {
                     .right_0()
                     .bottom_0()
                     .left_0()
-                    .bg(self.theme.overlay)
                     .occlude()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p_6()
-                    .child(modal_card(
-                        &ModalConfig {
-                            show_close: false,
-                            ..ModalConfig::standard("Transitions", ModalSize::Large)
-                        },
-                        self.theme,
-                        self.tools_transitions.clone(),
-                        Some(self.modal_cancel_footer(cx)),
-                        None,
-                    )),
+                    .child(self.tools_transitions.clone()),
             );
         }
 

@@ -50,6 +50,11 @@ pub fn set_current_scene_with(
     name: &str,
     switch: SceneSwitch<'_>,
 ) -> Result<(), String> {
+    if !matches!(switch, SceneSwitch::Forced { .. })
+        && runtime.current_scene.as_deref() != Some(name)
+    {
+        crate::scenes::scene_ops::ensure_configured_transition(runtime)?;
+    }
     let next = runtime
         .scenes
         .get(name)
