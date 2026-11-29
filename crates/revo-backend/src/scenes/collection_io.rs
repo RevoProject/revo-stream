@@ -52,15 +52,18 @@ fn export_filter_kind_from_source_id(source_id: &str) -> String {
     }
 }
 
-fn import_filter_source_ids(kind: &str) -> &'static [&'static str] {
-    match kind.trim().to_ascii_lowercase().as_str() {
-        "color_correction" => &["color_filter_v2", "color_filter"],
-        "chroma_key" => &["chroma_key_filter_v2", "chroma_key_filter"],
-        "crop_pad" => &["crop_filter"],
-        "gain" => &["gain_filter"],
-        "sharpness" => &["sharpness_filter"],
-        "scroll" => &["scroll_filter"],
-        _ => &[],
+/// Types that may implement a kind, best first. Kinds without a name of their
+/// own are types.
+fn import_filter_source_ids(kind: &str) -> Vec<&str> {
+    match kind.trim() {
+        "color_correction" => vec!["color_filter_v2", "color_filter"],
+        "chroma_key" => vec!["chroma_key_filter_v2", "chroma_key_filter"],
+        "crop_pad" => vec!["crop_filter"],
+        "gain" => vec!["gain_filter"],
+        "sharpness" => vec!["sharpness_filter_v2", "sharpness_filter"],
+        "scroll" => vec!["scroll_filter"],
+        "custom" | "" => Vec::new(),
+        other => vec![other],
     }
 }
 
@@ -186,9 +189,13 @@ unsafe fn apply_imported_filters_to_source(
 
         let mut created_filter: *mut revo_lib::obs::obs_source_t = std::ptr::null_mut();
         for source_id in filter_source_ids {
-            let Ok(filter_id_c) = std::ffi::CString::new(*source_id) else {
+            let Ok(filter_id_c) = std::ffi::CString::new(source_id) else {
                 continue;
             };
+            // libobs would make a placeholder for a type it does not have.
+            if revo_lib::obs::obs_source_get_display_name(filter_id_c.as_ptr()).is_null() {
+                continue;
+            }
             created_filter = revo_lib::obs::obs_source_create(
                 filter_id_c.as_ptr(),
                 filter_name_c.as_ptr(),

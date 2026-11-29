@@ -49,6 +49,7 @@ fn changes_collection(command: &BackendCommand) -> bool {
             | AddSource { .. }
             | AddExistingSource(_)
             | SetTransition { .. }
+            | ImportTemplate(_)
             | ToggleSourceVisibility(_)
             | SetSourcesVisible { .. }
             | MoveSource { .. }
@@ -131,6 +132,7 @@ pub struct ObsBackendRuntime {
     /// Installed themes, once read.
     themes: RefCell<Option<Vec<revo_core::models::ThemePackage>>>,
     imported_theme: (u32, String),
+    imported_template: (u32, String),
     obs_was_stopped: bool,
     /// Whether the recording was started by the stream and ends with it.
     recording_follows_stream: bool,
@@ -302,6 +304,7 @@ impl ObsBackendRuntime {
             catalog: RefCell::new(None),
             themes: RefCell::new(None),
             imported_theme: Default::default(),
+            imported_template: Default::default(),
             obs_was_stopped: false,
             recording_follows_stream: false,
             started: Instant::now(),
@@ -556,6 +559,7 @@ impl BackendRuntime for ObsBackendRuntime {
                 .get_or_insert_with(crate::settings::themes::installed_themes)
                 .clone(),
             imported_theme: self.imported_theme.clone(),
+            imported_template: self.imported_template.clone(),
             transition_duration_ms: runtime.program_transition_duration_ms,
             transition_params: runtime.program_transition_params.clone(),
             source_transforms,
@@ -900,6 +904,31 @@ impl ObsBackendRuntime {
                 let json = crate::utils::fs::read_limited(std::path::Path::new(&path))
                     .map_err(|e| format!("failed to read '{path}': {e}"))?;
                 crate::scenes::collection_io::import_scene_collection(&mut self.runtime, json)
+            }
+            BackendCommand::ImportTemplate(template) => {
+                let imported = crate::scenes::templates::import(&mut self.runtime, *template)?;
+                let count = |count: usize, what: &str| match count {
+                    1 => format!("1 {what}"),
+                    count => format!("{count} {what}s"),
+                };
+                let mut message = match imported.scenes {
+                    0 => format!("Added {}.", count(imported.items, "source")),
+                    scenes => format!(
+                        "Added {} with {}.",
+                        count(scenes, "scene"),
+                        count(imported.items, "source")
+                    ),
+                };
+                if imported.hidden > 0 {
+                    message += " Browser sources are hidden until you check their address and \
+                                show them.";
+                }
+                if !imported.failed.is_empty() {
+                    message += &format!(" Not created: {}.", imported.failed.join(", "));
+                }
+                self.imported_template =
+                    (self.imported_template.0.wrapping_add(1), message.clone());
+                Ok(message)
             }
             BackendCommand::ImportTheme { path } => {
                 let id = crate::settings::themes::import_theme_file(std::path::Path::new(&path))?;

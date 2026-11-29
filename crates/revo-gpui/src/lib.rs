@@ -4,6 +4,7 @@ pub mod assets;
 pub mod components;
 pub mod history;
 pub mod services;
+pub mod templates;
 pub mod theme;
 pub mod themes;
 pub mod windows;

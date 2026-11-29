@@ -243,6 +243,36 @@ pub fn fetch_source_filters(
     Some(Vec::new())
 }
 
+/// Describes scenes, or sources of the current one, for a template. Callers
+/// should background this.
+pub fn template_export(
+    backend: &AnyBackend,
+    scenes: Vec<String>,
+    sources: Vec<String>,
+) -> Result<revo_core::template::Template, BackendError> {
+    #[cfg(feature = "obs-backend")]
+    if let AnyBackend::Obs(service) = backend {
+        return service
+            .call(move |client: &mut EngineClient| client.template_export(scenes, sources));
+    }
+    let _ = (backend, scenes, sources);
+    Err(BackendError::Runtime("this needs the engine".into()))
+}
+
+/// Which types exist, and where the files of templates belong. Callers should
+/// background this.
+pub fn template_check(
+    backend: &AnyBackend,
+    types: Vec<String>,
+) -> Result<(Vec<bool>, String), BackendError> {
+    #[cfg(feature = "obs-backend")]
+    if let AnyBackend::Obs(service) = backend {
+        return service.call(move |client: &mut EngineClient| client.template_check(types));
+    }
+    let _ = (backend, types);
+    Err(BackendError::Runtime("this needs the engine".into()))
+}
+
 /// Sources of one type that exist already; none for mock builds. Callers
 /// should background this.
 pub fn fetch_existing_sources(

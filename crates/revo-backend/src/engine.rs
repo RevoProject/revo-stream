@@ -450,6 +450,47 @@ fn apply_request(
             };
             writer.send(&reply)?;
         }
+        UiToEngine::TemplateExport {
+            request_id,
+            scenes,
+            sources,
+        } => {
+            let exported = crate::scenes::templates::export(&backend.runtime, &scenes, &sources);
+            let reply = match exported {
+                Ok(template) => EngineToUi::TemplateData {
+                    request_id,
+                    template,
+                },
+                Err(message) => EngineToUi::Error {
+                    request_id,
+                    message,
+                },
+            };
+            // One too large to send is reported; it must not cost the
+            // connection.
+            if writer.send(&reply).is_err() {
+                writer.send(&EngineToUi::Error {
+                    request_id,
+                    message: "the template is too large".into(),
+                })?;
+            }
+        }
+        UiToEngine::TemplateCheck { request_id, .. } if !backend.runtime.initialized => {
+            writer.send(&EngineToUi::Error {
+                request_id,
+                message: "OBS is not running. Start it first.".into(),
+            })?;
+        }
+        UiToEngine::TemplateCheck { request_id, types } => {
+            let directory = crate::settings::core::runtime_data_dir()
+                .map(|dir| dir.join("templates").to_string_lossy().into_owned())
+                .unwrap_or_default();
+            writer.send(&EngineToUi::TemplateTypes {
+                request_id,
+                available: crate::scenes::templates::types_available(&types),
+                directory,
+            })?;
+        }
         UiToEngine::ExistingSources {
             request_id,
             source_type,

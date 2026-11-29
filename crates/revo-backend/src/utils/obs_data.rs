@@ -14,6 +14,24 @@ impl ObsData {
         Ok(Self(data))
     }
 
+    /// Takes over a reference libobs returned.
+    pub fn own(data: *mut obs::obs_data_t) -> Result<Self, String> {
+        match data.is_null() {
+            true => Err("libobs returned no data".to_string()),
+            false => Ok(Self(data)),
+        }
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        let json = super::cstr::lossy(json);
+        // SAFETY: the text is alive for the call.
+        Self::own(unsafe { obs::obs_data_create_from_json(json.as_ptr()) })
+    }
+
+    pub fn as_ptr(&self) -> *mut obs::obs_data_t {
+        self.0
+    }
+
     pub fn set_string(&self, key: &std::ffi::CStr, value: &str) {
         let value = super::cstr::lossy(value);
         // SAFETY: `self` is alive and libobs copies both strings.

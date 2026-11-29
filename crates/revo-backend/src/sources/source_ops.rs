@@ -73,7 +73,7 @@ pub fn list_external_source_types(
 }
 
 /// Name of the module that registered this source type.
-unsafe fn plugin_of(type_id: *const std::os::raw::c_char) -> String {
+pub unsafe fn plugin_of(type_id: *const std::os::raw::c_char) -> String {
     let module = revo_lib::obs::obs_source_get_module(type_id);
     if module.is_null() {
         return String::new();

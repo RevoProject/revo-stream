@@ -153,6 +153,8 @@ pub enum BackendCommand {
     ImportObsSceneCollection {
         path: String,
     },
+    /// Adds scenes and sources; their files are in place already.
+    ImportTemplate(Box<crate::template::Template>),
     /// Installs a `.revotheme` file.
     ImportTheme {
         path: String,
@@ -375,6 +377,9 @@ pub struct BackendSnapshot {
     /// How many themes were imported, and the id of the last one.
     #[serde(default)]
     pub imported_theme: (u32, String),
+    /// How many templates were imported, and what came of the last one.
+    #[serde(default)]
+    pub imported_template: (u32, String),
     pub transition_duration_ms: u32,
     #[serde(default)]
     pub transition_params: std::collections::BTreeMap<String, String>,
@@ -433,6 +438,7 @@ impl Default for BackendSnapshot {
             transition_kind: Some("fade".into()),
             themes: Vec::new(),
             imported_theme: Default::default(),
+            imported_template: Default::default(),
             transition_duration_ms: 300,
             transition_params: Default::default(),
             source_transforms: Vec::new(),

@@ -322,6 +322,16 @@ pub enum UiToEngine {
     /// Fetch one source's filter list; answered with
     /// [`EngineToUi::SourceFiltersData`].
     SourceFilters { request_id: u64, id: String },
+    /// Describe scenes, or sources of the current one, for a template;
+    /// answered with [`EngineToUi::TemplateData`].
+    TemplateExport {
+        request_id: u64,
+        scenes: Vec<String>,
+        sources: Vec<String>,
+    },
+    /// Which source and filter types exist; answered with
+    /// [`EngineToUi::TemplateTypes`].
+    TemplateCheck { request_id: u64, types: Vec<String> },
     /// Sources of one type that exist already; answered with
     /// [`EngineToUi::ExistingSourcesData`]. Their pictures are captured by
     /// [`existing_source_id`].
@@ -410,6 +420,18 @@ pub enum EngineToUi {
         request_id: u64,
         filters: Vec<crate::models::SourceFilterItem>,
     },
+    /// Correlated reply to [`UiToEngine::TemplateExport`].
+    TemplateData {
+        request_id: u64,
+        template: crate::template::Template,
+    },
+    /// Correlated reply to [`UiToEngine::TemplateCheck`], in the order asked,
+    /// and where the files of templates belong.
+    TemplateTypes {
+        request_id: u64,
+        available: Vec<bool>,
+        directory: String,
+    },
     /// Correlated reply to [`UiToEngine::ExistingSources`].
     ExistingSourcesData {
         request_id: u64,
@@ -455,6 +477,8 @@ impl EngineToUi {
             | Self::StreamKeyData { request_id, .. }
             | Self::SourceSettingsData { request_id, .. }
             | Self::SourceFiltersData { request_id, .. }
+            | Self::TemplateData { request_id, .. }
+            | Self::TemplateTypes { request_id, .. }
             | Self::ExistingSourcesData { request_id, .. }
             | Self::FilterSettingsData { request_id, .. }
             | Self::SystemFontsData { request_id, .. }

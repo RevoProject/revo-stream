@@ -715,6 +715,26 @@ impl EngineClient {
             EngineToUi::SourceFiltersData { filters, .. } => filters)
     }
 
+    pub fn template_export(
+        &mut self,
+        scenes: Vec<String>,
+        sources: Vec<String>,
+    ) -> Result<revo_core::template::Template, BackendError> {
+        expect_reply!(
+            self.query(|request_id| UiToEngine::TemplateExport { request_id, scenes, sources }),
+            EngineToUi::TemplateData { template, .. } => template)
+    }
+
+    /// Which types exist, and where the files of templates belong.
+    pub fn template_check(
+        &mut self,
+        types: Vec<String>,
+    ) -> Result<(Vec<bool>, String), BackendError> {
+        expect_reply!(
+            self.query(|request_id| UiToEngine::TemplateCheck { request_id, types }),
+            EngineToUi::TemplateTypes { available, directory, .. } => (available, directory))
+    }
+
     /// Sources of one type that exist already.
     pub fn existing_sources(
         &mut self,
