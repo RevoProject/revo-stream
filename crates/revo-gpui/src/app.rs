@@ -810,6 +810,17 @@ fn output_status(snapshot: &BackendSnapshot) -> Option<String> {
         .or_else(|| describe("recording", &snapshot.record_state))
 }
 
+/// Commands whose effect is seen in a scene but not in the snapshot.
+fn changes_picture(command: &BackendCommand) -> bool {
+    matches!(
+        command,
+        BackendCommand::UpdateSource { .. }
+            | BackendCommand::SetSourceFilters { .. }
+            | BackendCommand::MoveSource { .. }
+            | BackendCommand::SetSourceTransform { .. }
+    )
+}
+
 /// Commands that must reach the engine even when its queue is full.
 fn is_lifecycle_command(command: &BackendCommand) -> bool {
     matches!(
@@ -1016,7 +1027,7 @@ impl Workspace {
             rename_draft: None,
             thumbnails: Default::default(),
             retirement: Default::default(),
-            thumbnail_cursor: 0,
+            thumbnail_queue: Default::default(),
             studio_duration_ms: "300".into(),
             studio_duration_field: crate::components::editable_text::CaretField::default(),
             studio_duration_focus: None,
@@ -1281,6 +1292,15 @@ impl Workspace {
     /// the result back on the foreground context. The backend service call
     /// blocks only the background thread, never the UI executor.
     fn refresh_snapshot(&mut self, cx: &mut Context<'_, Self>) {
+        // Properties and filters change the picture, but not the snapshot.
+        if self
+            .state
+            .last_command
+            .as_ref()
+            .is_some_and(changes_picture)
+        {
+            self.scenes.update(cx, |panel, _| panel.mark_thumbnails());
+        }
         // One request in flight and at most one queued behind it: a burst of
         // slider steps needs the state after the last one, not after each.
         if self.refresh_in_flight {
@@ -1317,9 +1337,19 @@ impl Workspace {
     /// lifecycle flags, scene rows, source rows, mixer levels, and the
     /// status-line backend error state.
     pub fn apply_snapshot(&mut self, snapshot: BackendSnapshot, cx: &mut Context<'_, Self>) {
+        let changed = self.last_snapshot.source_transforms != snapshot.source_transforms
+            || self.last_snapshot.visible_sources != snapshot.visible_sources
+            || self.last_snapshot.source_items != snapshot.source_items;
         self.scenes.update(cx, |panel, cx| {
+            // Both the scene left and the one entered, when switching.
+            if changed {
+                panel.mark_thumbnails();
+            }
             panel.scenes = snapshot_scene_items(&snapshot);
             panel.studio_mode = snapshot.studio_mode;
+            if changed {
+                panel.mark_thumbnails();
+            }
             cx.notify();
         });
         self.sources.update(cx, |panel, cx| {
@@ -2127,7 +2157,7 @@ impl Workspace {
     fn spawn_preview_loop(&mut self, cx: &mut Context<'_, Self>) {
         let _backend = self.backend.clone();
         let mut interval_ms = crate::services::preview_interval_ms(None, false, false);
-        let (mut next_thumbnail, mut next_filters) = (Instant::now(), Instant::now());
+        let mut next_filters = Instant::now();
         cx.spawn(async move |workspace, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(interval_ms.into()))
@@ -2216,19 +2246,15 @@ impl Workspace {
             if !alive {
                 return;
             }
-            // Scene thumbnails: one slow round-robin capture per cycle so the
-            // panel previews never contend with the live preview loop.
-            if Instant::now() >= next_thumbnail {
-                next_thumbnail = Instant::now() + SCENE_THUMBNAIL_INTERVAL;
-                let (backend, scene) = match workspace.update(cx, |workspace, cx| {
-                    let target = workspace
-                        .scenes
-                        .update(cx, |panel, _| panel.next_thumbnail_target());
-                    (workspace.backend.clone(), target)
-                }) {
-                    Ok((backend, Some(scene))) => (backend, scene),
-                    _ => continue,
-                };
+            // At most one scene thumbnail per cycle, so the panel previews
+            // never contend with the live preview loop.
+            let target = workspace.update(cx, |workspace, cx| {
+                let target = workspace
+                    .scenes
+                    .update(cx, |panel, _| panel.next_thumbnail_target());
+                (workspace.backend.clone(), target)
+            });
+            if let Ok((backend, Some(scene))) = target {
                 let scene_name = scene.clone();
                 let png = cx
                     .background_executor()
@@ -4994,9 +5020,6 @@ impl Workspace {
 /// Pixels requested for the 72x40 scene thumbnails, sharp up to 2x displays.
 #[cfg(feature = "obs-backend")]
 const SCENE_THUMBNAIL_SIZE: (u32, u32) = (160, 90);
-
-#[cfg(feature = "obs-backend")]
-const SCENE_THUMBNAIL_INTERVAL: Duration = Duration::from_millis(2400);
 
 /// Base UI text size the accessibility font-size multiplier scales (plan §10).
 const BASE_TEXT_PX: f32 = 13.;

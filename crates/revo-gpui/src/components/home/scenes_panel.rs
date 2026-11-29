@@ -38,7 +38,7 @@ pub struct ScenesPanel {
     pub thumbnails: HashMap<String, Arc<RenderImage>>,
     pub retirement: crate::components::frame_retirement::FrameRetirement,
     /// Round-robin cursor for the thumbnail refresh cycle.
-    pub thumbnail_cursor: usize,
+    pub thumbnail_queue: super::thumbnails::ThumbnailQueue,
     /// Studio-mode transition duration draft, in ms (§19.2).
     pub studio_duration_ms: String,
     /// Caret state for the studio duration field.
@@ -147,17 +147,20 @@ impl ScenesPanel {
         self.thumbnails.insert(scene.to_owned(), image);
     }
 
-    /// The next scene whose thumbnail should refresh (round-robin over the
-    /// current list); `None` when there are no scenes.
+    /// The scene whose thumbnail should be captured now, if any.
     pub fn next_thumbnail_target(&mut self) -> Option<String> {
-        if self.scenes.is_empty() {
-            return None;
+        let names = self.scenes.iter().map(|scene| scene.name.as_str());
+        self.thumbnail_queue.next(names, std::time::Instant::now())
+    }
+
+    /// The picture of the live and the armed scene changed.
+    pub fn mark_thumbnails(&mut self) {
+        let now = std::time::Instant::now();
+        let live = self.scenes.iter().filter(|scene| scene.active);
+        let names = live.map(|scene| scene.name.as_str());
+        for name in names.chain(self.preview_scene.as_deref()) {
+            self.thumbnail_queue.mark(name, now);
         }
-        let name = self.scenes[self.thumbnail_cursor % self.scenes.len()]
-            .name
-            .clone();
-        self.thumbnail_cursor = (self.thumbnail_cursor + 1) % self.scenes.len();
-        Some(name)
     }
 
     /// Right-click request for one scene row; positions the shared workspace
@@ -589,7 +592,7 @@ mod tests {
             rename_draft: None,
             thumbnails: Default::default(),
             retirement: Default::default(),
-            thumbnail_cursor: 0,
+            thumbnail_queue: Default::default(),
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
             studio_duration_focus: None,
@@ -617,7 +620,7 @@ mod tests {
             rename_draft: None,
             thumbnails: Default::default(),
             retirement: Default::default(),
-            thumbnail_cursor: 0,
+            thumbnail_queue: Default::default(),
             studio_duration_ms: String::new(),
             studio_duration_field: CaretField::default(),
             studio_duration_focus: None,
@@ -650,7 +653,7 @@ mod tests {
             rename_draft: None,
             thumbnails: Default::default(),
             retirement: Default::default(),
-            thumbnail_cursor: 0,
+            thumbnail_queue: Default::default(),
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
             studio_duration_focus: None,
@@ -683,7 +686,7 @@ mod tests {
             rename_draft: None,
             thumbnails: Default::default(),
             retirement: Default::default(),
-            thumbnail_cursor: 0,
+            thumbnail_queue: Default::default(),
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
             studio_duration_focus: None,
@@ -720,7 +723,7 @@ mod tests {
             rename_draft: Some(("A".into(), "  B  ".into())),
             thumbnails: Default::default(),
             retirement: Default::default(),
-            thumbnail_cursor: 0,
+            thumbnail_queue: Default::default(),
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
             studio_duration_focus: None,
@@ -743,7 +746,7 @@ mod tests {
             rename_draft: None,
             thumbnails: Default::default(),
             retirement: Default::default(),
-            thumbnail_cursor: 0,
+            thumbnail_queue: Default::default(),
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
             studio_duration_focus: None,
@@ -783,16 +786,13 @@ mod tests {
             rename_draft: None,
             thumbnails: Default::default(),
             retirement: Default::default(),
-            thumbnail_cursor: 0,
+            thumbnail_queue: Default::default(),
             studio_duration_ms: "300".into(),
             studio_duration_field: CaretField::default(),
             studio_duration_focus: None,
             studio_duration_focused: false,
             theme: RevoTheme::classic(),
         };
-        assert_eq!(panel.next_thumbnail_target().as_deref(), Some("A"));
-        assert_eq!(panel.next_thumbnail_target().as_deref(), Some("B"));
-        // The cycle wraps.
         assert_eq!(panel.next_thumbnail_target().as_deref(), Some("A"));
         panel.set_thumbnail("A", test_thumbnail());
         assert!(panel.thumbnails.contains_key("A"));
