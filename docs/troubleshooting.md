@@ -29,7 +29,7 @@ elsewhere.
 - Whether you use a packaged release artifact.
 
 ## macOS: rpaths / signing issues
-**Known:** macOS is experimental.
+**Known:** macOS is in beta.
 **Check:**
 - `REVO_TARGET`, `REVO_ARCH`.
 - Scripts in `scripts/macos/*`.

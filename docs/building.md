@@ -20,7 +20,7 @@ There is no root Cargo workspace. Build each crate by manifest path. Node.js,
 - [Linux (supported)](#linux-supported)
 - [NixOS](#nixos)
 - [Windows](#windows)
-- [macOS (experimental)](#macos-experimental)
+- [macOS (beta)](#macos-beta)
 - [Legacy Tauri/Svelte path](#legacy-taurisvelte-path)
 - [OBS bootstrapper (if needed)](#obs-bootstrapper-if-needed)
 
@@ -201,7 +201,7 @@ Outputs land in `crates/revo-gpui/target/release/bundle/`:
 The smoke tests do not start the UI: it needs a GPU-backed desktop session. They
 start the packaged engine, wait for its endpoint, and verify the boot snapshot.
 
-## macOS (experimental)
+## macOS (beta)
 
 > [!WARNING]
 > The macOS libobs hooks are not yet verified on real hardware. Use macOS builds

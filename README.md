@@ -19,8 +19,7 @@ retained only as a compatibility and behavioral-parity reference while the
 GPUI migration completes.
 
 > [!WARNING]
-> RevoStream is officially supported on Linux and Windows.
-> macOS can be run in experimental/dev mode — see
+> RevoStream is stable on Linux and Windows. macOS is in **beta** — see
 > [docs/building.md](docs/building.md).
 
 ## Highlights
@@ -160,7 +159,7 @@ Human-friendly docs for new contributors and testers:
 | Engine | Rust + OBS/libobs via `revo-lib` (`crates/revo-backend`, `revo-engine` binary) |
 | UI ↔ engine | Length-prefixed JSON over a Unix socket or loopback TCP, with newest-wins preview frames |
 | Legacy compatibility | Tauri 2 + Svelte 5/SvelteKit (frozen reference, not compiled; removed at final cutover) |
-| Packaging | Linux: tar.gz, `.run`, DEB, RPM, AppImage · Windows: ZIP, NSIS, MSI · macOS: `.app`, DMG (macOS experimental) |
+| Packaging | Linux: tar.gz, `.run`, DEB, RPM, AppImage · Windows: ZIP, NSIS, MSI · macOS: `.app`, DMG (macOS beta) |
 
 ### Repository layout
 

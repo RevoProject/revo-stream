@@ -108,7 +108,7 @@
   original single-process target is superseded by the engine-process split
   described here and implemented in the code.
 - Supported production platforms are Linux and Windows (working as of
-  `0.5.0-pre3`). macOS remains experimental. All three have active
+  `0.5.0-pre3`). macOS is in beta. All three have active
   release/runtime tooling.
 
 The GPUI application has not replaced the Tauri application yet. The Tauri/Svelte

@@ -27,7 +27,7 @@ Closes #
 
 - [ ] Linux
 - [ ] Windows
-- [ ] macOS (experimental)
+- [ ] macOS (beta)
 - [ ] Mock backend
 - [ ] Real engine (`--features obs-backend -- --obs`)
 

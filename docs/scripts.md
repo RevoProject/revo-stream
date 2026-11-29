@@ -132,7 +132,7 @@ cargo build --release --bin revo-engine --manifest-path crates/revo-backend/Carg
 
 The OBS build and runtime helpers (`checkout-obs.sh`, `configure-obs.sh`,
 `install-obs.sh`, `audit-runtime-dependencies.sh`, `verify-*`) support the
-release workflow. macOS is experimental until the libobs hooks are verified on
+release workflow. macOS is in beta until the libobs hooks are verified on
 real hardware.
 
 ## Release workflow
