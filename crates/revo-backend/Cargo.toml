@@ -17,7 +17,7 @@ uuid = { version = "1", features = ["v4"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Same URL parser that tauri re-exports; used for browser URL validation.
 url = "2"
-sha2 = "0.10"
+sha2 = "0.11"
 # System password store: Secret Service, Keychain, or Credential Manager.
 # Pure-Rust D-Bus and crypto, so no new native build dependency.
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
