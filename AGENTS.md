@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Application version: `0.5.0-pre2` (`package.json`, `src-tauri/tauri.conf.json`,
+- Application version: `0.5.0-pre3` (`package.json`, `src-tauri/tauri.conf.json`,
   and the four Rust manifests are in sync).
 - Migration branch: `feature/gpui-rewrite`.
 - `revo-lib` is pinned to the revision
@@ -12,7 +12,7 @@
   lockfiles.
 - Primary application: `crates/revo-gpui/` — the native GPUI shell. It runs on
   `MockBackendRuntime` by default and on the real backend with
-  `--features obs-backend -- --obs`.
+  `--features obs-backend` (`--mock` opts out).
 - Real backend path: the UI process contains no libobs code. `AnyBackend::Obs`
   is a `BackendService<EngineClient>` that spawns or connects to the dedicated
   `revo-engine` process (`crates/revo-backend/src/bin/revo-engine.rs`), which
@@ -118,10 +118,14 @@ in `crates/` need not be mirrored there (ADR-009). Do not remove frontend files,
 configuration, packaging code, or compatibility adapters merely because they
 are absent from the final architecture.
 
-- `crates/vendor/gpui` is GPUI 0.2.2 with two small changes (no extra presents on
-  software renderers, run-time UI scale); see its `REVOSTREAM.md` before touching
+- `crates/vendor/gpui` is GPUI 0.2.2 with three small changes (no extra presents
+  on software renderers, run-time UI scale, square corners); see its `REVOSTREAM.md` before touching
   or updating it. Views scroll through `components::scroll_area::ScrollArea`, which
   draws the bar GPUI lacks.
+- `.revotheme`: `crates/revo-gpui/src/themes.rs` reads the old web theme's colors;
+  text on a filled background is `RevoTheme::on_accent` or `text_on`, since themes
+  can be light. `.revotemplate`: `src/templates.rs` packs and encrypts, the engine's
+  `scenes/templates.rs` describes and creates. See ADR-010.
 - Shortcuts run through `Workspace::run_shortcut`; `services::hotkeys` polls the
   keyboard on X11 for those outside the window. Transitions are one
   `SetTransition` command and live in the scene collection. A source used in

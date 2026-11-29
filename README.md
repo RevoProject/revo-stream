@@ -39,7 +39,7 @@ GPUI migration completes.
 
 ## Migration checklist
 
-Status for `0.5.0-pre2` on `feature/gpui-rewrite`.
+Status for `0.5.0-pre3` on `feature/gpui-rewrite`.
 
 The project is migrating from Tauri 2 + Svelte 5/SvelteKit to native GPUI.
 `MIGRATIONS.md` contains the full architecture, phase plan, parity contract,
@@ -87,6 +87,8 @@ risks, and test strategy.
 - [x] Add the tray icon on Linux (see
       [ADR-006](docs/adr/ADR-006-tray-integration.md))
 - [ ] Add the tray icon on Windows and macOS
+- [x] Support `.revotheme` files natively, and `.revotemplate` files for scenes
+      and sources ([ADR-010](docs/adr/ADR-010-templates.md))
 - [x] Carry out the keyboard shortcuts, on X11 also in the background
 - [ ] Global shortcuts on Wayland, Windows, and macOS
 - [x] Move the macOS privacy helpers into `revo-core` and add the GPUI
