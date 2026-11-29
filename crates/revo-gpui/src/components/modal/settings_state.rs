@@ -46,6 +46,9 @@ pub enum TextField {
     ImportExportPath,
     /// Filter over all sections (not persisted).
     Search,
+    /// Chosen from lists only.
+    PreviewQuality,
+    EncoderPreference,
     /// A `ui_profile`-backed key (encoder settings, audio channels,
     /// shortcuts, accessibility…). Stored as strings inside the profile
     /// document so new options persist without schema churn.
@@ -88,8 +91,20 @@ pub enum SettingsEvent {
     },
 }
 
-pub const PREVIEW_QUALITIES: [&str; 3] = ["low", "medium", "high"];
-pub const ENCODER_PREFERENCES: [&str; 4] = ["hardware", "nvenc", "nvenclegacy", "software"];
+/// Stored value and label of each preview quality.
+pub const PREVIEW_QUALITIES: [(&str, &str); 4] = [
+    ("very_low", "Very low (7 fps)"),
+    ("low", "Low (10 fps)"),
+    ("medium", "Medium (15 fps)"),
+    ("high", "High (30 fps)"),
+];
+/// Stored value and label of each encoder preference.
+pub const ENCODER_PREFERENCES: [(&str, &str); 4] = [
+    ("hardware", "Hardware, best available"),
+    ("nvenc", "NVIDIA NVENC"),
+    ("nvenc_legacy", "NVIDIA NVENC (legacy)"),
+    ("software", "Software (x264)"),
+];
 
 /// Profile values that are whole numbers, with the range the engine accepts.
 const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 7] = [
@@ -112,9 +127,7 @@ const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 7] = [
 
 /// Options that are stored but that neither the engine nor the interface acts on
 /// yet. Rows say so, instead of looking broken.
-const INACTIVE: [&str; 30] = [
-    "a11y_font_family",
-    "a11y_ui_scale",
+const INACTIVE: [&str; 28] = [
     "audio_channels",
     "audio_desktop_device",
     "audio_low_latency",
@@ -145,6 +158,31 @@ const INACTIVE: [&str; 30] = [
     "toggle-minimize-tray",
     "toggle-autorescale",
 ];
+
+/// What an option that was never set amounts to, so lists do not show their first
+/// entry instead.
+pub fn default_choice(key: &str) -> &'static str {
+    match key {
+        "a11y_ui_scale" => "100",
+        "a11y_font_size" | "a11y_font_family" => "Default",
+        "a11y_color_vision" => "None",
+        "planner_undo_limit" => "25",
+        "audio_sample_rate" => "48000",
+        "audio_channels" => "Stereo",
+        "video_fps_type" => "Common",
+        "video_fps_common" => "30",
+        "video_downscale_filter" => "Bicubic",
+        "streaming_rate_control" => "CBR",
+        "streaming_cpu_preset" => "veryfast",
+        "streaming_tune" => "none",
+        "streaming_profile" => "high",
+        "record_format" | "record_custom_container" => "mkv",
+        "record_custom_type" => "file",
+        "language" => "English",
+        _ if key.starts_with("audio_channel_") => "160",
+        _ => "",
+    }
+}
 
 /// Whether an option has no effect yet.
 pub fn is_inactive(key: &str) -> bool {
@@ -409,6 +447,16 @@ impl SettingsDraft {
             TextField::RootDir => self.settings.root_dir.as_deref().unwrap_or("").to_string(),
             TextField::ImportExportPath => self.import_export_path.clone(),
             TextField::Search => self.search.clone(),
+            TextField::PreviewQuality => self
+                .settings
+                .preview_quality
+                .clone()
+                .unwrap_or_else(|| "medium".into()),
+            TextField::EncoderPreference => self
+                .settings
+                .encoder_preference
+                .clone()
+                .unwrap_or_else(|| "hardware".into()),
             TextField::ProfileKey(key) => self.profile_value(key),
         }
     }
@@ -440,6 +488,8 @@ impl SettingsDraft {
             }
             TextField::ImportExportPath => self.import_export_path = value,
             TextField::Search => self.search = value,
+            TextField::PreviewQuality => self.settings.preview_quality = Some(value),
+            TextField::EncoderPreference => self.settings.encoder_preference = Some(value),
             TextField::ProfileKey(key) => {
                 self.set_profile_value(key, value);
             }
@@ -493,33 +543,6 @@ impl SettingsDraft {
             .position(|option| option.eq_ignore_ascii_case(&current))
             .map_or(0, |index| (index + 1) % options.len());
         self.set_profile_value(key, options[index].to_string());
-    }
-
-    /// Cycles the streaming/recording video encoder preference through the
-    /// legacy option list.
-    pub fn cycle_encoder_preference(&mut self) {
-        let current = self
-            .settings
-            .encoder_preference
-            .as_deref()
-            .unwrap_or("hardware");
-        let index = ENCODER_PREFERENCES
-            .iter()
-            .position(|option| *option == current)
-            .map(|index| (index + 1) % ENCODER_PREFERENCES.len())
-            .unwrap_or(0);
-        self.settings.encoder_preference = Some(ENCODER_PREFERENCES[index].to_string());
-    }
-
-    /// Cycles the preview quality through low/medium/high.
-    pub fn cycle_preview_quality(&mut self) {
-        let current = self.settings.preview_quality.as_deref().unwrap_or("medium");
-        let index = PREVIEW_QUALITIES
-            .iter()
-            .position(|option| *option == current)
-            .map(|index| (index + 1) % PREVIEW_QUALITIES.len())
-            .unwrap_or(1);
-        self.settings.preview_quality = Some(PREVIEW_QUALITIES[index].to_string());
     }
 
     /// Boolean field values as currently drafted; `None` reads as `false`.
@@ -882,18 +905,20 @@ mod tests {
     }
 
     #[test]
-    fn cycling_options_matches_legacy_lists() {
+    fn every_choice_survives_saving() {
         let mut state = draft();
-        state.settings.encoder_preference = Some("software".into());
-        state.cycle_encoder_preference();
-        assert_eq!(
-            state.settings.encoder_preference.as_deref(),
-            Some("hardware")
-        );
-
-        state.settings.preview_quality = Some("high".into());
-        state.cycle_preview_quality();
-        assert_eq!(state.settings.preview_quality.as_deref(), Some("low"));
+        for (field, choices) in [
+            (TextField::PreviewQuality, PREVIEW_QUALITIES),
+            (TextField::EncoderPreference, ENCODER_PREFERENCES),
+        ] {
+            for (value, _) in choices {
+                state.set_field_text(field, value.into());
+                let mut saved = state.commit().unwrap();
+                revo_core::settings::normalize_settings(&mut saved);
+                let state = SettingsDraft::load(saved);
+                assert_eq!(state.field_text(field), value);
+            }
+        }
     }
 
     #[test]

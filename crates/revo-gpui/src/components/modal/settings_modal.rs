@@ -20,7 +20,8 @@ use crate::{
         caret_index_at_x, render_caret_value, CaretSession, EditModifiers,
     },
     components::modal::settings_state::{
-        is_inactive, OutputTab, SettingsDraft, SettingsEvent, SettingsSection, TextField,
+        default_choice, is_inactive, OutputTab, SettingsDraft, SettingsEvent, SettingsSection,
+        TextField, ValidationIssue, ENCODER_PREFERENCES, PREVIEW_QUALITIES,
     },
     components::modal::shortcut_capture_modal::{
         ShortcutCaptureEvent, ShortcutCaptureModal, SHORTCUTS,
@@ -30,7 +31,7 @@ use crate::{
         ModalConfig, ModalSize,
     },
     components::popup,
-    components::scroll_area::ScrollArea,
+    components::scroll_area::{ScrollArea, ScrollBar},
     theme::RevoTheme,
 };
 
@@ -207,6 +208,10 @@ pub struct SettingsModal {
     shortcut_subscription: Option<Subscription>,
     /// Whether restoring all defaults waits for confirmation.
     reset_confirm: bool,
+    /// Words to search for, and the problems of the draft; both are the same for
+    /// every row of a frame.
+    filter: Vec<String>,
+    issues: Vec<ValidationIssue>,
     /// Rows the search has left over in the section being built.
     hits: Cell<usize>,
     content_scroll: ScrollHandle,
@@ -260,6 +265,8 @@ impl SettingsModal {
             shortcut_modal: None,
             shortcut_subscription: None,
             reset_confirm: false,
+            filter: Vec::new(),
+            issues: Vec::new(),
             hits: Cell::new(0),
             content_scroll: ScrollHandle::new(),
             output_active: false,
@@ -296,7 +303,11 @@ impl SettingsModal {
             }
             self.field_order.push(field);
         }
-        let issue = self.draft.field_issue(field);
+        let issue = self
+            .issues
+            .iter()
+            .find(|issue| issue.field == Some(field))
+            .map(|issue| issue.message.clone());
         let inactive = matches!(field, TextField::ProfileKey(key) if is_inactive(key));
         let focused = self.focused_field == Some(field);
         let id = self.field_id(field);
@@ -504,17 +515,28 @@ impl SettingsModal {
 
     /// Whether the search leaves this row out. Counts the ones it keeps.
     fn hides(&self, words: &str) -> bool {
-        let filter = self.draft.search.trim().to_lowercase();
+        if self.filter.is_empty() {
+            return false;
+        }
         let words = words.to_lowercase();
-        let hidden = !filter.split_whitespace().all(|part| words.contains(part));
+        let hidden = !self.filter.iter().all(|part| words.contains(part.as_str()));
         if !hidden {
             self.hits.set(self.hits.get() + 1);
         }
         hidden
     }
 
+    /// As [`Self::hides`], without counting: spares building what stays hidden.
+    fn filtered_out(&self, label: &str) -> bool {
+        if self.filter.is_empty() {
+            return false;
+        }
+        let label = label.to_lowercase();
+        !self.filter.iter().all(|part| label.contains(part.as_str()))
+    }
+
     fn searching(&self) -> bool {
-        !self.draft.search.trim().is_empty()
+        !self.filter.is_empty()
     }
 
     /// Content that is no plain row; the words are what the search looks at.
@@ -564,6 +586,8 @@ impl SettingsModal {
             TextField::RootDir => "root-dir".into(),
             TextField::ImportExportPath => "import-export-path".into(),
             TextField::Search => "search".into(),
+            TextField::PreviewQuality => "preview-quality".into(),
+            TextField::EncoderPreference => "encoder-preference".into(),
             TextField::ProfileKey(key) => format!("profile-{key}"),
         }
     }
@@ -646,52 +670,6 @@ impl SettingsModal {
         )
     }
 
-    fn cycle_row(
-        &self,
-        label: &str,
-        value: &str,
-        id: &'static str,
-        cycle: impl Fn(&mut SettingsDraft) + Copy + 'static,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        if self.hides(label) {
-            return div().hidden();
-        }
-        div()
-            .flex()
-            .flex_row()
-            .justify_between()
-            .items_center()
-            .min_h(px(32.))
-            .child(self.row_label(label, false, self.theme.text, 14.))
-            .child(
-                div()
-                    .id(id)
-                    .cursor_pointer()
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(self.theme.border_strong)
-                    .bg(self.theme.surface_active)
-                    .text_color(self.theme.text)
-                    .text_size(px(13.))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(SharedString::from(value.to_string()))
-                    .child(crate::components::icon::icon(
-                        self.theme.text_muted,
-                        "chevron-down",
-                        12.,
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cycle(&mut this.draft);
-                        cx.notify();
-                    })),
-            )
-    }
-
     /// The shared value box + popup opener used by every select row. The
     /// popup opens only from the box itself (the label is not a click trap,
     /// plan §3.2) and carries the full (value, label) option list.
@@ -723,7 +701,8 @@ impl SettingsModal {
                 div()
                     .id(SharedString::from(id_key.to_string()))
                     .cursor_pointer()
-                    .max_w(gpui::relative(0.5))
+                    .flex_none()
+                    .max_w(px(380.))
                     .px_3()
                     .py_1()
                     .rounded_md()
@@ -738,7 +717,9 @@ impl SettingsModal {
                     .child(
                         div()
                             .min_w_0()
+                            .whitespace_nowrap()
                             .overflow_hidden()
+                            .text_ellipsis()
                             .child(SharedString::from(display)),
                     )
                     .child(crate::components::icon::icon(
@@ -755,7 +736,7 @@ impl SettingsModal {
                             let current = this.target_value(target);
                             let active = options
                                 .iter()
-                                .position(|(value, _)| *value == current)
+                                .position(|(value, _)| value.eq_ignore_ascii_case(&current))
                                 .unwrap_or(0);
                             let mut scroll = ScrollHandle::new();
                             scroll.scroll_to_item(active);
@@ -775,7 +756,14 @@ impl SettingsModal {
 
     fn target_value(&self, target: DropdownTarget) -> String {
         match target {
-            DropdownTarget::Profile(key) => self.draft.profile_value(key),
+            DropdownTarget::Profile(key) => {
+                let value = self.draft.profile_value(key);
+                if value.is_empty() {
+                    default_choice(key).to_string()
+                } else {
+                    value
+                }
+            }
             DropdownTarget::Text(field) => self.draft.field_text(field),
         }
     }
@@ -847,6 +835,30 @@ impl SettingsModal {
         }
     }
 
+    /// Select row for a typed setting.
+    fn choice_row(
+        &self,
+        label: &str,
+        field: TextField,
+        choices: &[(&str, &str)],
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        if self.filtered_out(label) {
+            return div().hidden();
+        }
+        let current = self.draft.field_text(field);
+        let pairs: Vec<(String, String)> = choices
+            .iter()
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+            .collect();
+        let display = pairs
+            .iter()
+            .find(|(value, _)| *value == current)
+            .map_or_else(|| current.clone(), |(_, label)| label.clone());
+        let id = format!("choice-{}", self.field_id(field));
+        self.dropdown_box(label, &id, display, DropdownTarget::Text(field), pairs, cx)
+    }
+
     /// Select row backed by a `ui_profile` key with a static value list.
     fn dropdown_row(
         &self,
@@ -855,6 +867,9 @@ impl SettingsModal {
         options: &'static [&'static str],
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.filtered_out(label) {
+            return div().hidden();
+        }
         let pairs: Vec<(String, String)> = options
             .iter()
             .map(|value| (value.to_string(), value.to_string()))
@@ -871,21 +886,14 @@ impl SettingsModal {
         pairs: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let current = self.draft.profile_value(key);
+        let current = self.target_value(DropdownTarget::Profile(key));
         let display = pairs
             .iter()
-            .find(|(value, _)| *value == current)
+            .find(|(value, _)| value.eq_ignore_ascii_case(&current))
             .map(|(_, label)| label.clone())
-            .unwrap_or_else(|| {
-                if current.is_empty() {
-                    pairs
-                        .first()
-                        .map(|(_, label)| label.clone())
-                        .unwrap_or_default()
-                } else {
-                    current.clone()
-                }
-            });
+            .or_else(|| (!current.is_empty()).then(|| current.clone()))
+            .or_else(|| pairs.first().map(|(_, label)| label.clone()))
+            .unwrap_or_default();
         self.dropdown_box(
             label,
             &format!("pdropdown-{key}"),
@@ -920,15 +928,15 @@ impl SettingsModal {
             .id("settings-dropdown-popup")
             .flex()
             .flex_col()
-            .w(px(220.))
+            .w(px(240.))
             .p_1()
             .gap_y(px(1.0))
             // Long option lists (profiles, encoders, services) stay
             // reachable with a visible scrollbar instead of overflowing.
             .max_h(px(260.))
             .overflow_y_scroll()
-            .scrollbar_width(px(8.))
             .track_scroll(&state.scroll)
+            .pr(px(14.))
             .bg(self.theme.surface_elevated)
             .border_1()
             .border_color(self.theme.border_strong)
@@ -940,7 +948,7 @@ impl SettingsModal {
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
             );
         for (index, (value, label)) in state.options.iter().enumerate() {
-            let selected_row = *value == selected;
+            let selected_row = value.eq_ignore_ascii_case(&selected);
             let active_row = index == state.active;
             let click_value = value.clone();
             let click_target = state.target;
@@ -951,6 +959,7 @@ impl SettingsModal {
                     )))
                     .cursor_pointer()
                     .h(px(28.))
+                    .flex_none()
                     .px_2()
                     .flex()
                     .items_center()
@@ -1006,7 +1015,14 @@ impl SettingsModal {
                             }),
                         ),
                 )
-                .child(popup::menu_at((state.x - 40., state.y + 16.), popup))
+                .child(popup::menu_at(
+                    (state.x - 40., state.y + 16.),
+                    div().relative().child(popup).child(ScrollBar::new(
+                        "settings-dropdown-bar",
+                        self.theme,
+                        &state.scroll,
+                    )),
+                ))
                 .into_any_element(),
         )
     }
@@ -1021,6 +1037,9 @@ impl SettingsModal {
         labels: &'static [&'static str],
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.filtered_out(label) {
+            return div().hidden();
+        }
         let pairs: Vec<(String, String)> = options
             .iter()
             .zip(labels.iter())
@@ -1058,6 +1077,9 @@ impl SettingsModal {
         fallback: &'static [&'static str],
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.filtered_out(label) {
+            return div().hidden();
+        }
         let pairs = self.catalog_options(pick);
         if pairs.is_empty() {
             self.dropdown_row(label, key, fallback, cx)
@@ -1081,6 +1103,9 @@ impl SettingsModal {
         fallback: &'static [&'static str],
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.filtered_out(label) {
+            return div().hidden();
+        }
         let current = self.draft.profile_value(key);
         let catalog = self.catalog_options(pick);
         if catalog.is_empty() {
@@ -1113,6 +1138,9 @@ impl SettingsModal {
         key: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.filtered_out(label) {
+            return div().hidden();
+        }
         let mut pairs = self.catalog_options(|options| &options.video_resolutions);
         if pairs.is_empty() {
             pairs = revo_core::planner::resolution_preset_options();
@@ -1152,6 +1180,9 @@ impl SettingsModal {
         key: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if self.filtered_out(label) {
+            return div().hidden();
+        }
         let value = self.draft.profile_value(key);
         self.field_row(window, label, &value, TextField::ProfileKey(key), cx)
     }
@@ -1428,7 +1459,6 @@ impl SettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let settings = self.draft.settings().clone();
         let searching = self.searching();
         let mut body = div().flex().flex_col().gap_2();
         match section {
@@ -1676,7 +1706,7 @@ impl SettingsModal {
                         .child(self.field_row(
                             window,
                             "Recording path",
-                            &settings.record_path,
+                            &self.draft.settings().record_path.clone(),
                             TextField::RecordPath,
                             cx,
                         ))
@@ -1865,7 +1895,7 @@ impl SettingsModal {
                     .child(self.field_row(
                         window,
                         "Stream URL",
-                        &settings.stream_url,
+                        &self.draft.settings().stream_url.clone(),
                         TextField::StreamUrl,
                         cx,
                     ));
@@ -1880,7 +1910,7 @@ impl SettingsModal {
                     .child(div().flex_1().min_w_0().child(self.field_row(
                         window,
                         "Stream key",
-                        settings.stream_key.as_str(),
+                        &self.draft.settings().stream_key.clone(),
                         TextField::StreamKey,
                         cx,
                     )));
@@ -2308,7 +2338,7 @@ impl SettingsModal {
                     .child(self.field_row(
                         window,
                         "Active profile",
-                        settings.active_profile.as_deref().unwrap_or("default"),
+                        &self.draft.field_text(TextField::ActiveProfile),
                         TextField::ActiveProfile,
                         cx,
                     ))
@@ -2325,14 +2355,14 @@ impl SettingsModal {
                     .child(self.field_row(
                         window,
                         "Project root (optional)",
-                        settings.root_dir.as_deref().unwrap_or(""),
+                        &self.draft.field_text(TextField::RootDir),
                         TextField::RootDir,
                         cx,
                     ))
                     .child(self.field_row(
                         window,
                         "OBS Plugins path (optional)",
-                        settings.obs_plugins_path.as_deref().unwrap_or(""),
+                        &self.draft.field_text(TextField::ObsPluginsPath),
                         TextField::ObsPluginsPath,
                         cx,
                     ))
@@ -2344,18 +2374,16 @@ impl SettingsModal {
                         cx,
                     ))
                     .child(self.group_label("Preview and encoding"))
-                    .child(self.cycle_row(
+                    .child(self.choice_row(
                         "Preview quality",
-                        settings.preview_quality.as_deref().unwrap_or("medium"),
-                        "cycle-quality",
-                        SettingsDraft::cycle_preview_quality,
+                        TextField::PreviewQuality,
+                        &PREVIEW_QUALITIES,
                         cx,
                     ))
-                    .child(self.cycle_row(
+                    .child(self.choice_row(
                         "Video encoder",
-                        settings.encoder_preference.as_deref().unwrap_or("hardware"),
-                        "cycle-encoder",
-                        SettingsDraft::cycle_encoder_preference,
+                        TextField::EncoderPreference,
+                        &ENCODER_PREFERENCES,
                         cx,
                     ))
                     .child(
@@ -2552,6 +2580,14 @@ impl Render for SettingsModal {
         // runs top to bottom).
         let mut rail = div().flex().flex_col().gap_1().w_full();
         self.field_order.clear();
+        // One letter matches nearly everything and says nothing.
+        let typed = self.draft.search.trim().to_lowercase();
+        self.filter = if typed.chars().count() < 2 {
+            Vec::new()
+        } else {
+            typed.split_whitespace().map(str::to_owned).collect()
+        };
+        self.issues = self.draft.validation_errors();
         let search = self.draft.search.clone();
         rail = rail.child(div().flex_none().pb_2().child(self.field_row(
             window,
@@ -2560,7 +2596,7 @@ impl Render for SettingsModal {
             TextField::Search,
             cx,
         )));
-        let issues = self.draft.validation_errors();
+        let issues = self.issues.clone();
         for (section, label, icon) in SECTION_LABELS {
             let active = self.draft.active_section == section && !self.searching();
             let invalid = issues.iter().any(|issue| issue.section == section);
@@ -2681,7 +2717,7 @@ impl Render for SettingsModal {
         } else {
             SharedString::from("No unsaved changes")
         };
-        let validation = self.draft.validation_errors();
+        let validation = self.issues.clone();
         let error_count = validation.len();
         let first_issue = validation.first().cloned();
         let error_note = match &first_issue {

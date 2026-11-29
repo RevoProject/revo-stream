@@ -747,6 +747,8 @@ pub struct Workspace {
         crate::components::modal::SettingsSection,
         crate::components::modal::OutputTab,
     )>,
+    /// Font the interface is set in.
+    ui_font: &'static str,
     /// State the backend reported last.
     last_snapshot: BackendSnapshot,
     refresh_in_flight: bool,
@@ -1171,6 +1173,7 @@ impl Workspace {
             #[cfg(feature = "obs-backend")]
             studio_preview_frame: None,
             settings_place: None,
+            ui_font: crate::theme::BUNDLED_FONT,
             last_snapshot: BackendSnapshot::default(),
             refresh_in_flight: false,
             refresh_queued: false,
@@ -1425,9 +1428,11 @@ impl Workspace {
         else {
             return;
         };
-        let Some(style) = profile.get("interface_style").and_then(|v| v.as_str()) else {
-            return;
-        };
+        // Without a chosen style the other options still apply.
+        let style = profile
+            .get("interface_style")
+            .and_then(|v| v.as_str())
+            .unwrap_or("future");
         let wants_classic = style.eq_ignore_ascii_case("classic");
         // Plan §10: accessibility flags live in the same profile document and
         // must re-apply when only they change, so the cache key includes them.
@@ -1444,6 +1449,9 @@ impl Workspace {
             color_vision: crate::theme::ColorVisionMode::from_profile(
                 profile.get("a11y_color_vision").and_then(|v| v.as_str()),
             ),
+            ui_scale: crate::theme::ui_scale_from_profile(
+                profile.get("a11y_ui_scale").and_then(|v| v.as_str()),
+            ),
         };
         let key = format!("{style}|{a11y:?}");
         if self.applied_theme_style.as_deref() == Some(key.as_str()) {
@@ -1451,6 +1459,7 @@ impl Workspace {
         }
         self.applied_theme_style = Some(key);
         self.state.accessibility = a11y;
+        self.ui_font = a11y.font_family.resolve(&cx.text_system().all_font_names());
         let kind = if wants_classic {
             ThemeKind::RevoClassic
         } else {
@@ -4646,6 +4655,15 @@ const PREVIEW_COLUMN_LABEL_RESERVE_PX: f32 = 20.;
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let ui_scale = self.state.accessibility.ui_scale;
+        if window.ui_scale() != ui_scale {
+            // Not while drawing; also for the other windows.
+            cx.defer(move |cx| {
+                for handle in cx.windows() {
+                    let _ = handle.update(cx, |_, window, cx| window.set_ui_scale(ui_scale, cx));
+                }
+            });
+        }
         let mode = LayoutMode::for_width(f32::from(window.viewport_size().width));
         #[cfg(feature = "obs-backend")]
         {
@@ -4725,7 +4743,7 @@ impl Render for Workspace {
             // Plan §10: font family and the base text size come from the
             // accessibility profile; inherited text picks them up, while
             // components with an explicit `text_size()` keep their own.
-            .font_family(self.state.accessibility.font_family.gpui_family())
+            .font_family(self.ui_font)
             .text_size(px(BASE_TEXT_PX * self.state.accessibility.font_size.scale()))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if let Some(start) = this.divider_drag_start {
@@ -4746,7 +4764,6 @@ impl Render for Workspace {
                     }
                 }),
             )
-            .font_family("Space Grotesk")
             .child(self.header.clone())
             .child(self.preview_surface(cx))
             .child(self.panel_divider(cx))

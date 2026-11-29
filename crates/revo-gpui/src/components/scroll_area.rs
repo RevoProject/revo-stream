@@ -30,6 +30,41 @@ fn thumb(track: f32, viewport: f32, overflow: f32, scrolled: f32) -> (f32, f32) 
     ((track - length) * share, length)
 }
 
+/// The bar alone, for a container that tracks this handle itself.
+#[derive(IntoElement)]
+pub struct ScrollBar {
+    id: ElementId,
+    theme: RevoTheme,
+    handle: ScrollHandle,
+}
+
+impl ScrollBar {
+    pub fn new(id: impl Into<ElementId>, theme: RevoTheme, handle: &ScrollHandle) -> Self {
+        Self {
+            id: id.into(),
+            theme,
+            handle: handle.clone(),
+        }
+    }
+}
+
+impl RenderOnce for ScrollBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id, cx, |_, _| BarState {
+            handle: ScrollHandle::new(),
+            grabbed: Rc::default(),
+            hovered: Rc::default(),
+        });
+        let state = state.read(cx);
+        scrollbar(
+            self.handle,
+            state.grabbed.clone(),
+            state.hovered.clone(),
+            self.theme,
+        )
+    }
+}
+
 struct BarState {
     handle: ScrollHandle,
     /// Distance from the pointer to the top of the thumb while it is dragged.

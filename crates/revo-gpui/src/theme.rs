@@ -55,6 +55,8 @@ pub struct Accessibility {
     pub font_size: FontSize,
     pub font_family: FontFamily,
     pub color_vision: ColorVisionMode,
+    /// Size of the whole interface; 1.0 is what the platform asks for.
+    pub ui_scale: f32,
 }
 
 impl Default for Accessibility {
@@ -66,6 +68,7 @@ impl Default for Accessibility {
             font_size: FontSize::Default,
             font_family: FontFamily::Default,
             color_vision: ColorVisionMode::None,
+            ui_scale: 1.0,
         }
     }
 }
@@ -107,10 +110,20 @@ impl FontSize {
     }
 }
 
+/// Ships with the application.
+pub const BUNDLED_FONT: &str = "Space Grotesk";
+
+/// Factor for a "UI scale (%)" setting.
+pub fn ui_scale_from_profile(value: Option<&str>) -> f32 {
+    let percent = value.and_then(|value| value.trim().trim_end_matches('%').parse::<f32>().ok());
+    (percent.unwrap_or(100.) / 100.).clamp(0.5, 2.)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontFamily {
     /// WCAG-friendly default stack offered by the settings modal.
     Default,
+    SansSerif,
     Serif,
     Monospace,
 }
@@ -123,19 +136,51 @@ impl FontFamily {
             .to_ascii_lowercase()
             .as_str()
         {
+            "sans-serif" | "sans serif" | "sans_serif" => Self::SansSerif,
             "serif" | "szeryfowy" => Self::Serif,
             "monospace" | "mono" => Self::Monospace,
             _ => Self::Default,
         }
     }
 
-    /// gpui font-family name; the platform falls back when it is missing.
-    pub fn gpui_family(self) -> &'static str {
-        match self {
-            Self::Default => "Zed Plex Sans",
-            Self::Serif => "Zed Plex Serif",
-            Self::Monospace => "Zed Plex Mono",
-        }
+    /// Family to render with: the first of the usual ones that is installed,
+    /// otherwise the bundled font.
+    pub fn resolve(self, installed: &[String]) -> &'static str {
+        let candidates: &[&'static str] = match self {
+            Self::Default => &[],
+            Self::SansSerif => &[
+                "Noto Sans",
+                "Inter",
+                "Cantarell",
+                "Ubuntu",
+                "Segoe UI",
+                "Helvetica Neue",
+                "Liberation Sans",
+                "Arial",
+                "DejaVu Sans",
+            ],
+            Self::Serif => &[
+                "Noto Serif",
+                "Liberation Serif",
+                "Georgia",
+                "Times New Roman",
+                "DejaVu Serif",
+            ],
+            Self::Monospace => &[
+                "JetBrains Mono",
+                "Noto Sans Mono",
+                "Cascadia Mono",
+                "Consolas",
+                "Menlo",
+                "Liberation Mono",
+                "DejaVu Sans Mono",
+            ],
+        };
+        candidates
+            .iter()
+            .find(|name| installed.iter().any(|font| font == *name))
+            .copied()
+            .unwrap_or(BUNDLED_FONT)
     }
 }
 
@@ -526,5 +571,29 @@ mod tests {
         assert_eq!(theme.text_disabled, rgb(0x5a6678));
         assert_eq!(theme.success_active, rgb(0x16a34a));
         assert_eq!(theme.overlay, rgba(0x000000cc));
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+
+    #[test]
+    fn families_resolve_to_what_is_installed() {
+        let installed: Vec<String> = ["DejaVu Serif", "Liberation Sans"].map(String::from).into();
+        let resolve = |name| FontFamily::from_profile(Some(name)).resolve(&installed);
+        assert_eq!(resolve("Default"), BUNDLED_FONT);
+        assert_eq!(resolve("Sans-serif"), "Liberation Sans");
+        assert_eq!(resolve("Serif"), "DejaVu Serif");
+        assert_eq!(resolve("Monospace"), BUNDLED_FONT, "none installed");
+    }
+
+    #[test]
+    fn the_ui_scale_is_bounded() {
+        assert_eq!(ui_scale_from_profile(Some("125")), 1.25);
+        assert_eq!(ui_scale_from_profile(Some(" 90% ")), 0.9);
+        assert_eq!(ui_scale_from_profile(None), 1.0);
+        assert_eq!(ui_scale_from_profile(Some("9000")), 2.0);
+        assert_eq!(ui_scale_from_profile(Some("x")), 1.0);
     }
 }
