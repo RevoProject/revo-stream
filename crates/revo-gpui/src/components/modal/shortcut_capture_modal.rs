@@ -225,11 +225,15 @@ impl Render for ShortcutCaptureModal {
             .flex_row()
             .justify_between()
             .items_center()
+            .gap_3()
             .p_3()
             .child(
+                // The text wraps; the buttons keep their size.
                 div()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_w_0()
                     .gap_1()
                     .text_size(px(11.))
                     .child(match warning {
@@ -243,6 +247,7 @@ impl Render for ShortcutCaptureModal {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_none()
                     .justify_end()
                     .gap_2()
                     .child(
@@ -303,7 +308,7 @@ impl Render for ShortcutCaptureModal {
 
         let config = ModalConfig::standard(
             format!("Shortcut — {}", self.action_label),
-            ModalSize::Small,
+            ModalSize::Medium,
         );
         modal_shell_with_body(
             &config,

@@ -84,15 +84,7 @@ impl Render for DropdownPickerPopup {
         let theme = self.theme;
         let at = (self.position.0 - 40.0, self.position.1 + ANCHOR_DROP);
 
-        let mut list = div()
-            .id("dropdown-picker-list")
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_h_0()
-            .max_h(px(LIST_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .scrollbar_width(px(6.));
+        let mut list = div().flex().flex_col().w_full();
         for (index, (value, label)) in self.options.iter().enumerate() {
             let selected = value == &self.current;
             let pick_value = value.clone();
@@ -159,7 +151,14 @@ impl Render for DropdownPickerPopup {
                 MouseButton::Right,
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
             )
-            .child(list);
+            .child(
+                crate::components::scroll_area::ScrollArea::new(
+                    "dropdown-picker-list",
+                    theme,
+                    list,
+                )
+                .outer(|area| area.max_h(px(LIST_MAX_HEIGHT))),
+            );
 
         div()
             .absolute()

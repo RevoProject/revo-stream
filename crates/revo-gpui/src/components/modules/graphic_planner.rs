@@ -24,6 +24,7 @@ use crate::components::modal_shell::{
     action_button, close_x_button, modal_shell_with_body, prompt_layer, switch, ButtonKind,
     ModalConfig, ModalSize,
 };
+use crate::components::scroll_area::ScrollArea;
 use crate::theme::RevoTheme;
 
 /// Screen distances, in pixels.
@@ -1068,14 +1069,7 @@ impl GraphicPlannerPanel {
 
     fn source_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let mut list = div()
-            .id("planner-sources")
-            .flex()
-            .flex_col()
-            .gap_1()
-            .min_h(px(60.))
-            .flex_1()
-            .overflow_y_scroll();
+        let mut list = div().flex().flex_col().gap_1();
         for source in self.sources.iter().rev() {
             let selected = Some(&source.id) == self.selected_id.as_ref();
             let note = if !source.placed() {
@@ -1138,7 +1132,7 @@ impl GraphicPlannerPanel {
                     })),
             );
         }
-        list
+        ScrollArea::new("planner-sources", theme, list).outer(|area| area.min_h(px(60.)).flex_1())
     }
 
     fn fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1473,32 +1467,30 @@ impl Render for GraphicPlannerPanel {
             Some(source) => source.name.clone(),
             None => "Nothing selected".into(),
         };
+        let controls = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(theme.text_strong)
+                    .text_size(px(13.))
+                    .truncate()
+                    .child(name),
+            )
+            .child(self.fields(cx))
+            .child(self.arrange_buttons(cx));
         let side = div()
-            .id("planner-side")
             .flex()
             .flex_col()
             .flex_none()
             .gap_3()
-            .w(px(224.))
+            .w(px(238.))
             .h_full()
             .min_h_0()
-            .overflow_y_scroll()
             .child(self.source_list(cx))
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_color(theme.text_strong)
-                            .text_size(px(13.))
-                            .truncate()
-                            .child(name),
-                    )
-                    .child(self.fields(cx))
-                    .child(self.arrange_buttons(cx)),
+                ScrollArea::new("planner-side", theme, controls).outer(|area| area.flex_initial()),
             );
         let hint = "Arrows move by 1 px, Shift by 10. Alt: no snapping. Shift on a corner: free \
                     proportions, while rotating: 15° steps. Tab: next source.";

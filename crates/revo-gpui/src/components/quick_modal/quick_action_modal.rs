@@ -443,15 +443,7 @@ impl Render for QuickActionModal {
                 } else {
                     // Scrollable option list (max height with a visible
                     // scrollbar) — long catalogs stay reachable.
-                    let mut list = div()
-                        .id("quick-device-list")
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .w_full()
-                        .max_h(px(220.))
-                        .overflow_y_scroll()
-                        .scrollbar_width(px(8.));
+                    let mut list = div().flex().flex_col().gap_1().w_full();
                     let options = self.device_options.clone();
                     let current = self.value.clone();
                     for (index, (value, label)) in options.into_iter().enumerate() {
@@ -488,7 +480,14 @@ impl Render for QuickActionModal {
                                 })),
                         );
                     }
-                    body = body.child(list);
+                    body = body.child(
+                        crate::components::scroll_area::ScrollArea::new(
+                            "quick-device-list",
+                            theme,
+                            list,
+                        )
+                        .outer(|area| area.max_h(px(220.))),
+                    );
                 }
             }
             _ => {

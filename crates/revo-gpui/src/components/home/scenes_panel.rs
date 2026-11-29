@@ -6,6 +6,7 @@ use gpui::{
     Render, RenderImage, SharedString, Window,
 };
 
+use crate::components::scroll_area::ScrollArea;
 use crate::{
     actions::{ComponentEvent, ContextMenuTarget},
     components::editable_text::CaretField,
@@ -378,7 +379,7 @@ impl ScenesPanel {
 impl Render for ScenesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.retirement.rendered(self.thumbnails.values(), window);
-        let mut list = div().flex().flex_col().gap_1();
+        let mut list = div().flex().flex_col().gap(px(7.)).pb_2();
         for scene in self.scenes.clone() {
             let preview = self.studio_mode && self.preview_scene.as_deref() == Some(&scene.name);
             let background = if scene.active {
@@ -552,7 +553,7 @@ impl Render for ScenesPanel {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::AddScene))),
                     ),
             )
-            .child(list)
+            .child(ScrollArea::new("scenes-list", self.theme, list))
     }
 }
 

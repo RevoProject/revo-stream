@@ -528,16 +528,7 @@ impl Render for DebugConsoleWindow {
             );
         }
 
-        let mut list = div()
-            .id("debug-console-rows")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .track_scroll(&self.list_scroll)
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2();
+        let mut list = div().flex().flex_col().gap_1().p_2();
         if rows.is_empty() {
             list = list.child(
                 div()
@@ -764,7 +755,10 @@ impl Render for DebugConsoleWindow {
                         }),
                 ),
             )
-            .child(list)
+            .child(
+                crate::components::scroll_area::ScrollArea::new("debug-console-rows", theme, list)
+                    .track(&self.list_scroll),
+            )
     }
 }
 

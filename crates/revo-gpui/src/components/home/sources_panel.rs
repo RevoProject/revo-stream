@@ -201,7 +201,7 @@ pub(crate) fn source_type_icon(source_type: &str, audio_capable: bool) -> &'stat
 
 impl Render for SourcesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let mut list = div().flex().flex_col().gap_1();
+        let mut list = div().flex().flex_col().gap_1().pb_2();
         for source in self.sources.clone().into_iter().rev() {
             let selected = self.selected_id.as_deref() == Some(&source.id);
             let id = source.id.clone();
@@ -470,7 +470,11 @@ impl Render for SourcesPanel {
             .size_full()
             .text_color(self.theme.text)
             .child(header)
-            .child(list)
+            .child(crate::components::scroll_area::ScrollArea::new(
+                "sources-list",
+                self.theme,
+                list,
+            ))
     }
 }
 

@@ -48,6 +48,7 @@ use crate::{
             },
         },
         quick_modal::{QuickActionEvent, QuickActionModal},
+        scroll_area::ScrollArea,
     },
     theme::{RevoTheme, ThemeKind},
     windows::{
@@ -3603,23 +3604,24 @@ impl Workspace {
             .child(
                 // The list scrolls: in a small window the last tools would
                 // otherwise be out of reach.
-                div()
-                    .id("tool-list")
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(mixer_button)
-                    .child(planner_button)
-                    .child(transitions_button)
-                    .child(plugins_button)
-                    .child(templates_button)
-                    // Plan §22: the Preview and Debug Console window entries
-                    // are removed from the Tools menu; the auxiliary window
-                    // code stays reachable for the adapter/parity path.
-                    .child(interaction_button),
+                ScrollArea::new(
+                    "tool-list",
+                    self.theme,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .pb_2()
+                        .child(mixer_button)
+                        .child(planner_button)
+                        .child(transitions_button)
+                        .child(plugins_button)
+                        .child(templates_button)
+                        // Plan §22: the Preview and Debug Console window entries
+                        // are removed from the Tools menu; the auxiliary window
+                        // code stays reachable for the adapter/parity path.
+                        .child(interaction_button),
+                ),
             )
             .child(
                 div()
@@ -3837,7 +3839,7 @@ impl Workspace {
         let band = div()
             .id("preview-surface")
             .flex_1()
-            .min_h(px(200.))
+            .min_h(px(120.))
             .flex()
             .flex_col()
             .items_center()
@@ -3935,7 +3937,8 @@ impl Workspace {
                         "",
                         &self.preview_container_sizes.program,
                         ratio,
-                        0.,
+                        // The band's bottom padding.
+                        16.,
                     )),
                 // Documented placeholder: gpui 0.2.2 `img()` accepts
                 // `Arc<Image>` bytes directly, so this surfaces the libobs
@@ -3949,7 +3952,8 @@ impl Workspace {
                         "OBS preview: waiting for first frame (150ms capture loop)",
                         &self.preview_container_sizes.program,
                         ratio,
-                        0.,
+                        // The band's bottom padding.
+                        16.,
                     )),
             };
         }
@@ -3984,58 +3988,83 @@ impl Workspace {
 
     fn lower_panels(&self, cx: &mut Context<'_, Self>, mode: LayoutMode) -> gpui::Div {
         let [first, second, third] = mode.panel_order();
+        let cell = |panel| div().flex_1().min_w_0().min_h_0().h_full().child(panel);
         let cells = match mode {
+            // Side by side, each list scrolls by itself.
             LayoutMode::Wide => div()
                 .flex()
                 .flex_row()
                 .gap_4()
-                .child(div().flex_1().min_w_0().child(self.panel(cx, first)))
-                .child(div().flex_1().min_w_0().child(self.panel(cx, second)))
-                .child(div().flex_1().min_w_0().child(self.panel(cx, third))),
-            LayoutMode::Medium => div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap_4()
-                        .child(div().flex_1().min_w_0().child(self.panel(cx, first)))
-                        .child(div().flex_1().min_w_0().child(self.panel(cx, second))),
-                )
-                .child(div().min_h(px(180.)).child(self.panel(cx, third))),
-            LayoutMode::Compact => div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(self.panel(cx, first))
-                .child(self.panel(cx, second))
-                .child(div().min_h(px(180.)).child(self.panel(cx, third))),
+                .size_full()
+                .child(cell(self.panel(cx, first)))
+                .child(cell(self.panel(cx, second)))
+                .child(cell(self.panel(cx, third)))
+                .into_any_element(),
+            // Below each other they need more height than there is, so they
+            // scroll together.
+            LayoutMode::Medium => ScrollArea::new(
+                "lower-panels",
+                self.theme,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_4()
+                            .child(div().flex_1().min_w_0().child(self.panel(cx, first)))
+                            .child(div().flex_1().min_w_0().child(self.panel(cx, second))),
+                    )
+                    .child(self.panel(cx, third)),
+            )
+            .into_any_element(),
+            LayoutMode::Compact => ScrollArea::new(
+                "lower-panels",
+                self.theme,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(self.panel(cx, first))
+                    .child(self.panel(cx, second))
+                    .child(self.panel(cx, third)),
+            )
+            .into_any_element(),
         };
-        let band = match mode {
+        let height = match mode {
             // The user-adjustable height (divider drag) replaces the fixed
             // per-mode heights; preview keeps the remaining space.
-            LayoutMode::Wide => div().h(px(self.panel_band_height)),
-            LayoutMode::Medium => div()
-                .max_h(px(self.panel_band_height + 60.))
-                .h(px(self.panel_band_height + 180.)),
-            LayoutMode::Compact => div().h(px(self.panel_band_height + 320.)),
+            LayoutMode::Wide => self.panel_band_height,
+            LayoutMode::Medium => self.panel_band_height + 60.,
+            LayoutMode::Compact => self.panel_band_height + 120.,
         };
-        band.border_1()
+        div()
+            .flex()
+            .flex_col()
+            // Gives way in a low window instead of reaching out of it.
+            .flex_shrink()
+            .min_h(px(120.))
+            .h(px(height))
+            .border_1()
             .border_color(self.theme.border)
             .rounded_lg()
-            .p_5()
-            .m_6()
+            .px_5()
+            .pt_5()
+            .pb_4()
+            .mx_6()
+            .mb_6()
+            .mt_2()
             .overflow_hidden()
             .child(cells)
     }
 
     fn panel(&self, cx: &mut Context<'_, Self>, panel: PanelKind) -> gpui::Div {
         match panel {
-            PanelKind::Scenes => div().child(self.scenes.clone()),
-            PanelKind::Sources => div().child(self.sources.clone()),
-            PanelKind::Tools => div().child(self.tools(cx)),
+            PanelKind::Scenes => div().size_full().child(self.scenes.clone()),
+            PanelKind::Sources => div().size_full().child(self.sources.clone()),
+            PanelKind::Tools => div().size_full().child(self.tools(cx)),
         }
     }
 

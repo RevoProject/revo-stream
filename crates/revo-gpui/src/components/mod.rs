@@ -13,6 +13,7 @@ pub mod modules;
 pub(crate) mod naming;
 pub mod popup;
 pub mod quick_modal;
+pub mod scroll_area;
 pub mod text_field;
 
 use gpui::{div, prelude::*, Div};

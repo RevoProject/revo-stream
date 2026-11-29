@@ -235,24 +235,17 @@ impl PluginsModal {
             .child(value_box.child(self.name_caret.bounds_probe()))
     }
 
-    fn module_body(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let mut list = div()
-            .id("plugins-module-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .text_color(self.theme.text_secondary)
-                    .text_size(gpui::px(12.))
-                    .pb_1()
-                    .child(SharedString::from(format!(
-                        "Discovered modules ({})",
-                        self.draft.plugins.len()
-                    ))),
-            );
+    fn module_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div().flex().flex_col().child(
+            div()
+                .text_color(self.theme.text_secondary)
+                .text_size(gpui::px(12.))
+                .pb_1()
+                .child(SharedString::from(format!(
+                    "Discovered modules ({})",
+                    self.draft.plugins.len()
+                ))),
+        );
         for (index, plugin) in self.draft.plugins.iter().enumerate() {
             let enabled = self.draft.is_module_enabled(&plugin.module_name);
             list = list.child(self.module_row(index, &plugin.module_name, enabled, cx));
@@ -264,7 +257,8 @@ impl PluginsModal {
                     .child("No libobs modules discovered yet — start the engine to scan."),
             );
         }
-        list
+        crate::components::scroll_area::ScrollArea::new("plugins-module-list", self.theme, list)
+            .outer(|area| area.flex_1())
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {

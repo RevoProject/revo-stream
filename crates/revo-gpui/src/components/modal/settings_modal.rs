@@ -30,6 +30,7 @@ use crate::{
         ModalConfig, ModalSize,
     },
     components::popup,
+    components::scroll_area::ScrollArea,
     theme::RevoTheme,
 };
 
@@ -2549,15 +2550,7 @@ impl Render for SettingsModal {
         }
         // Vertical section rail (Svelte parity: icons above the labels, list
         // runs top to bottom).
-        let mut rail = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .w(gpui::px(176.))
-            .flex_none()
-            .h_full()
-            .id("settings-rail")
-            .overflow_y_scroll();
+        let mut rail = div().flex().flex_col().gap_1().w_full();
         self.field_order.clear();
         let search = self.draft.search.clone();
         rail = rail.child(div().flex_none().pb_2().child(self.field_row(
@@ -2680,15 +2673,7 @@ impl Render for SettingsModal {
         };
         // Only the rows scroll: sections and tabs stay in reach.
         content = content.child(
-            div()
-                .id("settings-content")
-                .flex_1()
-                .min_h_0()
-                .pr_2()
-                .overflow_y_scroll()
-                .scrollbar_width(px(8.))
-                .track_scroll(&self.content_scroll)
-                .child(rows),
+            ScrollArea::new("settings-content", self.theme, rows).track(&self.content_scroll),
         );
 
         let dirty_note = if self.draft.is_dirty() {
@@ -2888,7 +2873,15 @@ impl Render for SettingsModal {
                 .size_full()
                 .min_h_0()
                 .track_focus(&self.field_focus)
-                .child(rail)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(px(190.))
+                        .flex_none()
+                        .h_full()
+                        .child(ScrollArea::new("settings-rail", self.theme, rail)),
+                )
                 .child(content)
                 .on_key_down(on_key),
             Some(footer),

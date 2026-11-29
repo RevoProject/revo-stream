@@ -1,6 +1,6 @@
 use gpui::{div, prelude::*, px, Context, IntoElement, MouseButton, Render, SharedString, Window};
 
-use crate::theme::RevoTheme;
+use crate::{components::scroll_area::ScrollArea, theme::RevoTheme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModalSize {
@@ -272,22 +272,33 @@ pub fn modal_card(
     };
     // Taller-than-window cards clamp to the viewport (15px top/bottom
     // margin comes from the shell padding) and scroll their body.
-    let body = div()
-        .id("modal-card-body")
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_4()
-        .flex_1()
-        .min_h_0()
-        .map(|body| {
-            if config.fill {
-                body.overflow_hidden()
-            } else {
-                body.overflow_y_scroll().scrollbar_width(px(6.))
-            }
-        })
-        .child(body);
+    let body = if config.fill {
+        div()
+            .id("modal-card-body")
+            .flex()
+            .flex_col()
+            .p_4()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(body)
+            .into_any_element()
+    } else {
+        // The right padding is the scrollbar's.
+        ScrollArea::new(
+            "modal-card-body",
+            theme,
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .pl_4()
+                .py_4()
+                .child(body),
+        )
+        .into_any_element()
+    };
     let mut header = div()
         .flex()
         .flex_row()

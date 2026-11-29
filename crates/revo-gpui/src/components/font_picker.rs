@@ -188,16 +188,7 @@ impl Render for FontPickerPopup {
         };
         let filter_field = filter_field.child(self.caret.bounds_probe());
 
-        let mut list = div()
-            .id("font-picker-list")
-            .flex()
-            .flex_col()
-            .gap_y(px(1.0))
-            .w_full()
-            .min_h_0()
-            .max_h(px(LIST_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .scrollbar_width(px(6.));
+        let mut list = div().flex().flex_col().gap_y(px(1.0)).w_full();
         if !self.fonts_loaded {
             list = list.child(
                 div()
@@ -285,7 +276,10 @@ impl Render for FontPickerPopup {
         if let Some(focus) = self.main_focus.clone() {
             popup = popup.track_focus(&focus);
         }
-        let popup = popup.child(filter_field).child(list);
+        let popup = popup.child(filter_field).child(
+            crate::components::scroll_area::ScrollArea::new("font-picker-list", theme, list)
+                .outer(|area| area.max_h(px(LIST_MAX_HEIGHT))),
+        );
 
         div()
             .absolute()
