@@ -90,26 +90,31 @@ impl Default for MockBackendRuntime {
                         id: "color_source".into(),
                         label: "Color source".into(),
                         audio_capable: false,
+                        plugin: "image-source".into(),
                     },
                     revo_core::models::SourceTypeItem {
                         id: "text_ft2_source_v2".into(),
                         label: "Text (FreeType 2)".into(),
                         audio_capable: false,
+                        plugin: "text-freetype2".into(),
                     },
                     revo_core::models::SourceTypeItem {
                         id: "image_source".into(),
                         label: "Image".into(),
                         audio_capable: false,
+                        plugin: "image-source".into(),
                     },
                     revo_core::models::SourceTypeItem {
                         id: "browser_source".into(),
                         label: "Browser".into(),
                         audio_capable: false,
+                        plugin: "obs-browser".into(),
                     },
                     revo_core::models::SourceTypeItem {
                         id: "monitor_capture".into(),
                         label: "Display capture".into(),
                         audio_capable: true,
+                        plugin: "linux-capture".into(),
                     },
                 ],
                 select_options: Some(mock_select_options()),
@@ -255,6 +260,11 @@ impl BackendRuntime for MockBackendRuntime {
                         visible: true,
                         audio_capable: false,
                     });
+            }
+            BackendCommand::AddExistingSource(name) => {
+                return Err(BackendError::Runtime(format!(
+                    "there is no source '{name}'"
+                )));
             }
             BackendCommand::SelectSource(id) => self.snapshot.selected_source = Some(id),
             BackendCommand::SetRecordingPaused(paused) => {
@@ -509,6 +519,7 @@ impl MockBackendRuntime {
                 id: id.to_string(),
                 label: label.to_string(),
                 audio_capable,
+                plugin: String::new(),
             })
             .collect())
     }

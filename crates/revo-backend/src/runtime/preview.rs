@@ -196,7 +196,15 @@ pub fn capture_screenshot(
         }
     }
 
-    let render_source = if let Some(raw_id) = source_id {
+    // Kept alive until the capture is over.
+    let existing = source_id
+        .as_deref()
+        .and_then(|id| id.strip_prefix(revo_core::ipc::EXISTING_SOURCE))
+        .map(ExistingSource::find)
+        .transpose()?;
+    let render_source = if let Some(existing) = &existing {
+        existing.0
+    } else if let Some(raw_id) = source_id {
         let source_key = raw_id.trim().to_string();
         if source_key.is_empty() {
             let scene_source = match crate::current_scene(runtime) {
@@ -303,6 +311,28 @@ pub fn capture_screenshot(
         capture_generation,
         capture_scene_output,
     }))
+}
+
+/// A source looked up by name, with the reference that lookup returns.
+struct ExistingSource(*mut revo_lib::obs::obs_source);
+
+impl ExistingSource {
+    fn find(name: &str) -> Result<Self, String> {
+        let name = std::ffi::CString::new(name).map_err(|_| "invalid source name".to_string())?;
+        // SAFETY: the name outlives the call; the reference is released on drop.
+        let source = unsafe { revo_lib::obs::obs_get_source_by_name(name.as_ptr()) };
+        if source.is_null() {
+            return Err("unknown source".into());
+        }
+        Ok(Self(source))
+    }
+}
+
+impl Drop for ExistingSource {
+    fn drop(&mut self) {
+        // SAFETY: `find` took this reference.
+        unsafe { revo_lib::obs::obs_source_release(self.0) };
+    }
 }
 
 /// Size of a scene capture: the canvas scaled into the requested box.

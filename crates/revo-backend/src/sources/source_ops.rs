@@ -15,10 +15,8 @@ pub fn list_external_source_types(
     unsafe {
         loop {
             let mut id_ptr: *const std::os::raw::c_char = std::ptr::null();
-            let ok = revo_lib::obs::obs_enum_input_types(
-                idx,
-                &mut id_ptr as *mut *const std::os::raw::c_char,
-            );
+            let mut unversioned: *const std::os::raw::c_char = std::ptr::null();
+            let ok = revo_lib::obs::obs_enum_input_types2(idx, &mut id_ptr, &mut unversioned);
             if !ok {
                 break;
             }
@@ -27,7 +25,11 @@ pub fn list_external_source_types(
                 let id = std::ffi::CStr::from_ptr(id_ptr)
                     .to_string_lossy()
                     .to_string();
-                if !id.trim().is_empty() {
+                // Older versions of a type exist for collections made with them.
+                let latest = revo_lib::obs::obs_get_latest_input_type_id(unversioned);
+                let outdated =
+                    !latest.is_null() && std::ffi::CStr::from_ptr(latest).to_string_lossy() != id;
+                if !id.trim().is_empty() && !outdated {
                     let output_flags = revo_lib::obs::obs_get_source_output_flags(id_ptr);
                     if !should_expose_source_type(output_flags, cfg!(debug_assertions)) {
                         idx += 1;
@@ -56,6 +58,7 @@ pub fn list_external_source_types(
                         id,
                         label,
                         audio_capable: output_flags & revo_lib::obs::OBS_SOURCE_AUDIO != 0,
+                        plugin: plugin_of(unversioned),
                     });
                 }
             }
@@ -67,6 +70,30 @@ pub fn list_external_source_types(
     out.sort_by(|a, b| a.label.cmp(&b.label).then(a.id.cmp(&b.id)));
     out.dedup_by(|a, b| a.id == b.id);
     Ok(out)
+}
+
+/// Name of the module that registered this source type.
+unsafe fn plugin_of(type_id: *const std::os::raw::c_char) -> String {
+    let module = revo_lib::obs::obs_source_get_module(type_id);
+    if module.is_null() {
+        return String::new();
+    }
+    let text = |pointer: *const std::os::raw::c_char| {
+        if pointer.is_null() {
+            return String::new();
+        }
+        let text = std::ffi::CStr::from_ptr(pointer);
+        text.to_string_lossy().trim().to_string()
+    };
+    let name = text(revo_lib::obs::obs_get_module_name(module));
+    if !name.is_empty() {
+        return name;
+    }
+    let file = text(revo_lib::obs::obs_get_module_file_name(module));
+    match file.rsplit_once('.') {
+        Some((stem, _)) => stem.to_string(),
+        None => file,
+    }
 }
 
 struct ReusableSourceContext {
@@ -127,13 +154,14 @@ unsafe extern "C" fn collect_reusable_source(
         context.items.push(crate::ReusableSourceInfo {
             name,
             source_type: actual_type,
+            scenes: Vec::new(),
         });
     }
     true
 }
 
 pub fn list_reusable_sources(
-    _runtime: &crate::ObsRuntime,
+    runtime: &crate::ObsRuntime,
     source_type: String,
 ) -> Result<Vec<crate::ReusableSourceInfo>, String> {
     let mut context = ReusableSourceContext {
@@ -150,6 +178,23 @@ pub fn list_reusable_sources(
         .items
         .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     context.items.dedup_by(|a, b| a.name == b.name);
+    for item in &mut context.items {
+        let Ok(name) = std::ffi::CString::new(item.name.as_str()) else {
+            continue;
+        };
+        item.scenes = runtime
+            .scenes
+            .iter()
+            // SAFETY: the scene is alive while the runtime holds it.
+            .filter(|(_, scene)| unsafe {
+                !revo_lib::obs::obs_scene_find_source(scene.scene, name.as_ptr()).is_null()
+            })
+            .map(|(scene, _)| scene.clone())
+            .collect();
+        item.scenes.sort();
+    }
+    // What no scene shows is being destroyed.
+    context.items.retain(|item| !item.scenes.is_empty());
     Ok(context.items)
 }
 
@@ -158,6 +203,17 @@ pub fn add_existing_source(
     id: String,
     source_name: String,
 ) -> Result<String, String> {
+    place_existing_source(runtime, &id, &source_name, &Default::default())?;
+    Ok(format!("added existing source {source_name}"))
+}
+
+/// Shows a source that exists already in the current scene as well.
+pub fn place_existing_source(
+    runtime: &mut crate::ObsRuntime,
+    id: &str,
+    source_name: &str,
+    params: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
     let scene = crate::current_scene_mut(runtime)?;
     if crate::resolve_scene_item(scene, id.trim()).is_some_and(|item| !item.is_null()) {
         return Err("source item id already exists".to_string());
@@ -175,10 +231,15 @@ pub fn add_existing_source(
             return Err("failed to add existing source to scene".to_string());
         }
         revo_lib::obs::obs_sceneitem_set_visible(item, true);
-        scene.custom_items.insert(id.clone(), item);
+        if !params.is_empty() {
+            let transform = without_unknown_item_dims(params);
+            crate::apply_scene_item_transform(item, source, &transform);
+        }
+        scene.custom_items.insert(id.to_string(), item);
+        crate::devices::levels::attach_volmeter(source);
         revo_lib::obs::obs_source_release(source);
     }
-    Ok(format!("added existing source {source_name}"))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -468,7 +529,27 @@ pub fn collect_sources(runtime: &crate::ObsRuntime) -> Vec<crate::SourceInfo> {
     }
 }
 
+/// Whether a scene shows this source.
+unsafe fn in_any_scene(
+    scenes: &[*mut revo_lib::obs::obs_scene],
+    source: *mut revo_lib::obs::obs_source_t,
+) -> bool {
+    scenes.iter().any(|scene| {
+        let mut items: Vec<*mut revo_lib::obs::obs_scene_item> = Vec::new();
+        revo_lib::obs::obs_scene_enum_items(
+            *scene,
+            Some(crate::scenes::scene_items::collect_scene_items_cb),
+            &mut items as *mut _ as *mut std::os::raw::c_void,
+        );
+        items
+            .iter()
+            .any(|item| revo_lib::obs::obs_sceneitem_get_source(*item) == source)
+    })
+}
+
 pub fn remove_source(runtime: &mut crate::ObsRuntime, id: String) -> Result<String, String> {
+    let scenes: Vec<_> = runtime.scenes.values().map(|scene| scene.scene).collect();
+    let scenes = scenes.as_slice();
     let scene = crate::current_scene_mut(runtime)?;
     let (item_ptr, is_custom) = match id.as_str() {
         "accent" => (scene.item_accent, false),
@@ -482,9 +563,15 @@ pub fn remove_source(runtime: &mut crate::ObsRuntime, id: String) -> Result<Stri
         return Err("source not available".to_string());
     }
     unsafe {
-        let source = revo_lib::obs::obs_sceneitem_get_source(item_ptr);
-        crate::devices::levels::detach_volmeters_for_source(source);
+        // Kept alive until it is known whether another scene shows it.
+        let source =
+            revo_lib::obs::obs_source_get_ref(revo_lib::obs::obs_sceneitem_get_source(item_ptr));
         revo_lib::obs::obs_sceneitem_remove(item_ptr);
+        // Elsewhere the source lives on and stays metered.
+        if !in_any_scene(scenes, source) {
+            crate::devices::levels::detach_volmeters_for_source(source);
+        }
+        revo_lib::obs::obs_source_release(source);
         // Both custom and built-in scene items came from `obs_scene_add`,
         // which hands ownership of one reference to the caller (stored in
         // `custom_items` / the item fields). Releasing it lets the OBS source

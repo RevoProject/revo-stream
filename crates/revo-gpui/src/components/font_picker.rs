@@ -371,12 +371,20 @@ mod tests {
     fn pick_emits_only_with_a_field_and_closes() {
         let mut picker = picker();
         assert_eq!(picker.pick("DejaVu Sans".into()), None);
-        picker.open(FontField::AddSource, "DejaVu Sans".into(), (10.0, 10.0));
+        picker.open(
+            FontField::SourceFont {
+                source_id: "text".into(),
+            },
+            "DejaVu Sans".into(),
+            (10.0, 10.0),
+        );
         assert!(picker.open);
         assert_eq!(
             picker.pick("Liberation Sans".into()),
             Some(FontPickerEvent::Picked {
-                field: FontField::AddSource,
+                field: FontField::SourceFont {
+                    source_id: "text".into()
+                },
                 font: "Liberation Sans".into(),
             })
         );

@@ -696,6 +696,16 @@ struct PreviewContainerSizes {
 /// (plan §24).
 pub const OFFICIAL_WEBSITE_URL: &str = "https://github.com/revoproject/revo-stream";
 
+/// See [`Workspace::add_source`].
+struct PendingSource {
+    /// Ids there were before.
+    known: Vec<String>,
+    label: String,
+    command: BackendCommand,
+    edit: bool,
+    since: std::time::Instant,
+}
+
 pub struct Workspace {
     pub header: Entity<HeaderBar>,
     pub scenes: Entity<ScenesPanel>,
@@ -716,15 +726,8 @@ pub struct Workspace {
     pub add_source_modal: Option<Entity<AddSourceModal>>,
     pub quick_action_modal: Option<Entity<QuickActionModal>>,
     pub source_properties_modal: Option<Entity<SourcePropertiesModal>>,
-    /// Name of a just-created source; the next snapshot resolves it to an
-    /// id and opens its properties modal (Svelte-style add → properties).
-    pending_properties_source: Option<String>,
-    /// History entry waiting for a snapshot to resolve the created source's
-    /// id (undo needs the backend id for `RemoveSource`).
-    pending_history_entry: Option<crate::history::HistoryEntry>,
-    /// Basic options captured in the add-source modal; the next snapshot
-    /// resolves the created source's id and applies them via UpdateSource.
-    pending_source_params: Option<(String, std::collections::BTreeMap<String, String>)>,
+    /// A source that was added, until a snapshot has it.
+    pending_source: Option<PendingSource>,
     /// The interface style already applied from `ui_profile` (Svelte Look
     /// section); `None` until the first snapshot carries the profile.
     applied_theme_style: Option<String>,
@@ -1189,9 +1192,7 @@ impl Workspace {
             add_source_modal: None,
             quick_action_modal: None,
             source_properties_modal: None,
-            pending_properties_source: None,
-            pending_history_entry: None,
-            pending_source_params: None,
+            pending_source: None,
             applied_theme_style: None,
             source_settings_cache: std::collections::HashMap::new(),
             settings_warmed: std::collections::HashSet::new(),
@@ -1395,7 +1396,7 @@ impl Workspace {
             });
         }
         self.warm_source_settings(&snapshot, cx);
-        self.resolve_pending_properties(&snapshot, cx);
+        self.resolve_pending_source(&snapshot, cx);
         self.apply_theme_style(&snapshot, cx);
         self.apply_tray(&snapshot, cx);
         self.apply_shortcuts(&snapshot, cx);
@@ -1972,59 +1973,33 @@ impl Workspace {
         }
     }
 
-    /// Resolves a pending just-created source name to its backend id from
-    /// the snapshot and opens its properties modal (Svelte-style add →
-    /// properties flow).
-    fn resolve_pending_properties(
-        &mut self,
-        snapshot: &BackendSnapshot,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(pending) = self.pending_properties_source.take() else {
+    /// Finishes adding a source once a snapshot has it: records the undo step
+    /// and opens the editor of a new one.
+    fn resolve_pending_source(&mut self, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
+        let Some(pending) = self.pending_source.take() else {
             return;
         };
-        let match_id = snapshot
+        let added = snapshot
             .source_items
             .iter()
-            .find(|source| source.name == pending)
-            .map(|source| source.id.clone());
-        // The same resolution finalizes the deferred undo entry and applies
-        // the add-source modal's basic options.
-        if let Some(mut entry) = self.pending_history_entry.take() {
-            if entry.undo.is_empty() {
-                if let Some(id) = &match_id {
-                    entry.undo = vec![BackendCommand::RemoveSource(id.clone())];
-                    self.state.history.record(entry);
-                }
+            .find(|source| !pending.known.contains(&source.id))
+            .map(|source| (source.id.clone(), source.name.clone()));
+        let Some((id, name)) = added else {
+            // Not there yet; a failed one is given up.
+            if pending.since.elapsed() < Duration::from_secs(10) {
+                self.pending_source = Some(pending);
             }
-        }
-        if let Some((_pending_name, options)) = self.pending_source_params.take() {
-            if let Some(id) = &match_id {
-                self.dispatch(
-                    [BackendCommand::UpdateSource {
-                        update: revo_core::models::SourceUpdate {
-                            id: id.clone(),
-                            name: String::new(),
-                            source_type: String::new(),
-                            params: options
-                                .iter()
-                                .map(|(key, value)| (key.clone(), value.clone()))
-                                .collect(),
-                        },
-                    }],
-                    cx,
-                );
-            }
-        }
-        match match_id {
-            Some(id) => {
-                // The snapshot has already been applied to the panels, so
-                // the properties modal seeds with fresh data.
-                self.open_source_properties_modal(&id, false, cx);
-            }
-            None => {
-                self.state.status = format!("Source '{pending}' created (properties pending)");
-            }
+            return;
+        };
+        self.state.history.record(crate::history::HistoryEntry {
+            label: pending.label,
+            undo: vec![BackendCommand::RemoveSource(id.clone())],
+            redo: vec![pending.command],
+        });
+        self.state.status = format!("Added '{name}'");
+        if pending.edit && self.state.active_modal == ActiveModal::None {
+            self.state.active_modal = ActiveModal::SourceEditor(id.clone());
+            self.open_source_properties_modal(&id, true, cx);
         }
     }
 
@@ -2055,6 +2030,7 @@ impl Workspace {
                     });
                 }
                 if let Some(notice) = events.notice {
+                    self.pending_source = None;
                     // The new engine knows nothing the old one had cached.
                     self.source_settings_cache.clear();
                     self.settings_warmed.clear();
@@ -2692,11 +2668,6 @@ impl Workspace {
                     cx.notify();
                 });
             }
-            crate::actions::ColorField::AddSource { key } => {
-                if let Some(entity) = &self.add_source_modal {
-                    entity.update(cx, |modal, cx| modal.set_option_value(&key, &color, cx));
-                }
-            }
         }
         cx.notify();
     }
@@ -2715,13 +2686,6 @@ impl Workspace {
                             modal.set_param_value("font_face", &font, cx)
                         });
                     }
-                }
-            }
-            crate::actions::FontField::AddSource => {
-                if let Some(entity) = &self.add_source_modal {
-                    entity.update(cx, |modal, cx| {
-                        modal.set_option_value("font_face", &font, cx)
-                    });
                 }
             }
         }
@@ -2759,9 +2723,12 @@ impl Workspace {
                     }
                 }
             }
-            DropdownField::AddSourceOption { key } => {
+            DropdownField::AddSourcePlugin => {
                 if let Some(entity) = &self.add_source_modal {
-                    entity.update(cx, |modal, cx| modal.set_option_value(&key, &value, cx));
+                    entity.update(cx, |modal, cx| {
+                        modal.set_plugin(&value);
+                        cx.notify();
+                    });
                 }
             }
             DropdownField::AddFilterKind { source_id } => {
@@ -3165,34 +3132,17 @@ impl Workspace {
             )
         });
         let subscription = cx.subscribe(&entity, |this, _, event, cx| match event {
-            AddSourceEvent::Created {
-                name,
-                source_type,
-                options,
-            } => {
-                this.state.status = format!("Source '{name}' created");
-                if let Err(error) = this.backend.try_dispatch(BackendCommand::AddSource {
+            AddSourceEvent::KindChosen(kind) => this.spawn_existing_sources(kind.clone(), cx),
+            AddSourceEvent::Created { name, source_type } => {
+                let command = BackendCommand::AddSource {
                     name: name.clone(),
                     source_type: source_type.clone(),
-                }) {
-                    this.state.status = format!("Backend error: {error}");
-                }
-                // Basic per-type options apply right after creation (Svelte
-                // parity); the properties window does NOT open anymore — the
-                // next snapshot resolves the created source's id.
-                if !options.is_empty() {
-                    this.pending_source_params = Some((name.clone(), options.clone()));
-                }
-                this.pending_history_entry = Some(crate::history::HistoryEntry {
-                    label: format!("Add source '{name}'"),
-                    undo: Vec::new(),
-                    redo: vec![BackendCommand::AddSource {
-                        name: name.clone(),
-                        source_type: source_type.clone(),
-                    }],
-                });
-                this.close_add_source_modal(cx);
-                this.refresh_snapshot(cx);
+                };
+                this.add_source(name, command, true, cx);
+            }
+            AddSourceEvent::Existing { name } => {
+                let command = BackendCommand::AddExistingSource(name.clone());
+                this.add_source(name, command, false, cx);
             }
             AddSourceEvent::Cancelled => this.close_add_source_modal(cx),
         });
@@ -3211,6 +3161,97 @@ impl Workspace {
         });
         self._subscriptions.push(picker_subscription);
         self.add_source_modal = Some(entity);
+    }
+
+    /// Adds a source to the current scene. Its id, which undo and the editor
+    /// need, comes with a later snapshot.
+    fn add_source(
+        &mut self,
+        name: &str,
+        command: BackendCommand,
+        edit: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.state.status = format!("Adding '{name}'…");
+        self.pending_source = Some(PendingSource {
+            known: self
+                .last_snapshot
+                .source_items
+                .iter()
+                .map(|source| source.id.clone())
+                .collect(),
+            label: format!("Add source '{name}'"),
+            command: command.clone(),
+            edit,
+            since: std::time::Instant::now(),
+        });
+        self.close_add_source_modal(cx);
+        self.dispatch([command], cx);
+    }
+
+    /// Lists what exists of a kind for the add-source modal, and keeps pictures
+    /// of it coming for as long as the modal shows them.
+    fn spawn_existing_sources(&mut self, kind: String, cx: &mut Context<'_, Self>) {
+        let Some(modal) = self.add_source_modal.as_ref().map(Entity::downgrade) else {
+            return;
+        };
+        let backend = self.backend.clone();
+        cx.spawn(async move |_, cx| {
+            let sources = cx
+                .background_executor()
+                .spawn({
+                    let (backend, kind) = (backend.clone(), kind.clone());
+                    async move { crate::services::fetch_existing_sources(&backend, &kind) }
+                })
+                .await;
+            let names: Vec<String> = sources.iter().map(|source| source.name.clone()).collect();
+            let shown = modal.update(cx, |modal, cx| {
+                cx.notify();
+                modal.set_existing(&kind, sources)
+            });
+            if !matches!(shown, Ok(true)) {
+                return;
+            }
+            #[cfg(feature = "obs-backend")]
+            while !names.is_empty() {
+                for name in &names {
+                    let id = revo_core::ipc::existing_source_id(name);
+                    let image = cx
+                        .background_executor()
+                        .spawn({
+                            let backend = backend.clone();
+                            async move {
+                                capture_preview_frame(&backend, Some(&id), (320, 180))
+                                    .ok()
+                                    .and_then(preview_frame_image)
+                            }
+                        })
+                        .await;
+                    let shown = modal.update(cx, |modal, cx| {
+                        if modal.kind() != Some(kind.as_str()) {
+                            return false;
+                        }
+                        if let Some(image) = image {
+                            modal.set_preview(name, image);
+                            cx.notify();
+                        }
+                        true
+                    });
+                    if !matches!(shown, Ok(true)) {
+                        return;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+            }
+            #[cfg(not(feature = "obs-backend"))]
+            let _ = names;
+        })
+        .detach();
     }
 
     /// Creates the source properties modal entity seeded from the snapshot's
@@ -3801,7 +3842,11 @@ impl Workspace {
 
     /// Drops the add-source entity and closes the modal when it is active.
     fn close_add_source_modal(&mut self, cx: &mut Context<'_, Self>) {
-        self.add_source_modal = None;
+        if let Some(modal) = self.add_source_modal.take() {
+            for image in modal.update(cx, |modal, _| modal.take_previews()) {
+                cx.drop_image(image, None);
+            }
+        }
         if self.state.active_modal == ActiveModal::AddSource {
             self.state.close_modal();
             cx.notify();

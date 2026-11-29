@@ -179,13 +179,13 @@ pub(crate) fn source_type_icon(source_type: &str, audio_capable: bool) -> &'stat
         || kind.contains("alsa")
         || kind.contains("audio")
     {
-        "audio"
+        "volume"
     } else if kind.contains("ffmpeg") || kind.contains("media") {
         "media"
     } else if !is_video_like_source_type(&kind)
         && (audio_capable || is_audio_capture_source_type(&kind))
     {
-        "audio"
+        "volume"
     } else if kind.contains("window")
         || kind.contains("xcomposite")
         || kind.contains("display")

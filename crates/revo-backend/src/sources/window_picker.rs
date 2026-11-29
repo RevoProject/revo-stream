@@ -66,6 +66,7 @@ pub fn list_window_picker_items() -> Result<Vec<crate::SourceTypeItem>, String> 
                     id: value,
                     label,
                     audio_capable: false,
+                    plugin: String::new(),
                 });
             }
         }
@@ -117,6 +118,7 @@ pub fn list_window_picker_items() -> Result<Vec<crate::SourceTypeItem>, String> 
                         id: value.clone(),
                         label: format!("{} ({})", title, class),
                         audio_capable: false,
+                        plugin: String::new(),
                     });
                 }
             }

@@ -23,6 +23,7 @@ pub fn list_system_fonts() -> Result<Vec<crate::SourceTypeItem>, String> {
                     id,
                     label,
                     audio_capable: false,
+                    plugin: String::new(),
                 });
             }
         }

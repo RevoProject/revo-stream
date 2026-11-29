@@ -13,8 +13,8 @@ pub enum DropdownField {
         filter_name: String,
         key: String,
     },
-    /// One basic option of the add-source modal (including `__mode`).
-    AddSourceOption { key: String },
+    /// The plugin the add-source modal narrows the kinds down to.
+    AddSourcePlugin,
     /// The add-filter kind selector in the source editor.
     AddFilterKind { source_id: String },
     /// The selected transition's kind (re-blends default params).
@@ -172,8 +172,6 @@ pub enum ColorField {
     },
     /// One param of the selected transition draft.
     TransitionParam { transition_id: String, key: String },
-    /// One basic option of the add-source modal.
-    AddSource { key: String },
 }
 
 /// Which editing field a font-picker result belongs to.
@@ -181,8 +179,6 @@ pub enum ColorField {
 pub enum FontField {
     /// The source editor's Font row (text sources).
     SourceFont { source_id: String },
-    /// The add-source modal's font option.
-    AddSource,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

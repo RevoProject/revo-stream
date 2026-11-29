@@ -322,6 +322,13 @@ pub enum UiToEngine {
     /// Fetch one source's filter list; answered with
     /// [`EngineToUi::SourceFiltersData`].
     SourceFilters { request_id: u64, id: String },
+    /// Sources of one type that exist already; answered with
+    /// [`EngineToUi::ExistingSourcesData`]. Their pictures are captured by
+    /// [`existing_source_id`].
+    ExistingSources {
+        request_id: u64,
+        source_type: String,
+    },
     /// Fetch one filter's full settings (typed property specs from the
     /// filter's libobs property API); answered with
     /// [`EngineToUi::FilterSettingsData`]. An unknown filter name falls back
@@ -403,6 +410,11 @@ pub enum EngineToUi {
         request_id: u64,
         filters: Vec<crate::models::SourceFilterItem>,
     },
+    /// Correlated reply to [`UiToEngine::ExistingSources`].
+    ExistingSourcesData {
+        request_id: u64,
+        sources: Vec<crate::models::ReusableSourceInfo>,
+    },
     /// Correlated reply to [`UiToEngine::FilterSettings`]; `None` when the
     /// filter cannot be resolved and its `kind` has no default properties.
     FilterSettingsData {
@@ -443,6 +455,7 @@ impl EngineToUi {
             | Self::StreamKeyData { request_id, .. }
             | Self::SourceSettingsData { request_id, .. }
             | Self::SourceFiltersData { request_id, .. }
+            | Self::ExistingSourcesData { request_id, .. }
             | Self::FilterSettingsData { request_id, .. }
             | Self::SystemFontsData { request_id, .. }
             | Self::SourceDevicesData { request_id, .. }
@@ -450,6 +463,14 @@ impl EngineToUi {
         }
     }
 }
+
+/// Names a source itself in a capture request, in whichever scene it is.
+pub fn existing_source_id(name: &str) -> String {
+    format!("{EXISTING_SOURCE}{name}")
+}
+
+/// Cannot begin a name typed by people.
+pub const EXISTING_SOURCE: &str = "\u{1}source:";
 
 /// Serializes one message into a length-prefixed frame.
 pub fn encode_frame<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
@@ -634,6 +655,7 @@ mod tests {
                 id: "DejaVu Sans".into(),
                 label: "DejaVu Sans".into(),
                 audio_capable: false,
+                plugin: String::new(),
             }],
         };
         let frame = encode_frame(&fonts).expect("font list frame encodes");
@@ -659,6 +681,7 @@ mod tests {
                 id: "alsa_input.pci-0000".into(),
                 label: "Built-in Microphone".into(),
                 audio_capable: true,
+                plugin: String::new(),
             }],
         };
         let frame = encode_frame(&reply).expect("device reply encodes");

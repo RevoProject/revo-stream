@@ -47,6 +47,7 @@ fn changes_collection(command: &BackendCommand) -> bool {
             | RemoveScene(_)
             | AddScene(_)
             | AddSource { .. }
+            | AddExistingSource(_)
             | ToggleSourceVisibility(_)
             | SetSourcesVisible { .. }
             | MoveSource { .. }
@@ -361,6 +362,22 @@ impl ObsBackendRuntime {
             .collect();
         enabled.sort();
         enabled
+    }
+
+    /// An id no source of the current scene has.
+    fn free_source_id(&self, name: &str) -> String {
+        let slug = slugify_source_name(name);
+        let existing: HashSet<String> = crate::collect_sources(&self.runtime)
+            .into_iter()
+            .map(|source| source.id)
+            .collect();
+        let mut id = slug.clone();
+        let mut counter = 1;
+        while existing.contains(&id) {
+            counter += 1;
+            id = format!("{slug}-{counter}");
+        }
+        id
     }
 
     /// Captures one preview frame as raw RGBA.
@@ -697,17 +714,7 @@ impl ObsBackendRuntime {
             BackendCommand::RemoveScene(name) => scene_ops::remove_scene(&mut self.runtime, name),
             BackendCommand::AddScene(name) => scene_ops::create_scene(&mut self.runtime, name),
             BackendCommand::AddSource { name, source_type } => {
-                let slug = slugify_source_name(&name);
-                let existing: HashSet<String> = crate::collect_sources(&self.runtime)
-                    .iter()
-                    .map(|source| source.id.clone())
-                    .collect();
-                let mut id = slug.clone();
-                let mut counter = 1;
-                while existing.contains(&id) {
-                    counter += 1;
-                    id = format!("{slug}-{counter}");
-                }
+                let id = self.free_source_id(&name);
                 source_ops::create_source(
                     &mut self.runtime,
                     revo_core::models::SourceCreate {
@@ -717,6 +724,10 @@ impl ObsBackendRuntime {
                         params: HashMap::new(),
                     },
                 )
+            }
+            BackendCommand::AddExistingSource(name) => {
+                let id = self.free_source_id(&name);
+                source_ops::add_existing_source(&mut self.runtime, id, name)
             }
             BackendCommand::SelectSource(id) => {
                 self.selected_source = Some(id.clone());

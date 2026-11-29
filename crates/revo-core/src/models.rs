@@ -143,12 +143,18 @@ pub struct SourceTypeItem {
     pub label: String,
     #[serde(default)]
     pub audio_capable: bool,
+    /// The plugin that provides the type; empty when unknown.
+    #[serde(default)]
+    pub plugin: String,
 }
 
-#[derive(Clone, Serialize)]
+/// A source that exists already and can be shown in another place.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ReusableSourceInfo {
     pub name: String,
     pub source_type: String,
+    /// The scenes it is in.
+    pub scenes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

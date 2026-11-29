@@ -227,7 +227,7 @@ mod tests {
     fn open_clears_previous_state() {
         let mut picker = DropdownPickerPopup::default();
         picker.open(
-            DropdownField::AddSourceOption { key: "a".into() },
+            DropdownField::AddSourcePlugin,
             vec![("x".into(), "X".into())],
             "x".into(),
             (0.0, 0.0),

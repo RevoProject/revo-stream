@@ -1,7 +1,5 @@
-//! Default naming for freshly created scenes and sources, mirroring the
-//! placeholder scheme the user asked for: `scene-{nr}` and
-//! `source-{type}-{nr}`. Numbers continue after the highest existing suffix
-//! so a default name never collides with an existing one.
+//! Default names for new scenes and sources, which never collide with an
+//! existing one.
 
 /// Returns the next free number for `prefix`-numbered names among
 /// `existing`: one past the highest parsed suffix, or `1` when none match.
@@ -19,10 +17,16 @@ fn next_number(existing: &[String], prefix: &str) -> u32 {
     max.saturating_add(1)
 }
 
-/// Default source name: `source-{type}-{nr}` with the first free `{nr}`.
-pub fn default_source_name(existing: &[String], source_type: &str) -> String {
-    let prefix = format!("source-{source_type}-");
-    format!("{prefix}{}", next_number(existing, &prefix))
+/// Default source name: the label of its kind, numbered from the second on.
+pub fn default_source_name(existing: &[String], label: &str) -> String {
+    let taken = |name: &str| existing.iter().any(|existing| existing == name);
+    if !taken(label) {
+        return label.to_string();
+    }
+    (2..)
+        .map(|number| format!("{label} {number}"))
+        .find(|name| !taken(name))
+        .unwrap_or_default()
 }
 
 /// Default scene name: `scene-{nr}` with the first free `{nr}`.
@@ -36,24 +40,14 @@ mod tests {
     use super::*;
 
     fn names() -> Vec<String> {
-        vec![
-            "source-color_source-1".into(),
-            "source-color_source-3".into(),
-            "scene-1".into(),
-            "My Camera".into(),
-        ]
+        vec!["scene-1".into(), "My Camera".into()]
     }
 
     #[test]
-    fn source_default_continues_after_highest_suffix() {
-        assert_eq!(
-            default_source_name(&names(), "color_source"),
-            "source-color_source-4"
-        );
-        assert_eq!(
-            default_source_name(&names(), "browser_source"),
-            "source-browser_source-1"
-        );
+    fn the_second_source_of_a_kind_is_numbered() {
+        let existing = vec!["Image".to_string(), "Image 3".to_string()];
+        assert_eq!(default_source_name(&existing, "Image"), "Image 2");
+        assert_eq!(default_source_name(&existing, "Browser"), "Browser");
     }
 
     #[test]
@@ -64,11 +58,8 @@ mod tests {
 
     #[test]
     fn non_numeric_suffixes_are_ignored() {
-        let existing = vec!["source-color_source-x".into()];
-        assert_eq!(
-            default_source_name(&existing, "color_source"),
-            "source-color_source-1"
-        );
+        let existing = vec!["scene-x".into()];
+        assert_eq!(default_scene_name(&existing), "scene-1");
     }
 
     #[test]

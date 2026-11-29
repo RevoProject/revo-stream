@@ -450,6 +450,18 @@ fn apply_request(
             };
             writer.send(&reply)?;
         }
+        UiToEngine::ExistingSources {
+            request_id,
+            source_type,
+        } => {
+            let sources =
+                crate::sources::source_ops::list_reusable_sources(&backend.runtime, source_type)
+                    .unwrap_or_default();
+            writer.send(&EngineToUi::ExistingSourcesData {
+                request_id,
+                sources,
+            })?;
+        }
         UiToEngine::SourceSettings { request_id, id } => {
             let settings = crate::sources::source_ops::get_source_settings(&backend.runtime, id)
                 .ok()

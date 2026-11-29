@@ -10,6 +10,7 @@ fn audio_items(devices: Vec<crate::AudioDevice>) -> Vec<crate::SourceTypeItem> {
             id: device.id,
             label: device.name,
             audio_capable: true,
+            plugin: String::new(),
         })
         .collect()
 }

@@ -715,6 +715,17 @@ impl EngineClient {
             EngineToUi::SourceFiltersData { filters, .. } => filters)
     }
 
+    /// Sources of one type that exist already.
+    pub fn existing_sources(
+        &mut self,
+        source_type: &str,
+    ) -> Result<Vec<revo_core::models::ReusableSourceInfo>, BackendError> {
+        let source_type = source_type.to_owned();
+        expect_reply!(
+            self.query(|request_id| UiToEngine::ExistingSources { request_id, source_type }),
+            EngineToUi::ExistingSourcesData { sources, .. } => sources)
+    }
+
     /// Fetches one filter's full settings over IPC (typed property specs);
     /// `None` when the filter cannot be resolved and its kind has no
     /// default properties.

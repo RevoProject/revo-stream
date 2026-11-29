@@ -243,6 +243,23 @@ pub fn fetch_source_filters(
     Some(Vec::new())
 }
 
+/// Sources of one type that exist already; none for mock builds. Callers
+/// should background this.
+pub fn fetch_existing_sources(
+    backend: &AnyBackend,
+    source_type: &str,
+) -> Vec<revo_core::models::ReusableSourceInfo> {
+    #[cfg(feature = "obs-backend")]
+    if let AnyBackend::Obs(service) = backend {
+        let source_type = source_type.to_owned();
+        return service
+            .call(move |client: &mut EngineClient| client.existing_sources(&source_type))
+            .unwrap_or_default();
+    }
+    let _ = (backend, source_type);
+    Vec::new()
+}
+
 /// Fetches one source's full settings on whichever backend is available;
 /// the mock runtime serves typed defaults per source type so the native
 /// editor renders the same typeable fields as engine builds. Runs on the

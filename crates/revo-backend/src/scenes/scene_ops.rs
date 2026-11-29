@@ -361,6 +361,22 @@ pub fn remove_scene(runtime: &mut crate::ObsRuntime, name: String) -> Result<Str
             revo_lib::obs::obs_scene_release(state.scene);
         }
     }
+    // Removing the items stopped the metering of sources other scenes share.
+    for scene in runtime.scenes.values() {
+        let mut items: Vec<*mut revo_lib::obs::obs_scene_item> = Vec::new();
+        // SAFETY: the scene is alive and keeps its items and their sources alive.
+        unsafe {
+            revo_lib::obs::obs_scene_enum_items(
+                scene.scene,
+                Some(crate::scenes::scene_items::collect_scene_items_cb),
+                &mut items as *mut _ as *mut std::os::raw::c_void,
+            );
+            for item in items {
+                let source = revo_lib::obs::obs_sceneitem_get_source(item);
+                crate::devices::levels::attach_volmeter(source);
+            }
+        }
+    }
 
     if runtime.current_scene.as_deref() == Some(trimmed) {
         if let Some((next_name, _)) = runtime.scenes.iter().next() {

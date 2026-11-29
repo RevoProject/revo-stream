@@ -57,6 +57,8 @@ pub enum BackendCommand {
         name: String,
         source_type: String,
     },
+    /// Shows a source that exists already in the current scene as well.
+    AddExistingSource(String),
     SelectSource(String),
     ToggleSourceVisibility(String),
     /// Shows or hides every source of the current scene, or of all scenes.

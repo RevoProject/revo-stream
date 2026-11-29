@@ -19,6 +19,7 @@ pub fn list_video_device_picker_items() -> Result<Vec<crate::SourceTypeItem>, St
             id: path.clone(),
             label: path,
             audio_capable: false,
+            plugin: String::new(),
         });
     }
 

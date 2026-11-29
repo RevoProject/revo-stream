@@ -658,6 +658,9 @@ fn apply_collection(
     let mut created = 0;
     let mut skipped = 0;
     let mut held_back = 0;
+    // Sources of this collection by the name libobs gave them, so that one used
+    // in several places stays one source.
+    let mut loaded: std::collections::HashSet<String> = std::collections::HashSet::new();
     for scene_val in scenes {
         let scene_name = scene_val
             .get("name")
@@ -804,7 +807,29 @@ fn apply_collection(
             }
 
             let name = item_name;
-            let id = name.clone();
+            let mut id = name.clone();
+            if loaded.contains(&name) {
+                crate::set_current_scene_internal(runtime, scene_name.as_str())?;
+                let mut counter = 1;
+                while crate::resolve_scene_item(crate::current_scene(runtime)?, &id)
+                    .is_some_and(|item| !item.is_null())
+                {
+                    counter += 1;
+                    id = format!("{name}-{counter}");
+                }
+                let hold_back = untrusted && source_type == "browser_source";
+                match crate::sources::source_ops::place_existing_source(
+                    runtime, &id, &name, &params,
+                ) {
+                    Ok(()) => {
+                        created += 1;
+                        held_back += usize::from(hold_back);
+                        apply_imported_item_state(runtime, &id, &src, hold_back);
+                    }
+                    Err(_) => skipped += 1,
+                }
+                continue;
+            }
             let create = crate::SourceCreate {
                 id,
                 name,
@@ -815,6 +840,7 @@ fn apply_collection(
             match crate::create_source_in_scene(runtime, &create) {
                 Ok(_) => {
                     created += 1;
+                    loaded.insert(create.name.clone());
                     let imported_filters = src
                         .get("filters")
                         .and_then(|v| v.as_array())

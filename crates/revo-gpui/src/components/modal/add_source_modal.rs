@@ -1,69 +1,160 @@
-//! Functional native Add Source modal: a grid of available OBS source-type
-//! tiles (seeded from the backend snapshot), a name field, and a
-//! Create/Cancel footer. Creating dispatches `BackendCommand::AddSource`,
-//! which creates the source and places it into the current scene.
+//! Add Source, in two steps: which kind of source, then a new one or one that
+//! exists already.
+//!
+//! The kinds can be searched and narrowed down to one plugin. The second step
+//! shows what the existing sources of the kind look like; adding one of them
+//! shows the same source in another place instead of copying it.
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    MouseButton, Render, SharedString, Window,
+    div, img, prelude::*, px, AnyElement, Context, EventEmitter, FocusHandle, Focusable,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Render,
+    RenderImage, SharedString, Window,
 };
 
-use revo_core::models::SourceTypeItem;
+use revo_core::models::{ReusableSourceInfo, SourceTypeItem};
 
 use crate::{
-    actions::{ColorField, ComponentEvent, FontField},
+    actions::{ComponentEvent, DropdownField},
     components::editable_text::CaretField,
-    components::modal_shell::{modal_shell_with_body, ModalConfig, ModalSize},
+    components::home::sources_panel::source_type_icon,
+    components::icon::icon,
+    components::modal_shell::{
+        action_button, close_x_button, modal_shell_with_body, ButtonKind, ModalConfig, ModalSize,
+    },
     components::naming::default_source_name,
+    components::scroll_area::ScrollArea,
     theme::RevoTheme,
 };
 
-/// Font size and left padding shared by the name and option value boxes.
 const FIELD_FONT_PX: f32 = 13.;
 const FIELD_PAD_PX: f32 = 8.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AddSourceEvent {
-    /// The typed name, selected type and the basic per-type options.
+    /// A kind was chosen; what exists of it has to be listed.
+    KindChosen(String),
     Created {
         name: String,
         source_type: String,
-        options: std::collections::BTreeMap<String, String>,
+    },
+    Existing {
+        name: String,
     },
     Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Category {
+    Capture,
+    Media,
+    Graphics,
+    Web,
+    Audio,
+    Other,
+}
+
+impl Category {
+    const ALL: [Self; 6] = [
+        Self::Capture,
+        Self::Media,
+        Self::Graphics,
+        Self::Web,
+        Self::Audio,
+        Self::Other,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Capture => "Screen and camera",
+            Self::Media => "Video and media",
+            Self::Graphics => "Images and text",
+            Self::Web => "Web",
+            Self::Audio => "Audio",
+            Self::Other => "Other",
+        }
+    }
+
+    fn of(item: &SourceTypeItem) -> Self {
+        let id = item.id.to_ascii_lowercase();
+        let has = |words: &[&str]| words.iter().any(|word| id.contains(word));
+        if has(&["browser"]) {
+            Self::Web
+        } else if has(&["text", "image", "slideshow", "color"]) {
+            Self::Graphics
+        } else if has(&[
+            "pulse",
+            "alsa",
+            "jack",
+            "wasapi",
+            "coreaudio",
+            "audio_input",
+            "audio_output",
+        ]) {
+            Self::Audio
+        } else if has(&["ffmpeg", "vlc", "media"]) {
+            Self::Media
+        } else if has(&[
+            "capture",
+            "screen",
+            "display",
+            "monitor",
+            "window",
+            "xshm",
+            "xcomposite",
+            "pipewire",
+            "v4l2",
+            "dshow",
+            "decklink",
+            "camera",
+        ]) {
+            Self::Capture
+        } else if item.audio_capable && has(&["audio", "sound"]) {
+            Self::Audio
+        } else {
+            Self::Other
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Search,
+    Name,
 }
 
 pub struct AddSourceModal {
     pub theme: RevoTheme,
     pub source_types: Vec<SourceTypeItem>,
-    /// Existing source names; seeds the `source-{type}-{nr}` default.
+    /// Names in use, so that the default name is free.
     pub existing_names: Vec<String>,
-    pub selected_type: Option<String>,
-    pub name: String,
-    /// Per-type basic option drafts (key → value) shown under the name
-    /// field (Svelte "most important" options parity).
-    pub option_values: std::collections::BTreeMap<String, String>,
-    focused_option: Option<String>,
-    field_focus: FocusHandle,
-    field_focused: bool,
-    /// Focuses the name field once on first render so the modal is ready to
-    /// type into without a click first.
+    search: String,
+    /// Narrows the kinds down to this plugin.
+    plugin: Option<String>,
+    /// The chosen kind, in the second step.
+    kind: Option<SourceTypeItem>,
+    /// Sources of that kind; `None` until they are listed.
+    existing: Option<Vec<ReusableSourceInfo>>,
+    previews: HashMap<String, Arc<RenderImage>>,
+    /// The existing source to add; `None` creates a new one.
+    reuse: Option<String>,
+    name: String,
+    focus: FocusHandle,
+    field: Field,
     did_initial_focus: bool,
-    error: Option<String>,
+    search_caret: CaretField,
     name_caret: CaretField,
-    option_carets: std::collections::BTreeMap<String, CaretField>,
+    retirement: crate::components::frame_retirement::FrameRetirement,
 }
 
 impl EventEmitter<AddSourceEvent> for AddSourceModal {}
-
-// Color/font picker requests flow through the shared ComponentEvent
-// vocabulary; the Workspace opens the popup and routes the pick back to
-// `set_option_value`.
 impl EventEmitter<ComponentEvent> for AddSourceModal {}
 
 impl Focusable for AddSourceModal {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
-        self.field_focus.clone()
+        self.focus.clone()
     }
 }
 
@@ -78,517 +169,589 @@ impl AddSourceModal {
             theme,
             source_types,
             existing_names,
-            selected_type: None,
+            search: String::new(),
+            plugin: None,
+            kind: None,
+            existing: None,
+            previews: HashMap::new(),
+            reuse: None,
             name: String::new(),
-            option_values: Default::default(),
-            focused_option: None,
-            field_focus: cx.focus_handle(),
-            field_focused: false,
+            focus: cx.focus_handle(),
+            field: Field::Search,
             did_initial_focus: false,
-            error: None,
+            search_caret: CaretField::default(),
             name_caret: CaretField::default(),
-            option_carets: Default::default(),
+            retirement: Default::default(),
         }
     }
 
-    /// Default name for the selected type: `source-{type}-{nr}` with the
-    /// first free `{nr}`; `None` while no type is selected.
-    pub fn default_name(&self) -> Option<String> {
-        self.selected_type
-            .as_deref()
-            .map(|source_type| default_source_name(&self.existing_names, source_type))
+    pub fn kind(&self) -> Option<&str> {
+        self.kind.as_ref().map(|kind| kind.id.as_str())
     }
 
-    /// Selects one source type tile; unknown ids are rejected so the modal
-    /// never submits a type the engine cannot create.
-    pub fn select(&mut self, source_type: &str) -> bool {
-        if !self.source_types.iter().any(|item| item.id == source_type) {
+    /// What exists of the chosen kind. A late answer about another is dropped.
+    pub fn set_existing(&mut self, kind: &str, sources: Vec<ReusableSourceInfo>) -> bool {
+        if self.kind() != Some(kind) {
             return false;
         }
-        let changed = self.selected_type.as_deref() != Some(source_type);
-        self.selected_type = Some(source_type.to_owned());
-        if changed {
-            self.sync_options();
-        }
+        self.existing_names
+            .extend(sources.iter().map(|source| source.name.clone()));
+        self.existing = Some(sources);
         true
     }
 
-    /// The basic option rows for one source type: (key, label, placeholder).
-    /// Text sources get the Svelte text/text-file mode selection plus color
-    /// and font; captures get their device key.
-    fn option_specs(source_type: &str) -> Vec<(&'static str, &'static str, &'static str)> {
-        match source_type {
-            "text_ft2_source" => vec![
-                ("__mode", "Mode", "Text"),
-                ("text", "Text", "Text to show…"),
-                ("text_file", "Text file (UTF-8)", "/path/to/text.txt"),
-                ("color", "Color", "#FFFFFF"),
-                ("font_face", "Font", "Space Grotesk"),
-                ("font_size", "Font size", "48"),
-            ],
-            "color_source" => vec![
-                ("color", "Color", "#285CFC"),
-                ("width", "Width", "1920"),
-                ("height", "Height", "1080"),
-            ],
-            "image_source" | "slideshow" => {
-                vec![("file", "Image file", "/path/to/image.png")]
-            }
-            "browser_source" => vec![
-                ("url", "URL", "https://…"),
-                ("width", "Width", "1280"),
-                ("height", "Height", "720"),
-            ],
-            // Capture/other inputs: device selection stays a text key until
-            // the device catalog lands in the snapshot.
-            _ => vec![("device", "Device", "Default")],
-        }
+    pub fn set_preview(&mut self, name: &str, image: Arc<RenderImage>) {
+        self.previews.insert(name.to_owned(), image);
     }
 
-    /// Re-seeds the option drafts when the selected type changes; text
-    /// sources start in Text mode (the file field hidden).
-    fn sync_options(&mut self) {
-        let specs = self
-            .selected_type
-            .as_deref()
-            .map(Self::option_specs)
-            .unwrap_or_default();
-        let mode = specs
+    /// Pictures whose textures have to be released when the modal closes.
+    pub fn take_previews(&mut self) -> Vec<Arc<RenderImage>> {
+        self.previews.drain().map(|(_, image)| image).collect()
+    }
+
+    /// Plugins that provide kinds, by name.
+    fn plugins(&self) -> Vec<String> {
+        let mut plugins: Vec<String> = self
+            .source_types
             .iter()
-            .find(|(key, _, _)| *key == "__mode")
-            .map(|(_, _, default)| default.to_string());
-        self.option_values = specs
-            .into_iter()
-            .map(|(key, _, default)| (key.to_string(), default.to_string()))
+            .map(|item| item.plugin.clone())
+            .filter(|plugin| !plugin.is_empty())
             .collect();
-        self.focused_option = None;
-        let _ = mode;
+        plugins.sort_by_key(|plugin| plugin.to_lowercase());
+        plugins.dedup();
+        plugins
     }
 
-    /// Which option keys are visible for the current selection: text
-    /// sources show either the text field or the file field by mode.
-    fn visible_option_keys(&self) -> Vec<String> {
-        let mode = self
-            .option_values
-            .get("__mode")
-            .cloned()
-            .unwrap_or_else(|| "Text".into());
-        self.option_values
-            .keys()
-            .filter(|key| match key.as_str() {
-                "__mode" => false,
-                "text" => mode == "Text",
-                "text_file" => mode == "Text file (UTF-8)",
-                _ => true,
+    /// Dropdown pick; empty means every plugin.
+    pub fn set_plugin(&mut self, plugin: &str) {
+        self.plugin = (!plugin.is_empty()).then(|| plugin.to_owned());
+    }
+
+    /// Kinds that match the search and the plugin; every word has to occur.
+    fn matches(&self) -> Vec<&SourceTypeItem> {
+        let search = self.search.to_lowercase();
+        self.source_types
+            .iter()
+            .filter(|item| {
+                let plugin = self.plugin.as_ref();
+                plugin.is_none_or(|plugin| *plugin == item.plugin)
             })
-            .cloned()
+            .filter(|item| {
+                let text = format!(
+                    "{} {} {} {}",
+                    item.label,
+                    item.id,
+                    item.plugin,
+                    Category::of(item).label()
+                )
+                .to_lowercase();
+                search.split_whitespace().all(|word| text.contains(word))
+            })
             .collect()
     }
 
-    fn confirm(&mut self, cx: &mut Context<Self>) {
-        let Some(source_type) = self.selected_type.clone() else {
-            self.error = Some("Choose a source type first".into());
-            cx.notify();
-            return;
+    /// Goes on to the second step; unknown kinds are refused.
+    fn choose(&mut self, kind: &str, cx: &mut Context<Self>) -> bool {
+        let Some(item) = self.source_types.iter().find(|item| item.id == kind) else {
+            return false;
         };
-        // An empty name falls back to the `source-{type}-{nr}` placeholder
-        // shown in the field, so creating never blocks on naming.
-        let name = match self.name.trim().is_empty() {
-            true => self.default_name(),
-            false => Some(self.name.trim().to_owned()),
-        };
-        let Some(name) = name else {
-            self.error = Some("Choose a source type first".into());
-            cx.notify();
-            return;
-        };
-        let options: std::collections::BTreeMap<String, String> = self
-            .option_values
-            .iter()
-            .filter(|(key, _)| key.as_str() != "__mode")
-            .filter(|(key, _)| {
-                self.visible_option_keys()
-                    .iter()
-                    .any(|visible| visible == *key)
-            })
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        cx.emit(AddSourceEvent::Created {
-            name,
-            source_type,
-            options,
-        });
+        self.kind = Some(item.clone());
+        self.existing = None;
+        self.reuse = None;
+        self.name.clear();
+        self.field = Field::Name;
+        cx.emit(AddSourceEvent::KindChosen(kind.to_owned()));
+        cx.notify();
+        true
     }
 
-    /// Picker target: stores a confirmed color/font value into one option
-    /// draft; unknown keys are ignored.
-    pub fn set_option_value(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        if !self.option_values.contains_key(key) {
-            return;
-        }
-        self.option_values
-            .insert(key.to_string(), value.to_string());
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.kind = None;
+        self.existing = None;
+        self.previews.clear();
+        self.field = Field::Search;
         cx.notify();
     }
 
-    /// The per-type basic options section: text fields plus the text
-    /// source's Text/Text-file mode cycle.
-    fn options_section(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        if self.selected_type.is_none() {
-            return div();
+    fn default_name(&self) -> String {
+        match &self.kind {
+            Some(kind) => default_source_name(&self.existing_names, &kind.label),
+            None => String::new(),
         }
-        let mut section = div().flex().flex_col().gap_2();
-        let Some(source_type) = self.selected_type.clone() else {
-            return section;
-        };
-        let specs = Self::option_specs(&source_type);
-        let visible = self.visible_option_keys();
-        for (key, label, placeholder) in specs {
-            if key == "__mode" {
-                let mode = self
-                    .option_values
-                    .get("__mode")
-                    .cloned()
-                    .unwrap_or_else(|| "Text".into());
-                section = section.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_color(self.theme.text_secondary)
-                                .text_size(px(11.))
-                                .child("Mode"),
-                        )
-                        .child(
-                            div()
-                                .id("add-source-text-mode")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(self.theme.surface_active)
-                                .text_color(self.theme.text)
-                                .text_size(px(11.2))
-                                .child(SharedString::from(mode.clone()))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let next = if this
-                                        .option_values
-                                        .get("__mode")
-                                        .map(|value| value == "Text")
-                                        .unwrap_or(true)
-                                    {
-                                        "Text file (UTF-8)"
-                                    } else {
-                                        "Text"
-                                    };
-                                    this.option_values.insert("__mode".into(), next.into());
-                                    cx.notify();
-                                })),
-                        ),
-                );
-                continue;
-            }
-            if !visible.iter().any(|visible_key| visible_key == key) {
-                continue;
-            }
-            let value = self
-                .option_values
-                .get(key)
-                .cloned()
-                .unwrap_or_else(|| placeholder.to_string());
-            let focused = self.focused_option.as_deref() == Some(key);
-            let field_id: &'static str =
-                Box::leak(format!("add-source-option-{key}").into_boxed_str());
-            let key_owned = key.to_string();
-            // Color and font options anchor the shared pickers; the field
-            // itself stays a plain text draft either way.
-            let picker_trigger = match key {
-                "color" => {
-                    let trigger_current = if value.is_empty() {
-                        placeholder.to_string()
-                    } else {
-                        value.clone()
-                    };
-                    let trigger_key = key_owned.clone();
-                    Some(("Pick…".to_string(), trigger_current, trigger_key))
-                }
-                "font_face" => {
-                    let trigger_current = if value.is_empty() {
-                        placeholder.to_string()
-                    } else {
-                        value.clone()
-                    };
-                    let trigger_key = key_owned.clone();
-                    Some(("Fonts…".to_string(), trigger_current, trigger_key))
-                }
-                _ => None,
-            };
-            let option_field = div()
-                .id(field_id)
-                .cursor_pointer()
-                .w_full()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(if focused {
-                    self.theme.accent
-                } else {
-                    self.theme.border_strong
-                })
-                .bg(self.theme.surface_elevated)
-                .text_color(if value.is_empty() {
-                    self.theme.text_muted
-                } else {
-                    self.theme.text
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.focused_option = Some(key_owned.clone());
-                        this.field_focus.focus(window);
-                        cx.notify();
-                    }),
-                )
-                .child(if value.is_empty() {
-                    SharedString::from(placeholder)
-                } else {
-                    SharedString::from(value)
-                });
-            let row = match picker_trigger {
-                Some((trigger_label, trigger_current, trigger_key)) => {
-                    div().flex().flex_row().gap_1().child(option_field).child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "add-source-picker-{}",
-                                trigger_key.replace('_', "-")
-                            )))
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(self.theme.border_strong)
-                            .bg(self.theme.surface_active)
-                            .text_color(self.theme.text)
-                            .text_size(px(11.2))
-                            .child(SharedString::from(trigger_label))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |_this, event: &gpui::MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    let event = match trigger_key.as_str() {
-                                        "color" => ComponentEvent::OpenColorPicker {
-                                            field: ColorField::AddSource {
-                                                key: trigger_key.clone(),
-                                            },
-                                            current: trigger_current.clone(),
-                                            position: (
-                                                f32::from(event.position.x),
-                                                f32::from(event.position.y),
-                                            ),
-                                        },
-                                        _ => ComponentEvent::OpenFontPicker {
-                                            field: FontField::AddSource,
-                                            current: trigger_current.clone(),
-                                            position: (
-                                                f32::from(event.position.x),
-                                                f32::from(event.position.y),
-                                            ),
-                                        },
-                                    };
-                                    cx.emit(event);
-                                }),
-                            ),
-                    )
-                }
-                None => div().child(option_field),
-            };
-            section = section.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_color(self.theme.text_secondary)
-                            .text_size(px(11.))
-                            .child(SharedString::from(label)),
-                    )
-                    .child(row),
-            );
-        }
-        section
     }
 
-    fn name_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        self.name_caret.set_value(self.name.clone());
-        let focused = self.field_focused;
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(kind) = &self.kind else { return };
+        if let Some(name) = &self.reuse {
+            cx.emit(AddSourceEvent::Existing { name: name.clone() });
+            return;
+        }
+        let typed = self.name.trim();
+        let name = match typed.is_empty() {
+            true => self.default_name(),
+            false => typed.to_owned(),
+        };
+        cx.emit(AddSourceEvent::Created {
+            name,
+            source_type: kind.id.clone(),
+        });
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" if self.kind.is_some() => return self.back(cx),
+            "escape" if self.search.is_empty() => return cx.emit(AddSourceEvent::Cancelled),
+            "enter" if self.kind.is_some() => return self.confirm(cx),
+            "enter" => {
+                let first = self.ordered().first().map(|item| item.id.clone());
+                if let Some(first) = first {
+                    self.choose(&first, cx);
+                }
+                return;
+            }
+            _ => {}
+        }
+        match self.field {
+            Field::Search => {
+                if let Some(next) = self.search_caret.keystroke(event, &self.search, cx) {
+                    self.search = next;
+                }
+            }
+            Field::Name => {
+                if let Some(next) = self.name_caret.keystroke(event, &self.name, cx) {
+                    self.name = next;
+                    self.reuse = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The matching kinds in the order they are shown in.
+    fn ordered(&self) -> Vec<SourceTypeItem> {
+        let matches = self.matches();
+        Category::ALL
+            .iter()
+            .flat_map(|category| {
+                matches
+                    .iter()
+                    .filter(move |item| Category::of(item) == *category)
+            })
+            .map(|item| (*item).clone())
+            .collect()
+    }
+
+    fn text_field(
+        &mut self,
+        field: Field,
+        id: &'static str,
+        placeholder: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
-        let value_box = div()
-            .id("add-source-field")
+        let focused = self.field == field && self.focus.is_focused(window);
+        let (value, caret) = match field {
+            Field::Search => (&self.search, &mut self.search_caret),
+            Field::Name => (&self.name, &mut self.name_caret),
+        };
+        caret.set_value(value.clone());
+        let content = if focused {
+            caret.display(
+                window,
+                FIELD_FONT_PX,
+                FIELD_PAD_PX,
+                theme.text,
+                theme.accent,
+            )
+        } else if value.is_empty() {
+            div().child(placeholder.clone()).into_any_element()
+        } else {
+            div().child(value.clone()).into_any_element()
+        };
+        let hint = (focused && value.is_empty()).then(|| {
+            // Behind the caret, which an empty field still shows.
+            div()
+                .absolute()
+                .left(px(FIELD_PAD_PX + 4.))
+                .text_color(theme.text_muted)
+                .child(placeholder)
+        });
+        div()
+            .id(id)
             .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .h(px(34.))
+            .px(px(FIELD_PAD_PX))
             .cursor_text()
-            .px_2()
-            .py_1()
             .rounded_md()
             .border_1()
             .border_color(if focused {
-                theme.accent
+                theme.focus_ring
             } else {
                 theme.border_strong
             })
             .bg(theme.surface_elevated)
-            .text_color(if self.name.is_empty() {
+            .text_size(px(FIELD_FONT_PX))
+            .text_color(if value.is_empty() {
                 theme.text_muted
             } else {
                 theme.text
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.field_focused = true;
-                    this.name_caret.place_caret_with_clicks(
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.field = field;
+                    this.focus.focus(window);
+                    let (value, caret) = match field {
+                        Field::Search => (&this.search, &mut this.search_caret),
+                        Field::Name => {
+                            this.reuse = None;
+                            (&this.name, &mut this.name_caret)
+                        }
+                    };
+                    caret.place_caret_with_clicks(
                         window,
                         event.position.x,
-                        &this.name,
+                        value,
                         FIELD_FONT_PX,
                         FIELD_PAD_PX,
                         event.click_count,
                         event.modifiers.shift,
                     );
-                    this.field_focus.focus(window);
                     cx.notify();
                 }),
             )
             .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    if !event.pressed_button.is_some_and(|b| b == MouseButton::Left)
-                        || !this.field_focused
-                    {
+                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    let (value, caret) = match field {
+                        Field::Search => (&this.search, &mut this.search_caret),
+                        Field::Name => (&this.name, &mut this.name_caret),
+                    };
+                    if event.pressed_button != Some(MouseButton::Left) || !caret.is_dragging() {
                         return;
                     }
-                    this.name_caret.drag_to(
-                        window,
-                        event.position.x,
-                        &this.name,
-                        FIELD_FONT_PX,
-                        FIELD_PAD_PX,
-                    );
+                    caret.drag_to(window, event.position.x, value, FIELD_FONT_PX, FIELD_PAD_PX);
                     cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.name_caret.end_drag();
-                    cx.notify();
+                cx.listener(move |this, _, _, _| match field {
+                    Field::Search => this.search_caret.end_drag(),
+                    Field::Name => this.name_caret.end_drag(),
                 }),
-            );
-        let value_box = if focused {
-            value_box.child(self.name_caret.display(
-                window,
-                FIELD_FONT_PX,
-                FIELD_PAD_PX,
-                theme.text,
-                theme.accent,
-            ))
-        } else {
-            value_box.child(if self.name.is_empty() {
-                SharedString::from(self.default_name().unwrap_or_else(|| "Source name…".into()))
-            } else {
-                SharedString::from(self.name.clone())
-            })
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_color(self.theme.text_secondary)
-                    .text_size(gpui::px(12.))
-                    .child("Source name"),
             )
-            .child(value_box.child(self.name_caret.bounds_probe()))
+            .children(hint)
+            .child(content)
+            .child(match field {
+                Field::Search => self.search_caret.bounds_probe(),
+                Field::Name => self.name_caret.bounds_probe(),
+            })
+            .into_any_element()
     }
 
-    fn type_tiles(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut grid = div().flex().flex_wrap().gap_1().min_w_0();
-        for (index, item) in self.source_types.clone().into_iter().enumerate() {
-            let selected = self.selected_type.as_deref() == Some(item.id.as_str());
-            let type_id = item.id.clone();
-            grid = grid.child(
+    fn plugin_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let plugins = self.plugins();
+        let current = self.plugin.clone().unwrap_or_default();
+        let label = match &self.plugin {
+            Some(plugin) => plugin.clone(),
+            None => format!("All plugins ({})", plugins.len()),
+        };
+        div()
+            .id("add-source-plugin")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .w(px(220.))
+            .h(px(34.))
+            .px_2()
+            .cursor_pointer()
+            .rounded_md()
+            .border_1()
+            .border_color(if self.plugin.is_some() {
+                theme.accent
+            } else {
+                theme.border_strong
+            })
+            .bg(theme.surface_elevated)
+            .text_size(px(FIELD_FONT_PX))
+            .child(div().min_w_0().truncate().child(label))
+            .child(icon(theme.text_muted, "chevron-down", 14.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let mut options = vec![(String::new(), "All plugins".to_string())];
+                    options.extend(plugins.iter().map(|name| (name.clone(), name.clone())));
+                    cx.emit(ComponentEvent::OpenDropdown {
+                        field: DropdownField::AddSourcePlugin,
+                        options,
+                        current: current.clone(),
+                        position: (f32::from(event.position.x), f32::from(event.position.y)),
+                    });
+                }),
+            )
+    }
+
+    fn kind_tile(&self, item: &SourceTypeItem, first: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let id = item.id.clone();
+        div()
+            .id(SharedString::from(format!("source-kind-{}", item.id)))
+            .flex()
+            .items_center()
+            .gap_2()
+            .w(px(240.))
+            .h(px(48.))
+            .px_2()
+            .cursor_pointer()
+            .rounded_md()
+            .border_1()
+            // What Enter chooses.
+            .border_color(if first { theme.accent } else { theme.border })
+            .bg(theme.surface_elevated)
+            .hover(move |style| style.bg(theme.surface_active))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.choose(&id, cx);
+            }))
+            .child(icon(
+                theme.text_secondary,
+                source_type_icon(&item.id, item.audio_capable),
+                20.,
+            ))
+            .child(
                 div()
-                    .id(SharedString::from(format!("source-type-{index}")))
-                    .cursor_pointer()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .w(px(148.))
-                    .px_2()
-                    .py_1p5()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if selected {
-                        self.theme.accent
-                    } else {
-                        self.theme.border_strong
-                    })
-                    .bg(if selected {
-                        self.theme.surface_active
-                    } else {
-                        self.theme.surface_elevated
-                    })
-                    .text_color(if selected {
-                        self.theme.text_strong
-                    } else {
-                        self.theme.text
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select(&type_id);
-                        this.error = None;
-                        cx.notify();
-                    }))
-                    .child(crate::components::icon::icon(
-                        if selected {
-                            self.theme.text_strong
-                        } else {
-                            self.theme.text_muted
-                        },
-                        crate::components::home::sources_panel::source_type_icon(
-                            &item.id,
-                            item.audio_capable,
-                        ),
-                        18.,
-                    ))
+                    .min_w_0()
                     .child(
                         div()
-                            .text_size(px(11.2))
-                            .font_weight(gpui::FontWeight(500.))
+                            .text_size(px(12.5))
+                            .text_color(theme.text)
                             .truncate()
                             .child(item.label.clone()),
                     )
                     .child(
                         div()
-                            .text_color(self.theme.text_muted)
-                            .text_size(px(9.2))
+                            .text_size(px(10.))
+                            .text_color(theme.text_muted)
                             .truncate()
-                            .child(item.id.clone()),
+                            .child(item.plugin.clone()),
                     ),
-            );
-        }
-        if self.source_types.is_empty() {
-            grid = grid.child(
+            )
+            .into_any_element()
+    }
+
+    fn kinds_step(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        let ordered = self.ordered();
+        let searching = !self.search.trim().is_empty();
+        let mut list = div().flex().flex_col().gap_3().w_full();
+        for category in Category::ALL {
+            let items: Vec<&SourceTypeItem> = ordered
+                .iter()
+                .filter(|item| Category::of(item) == category)
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            let mut tiles = div().flex().flex_wrap().gap_2();
+            for item in items {
+                let first = searching && ordered.first().is_some_and(|first| first.id == item.id);
+                tiles = tiles.child(self.kind_tile(item, first, cx));
+            }
+            list = list.child(
                 div()
-                    .text_color(self.theme.text_muted)
-                    .child("No source types available yet — start the engine to scan."),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.text_secondary)
+                            .child(category.label()),
+                    )
+                    .child(tiles),
             );
         }
-        grid
+        if ordered.is_empty() {
+            list = list.child(div().text_size(px(13.)).text_color(theme.text_muted).child(
+                if self.source_types.is_empty() {
+                    "There are no source types yet. Start OBS to load them."
+                } else {
+                    "No source type matches. Change the search or the plugin."
+                },
+            ));
+        }
+        let placeholder = "Search source types…".to_string();
+        let search = self.text_field(Field::Search, "add-source-search", placeholder, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(search)
+                    .child(self.plugin_filter(cx)),
+            )
+            .child(ScrollArea::new("add-source-kinds", theme, list).outer(|area| area.flex_1()))
+    }
+
+    fn existing_card(&self, source: &ReusableSourceInfo, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let selected = self.reuse.as_deref() == Some(source.name.as_str());
+        let name = source.name.clone();
+        let picture = match (self.previews.get(&source.name), &self.kind) {
+            (Some(image), _) => img(image.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            (None, Some(kind)) => icon(
+                theme.text_muted,
+                source_type_icon(&kind.id, kind.audio_capable),
+                26.,
+            )
+            .into_any_element(),
+            (None, None) => div().into_any_element(),
+        };
+        div()
+            .id(SharedString::from(format!("existing-{}", source.name)))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(px(238.))
+            .p_2()
+            .cursor_pointer()
+            .rounded_md()
+            .border_1()
+            .border_color(if selected { theme.accent } else { theme.border })
+            .bg(if selected {
+                theme.surface_selected
+            } else {
+                theme.surface_elevated
+            })
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                this.reuse = Some(name.clone());
+                if event.click_count() == 2 {
+                    this.confirm(cx);
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h(px(124.))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .bg(gpui::black())
+                    .child(picture),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme.text)
+                    .truncate()
+                    .child(source.name.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.text_muted)
+                    .truncate()
+                    .child(format!("In {}", source.scenes.join(", "))),
+            )
+            .into_any_element()
+    }
+
+    fn source_step(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        let creating = self.reuse.is_none();
+        let default_name = self.default_name();
+        let name = self.text_field(Field::Name, "add-source-name", default_name, window, cx);
+        let new = div()
+            .id("add-source-new")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(if creating { theme.accent } else { theme.border })
+            .bg(theme.surface_elevated)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reuse = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(13.))
+                    .child(icon(theme.text, "plus", 14.))
+                    .child("Create new"),
+            )
+            .child(div().flex().child(name));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(new);
+        match self.existing.clone() {
+            Some(existing) if !existing.is_empty() => {
+                let mut cards = div().flex().flex_wrap().gap_2();
+                for source in &existing {
+                    cards = cards.child(self.existing_card(source, cx));
+                }
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .text_size(px(13.))
+                            .child("Use one you already have")
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.text_muted)
+                                    .child("It stays one source: changes show everywhere it is."),
+                            ),
+                    )
+                    .child(
+                        ScrollArea::new("add-source-existing", theme, cards)
+                            .outer(|area| area.flex_1()),
+                    );
+            }
+            Some(_) => {}
+            None => {
+                body = body.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.text_muted)
+                        .child("Looking for existing sources…"),
+                );
+            }
+        }
+        body
     }
 }
 
@@ -596,101 +759,61 @@ impl Render for AddSourceModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if !self.did_initial_focus {
             self.did_initial_focus = true;
-            self.field_focused = true;
-            self.field_focus.focus(window);
+            self.focus.focus(window);
         }
-        let error_note = self.error.clone().unwrap_or_default();
-
-        let config = ModalConfig::standard("Add Source", ModalSize::Large);
+        self.retirement.rendered(self.previews.values(), window);
         let theme = self.theme;
+        let body = match self.kind {
+            Some(_) => self.source_step(window, cx),
+            None => self.kinds_step(window, cx),
+        };
+        let mut left = div().flex().min_w_0();
+        let mut right = div().flex().flex_none().gap_2().child(
+            action_button(
+                "add-source-cancel",
+                "Cancel",
+                ButtonKind::Plain,
+                true,
+                theme,
+            )
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(AddSourceEvent::Cancelled))),
+        );
+        if self.kind.is_some() {
+            left = left.child(
+                action_button("add-source-back", "‹ Back", ButtonKind::Plain, true, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+            );
+            let label = match self.reuse {
+                Some(_) => "Add existing",
+                None => "Create",
+            };
+            right = right.child(
+                action_button("add-source-create", label, ButtonKind::Primary, true, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+            );
+        }
         let footer = div()
             .flex()
-            .flex_row()
+            .flex_none()
             .justify_between()
-            .items_center()
             .p_3()
-            .child(
-                div()
-                    .text_color(theme.danger)
-                    .child(SharedString::from(error_note)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("add-source-cancel")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(theme.surface_active)
-                            .text_color(theme.text)
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(AddSourceEvent::Cancelled);
-                            }))
-                            .child("Cancel"),
-                    )
-                    .child(
-                        div()
-                            .id("add-source-create")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(theme.accent)
-                            .text_color(theme.text_strong)
-                            .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
-                            .child("Create"),
-                    ),
-            )
+            .child(left)
+            .child(right)
             .into_any_element();
-
-        let on_key = cx.listener(|this, event: &KeyDownEvent, _, cx| {
-            // Option fields take priority when focused; otherwise the name.
-            if let Some(option_key) = this.focused_option.clone() {
-                let current = this
-                    .option_values
-                    .get(&option_key)
-                    .cloned()
-                    .unwrap_or_default();
-                let changed = {
-                    let caret = this.option_carets.entry(option_key.clone()).or_default();
-                    caret.keystroke(event, &current, cx)
-                };
-                if let Some(next) = changed {
-                    this.option_values.insert(option_key, next);
-                    cx.notify();
-                    return;
-                }
-            }
-            if this.field_focused {
-                if let Some(next) = this.name_caret.keystroke(event, &this.name, cx) {
-                    this.name = next;
-                }
-                cx.notify();
-            }
-        });
-
-        let close = crate::components::modal_shell::close_x_button("add-source-close", self.theme)
+        let close = close_x_button("add-source-close", theme)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(AddSourceEvent::Cancelled)))
             .into_any_element();
+        let title = match &self.kind {
+            Some(kind) => format!("Add Source: {}", kind.label),
+            None => "Add Source".to_string(),
+        };
+        let body = body
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, _, cx| this.on_key(event, cx)));
         modal_shell_with_body(
-            &config,
-            self.theme,
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .w_full()
-                .min_h_0()
-                .track_focus(&self.field_focus)
-                .child(self.type_tiles(cx))
-                .child(self.name_field(window, cx))
-                .on_key_down(on_key),
+            &ModalConfig::standard(title, ModalSize::Large).filling(),
+            theme,
+            body,
             Some(footer),
             Some(close),
         )
@@ -698,25 +821,91 @@ impl Render for AddSourceModal {
 }
 
 #[cfg(test)]
-mod focus_tests {
+mod tests {
     use super::*;
     use gpui::TestAppContext;
 
+    fn kind(id: &str, label: &str, plugin: &str) -> SourceTypeItem {
+        SourceTypeItem {
+            id: id.into(),
+            label: label.into(),
+            audio_capable: false,
+            plugin: plugin.into(),
+        }
+    }
+
+    fn kinds() -> Vec<SourceTypeItem> {
+        vec![
+            kind("color_source_v3", "Color Source", "image-source"),
+            kind("image_source", "Image", "image-source"),
+            kind("pulse_input_capture", "Audio Input", "linux-pulseaudio"),
+            kind("xshm_input", "Screen Capture", "linux-capture"),
+        ]
+    }
+
     #[gpui::test]
-    fn opening_modal_focuses_the_name_field(cx: &mut TestAppContext) {
-        let (entity, cx) = cx.add_window_view(|window, cx| {
-            let _ = window;
-            AddSourceModal::new(Vec::new(), Vec::new(), RevoTheme::future(), cx)
+    fn kinds_are_found_by_words_and_plugin(cx: &mut TestAppContext) {
+        let (modal, cx) = cx.add_window_view(|_, cx| {
+            AddSourceModal::new(kinds(), Vec::new(), RevoTheme::future(), cx)
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            entity.update(cx, |modal, _| {
-                assert!(modal.field_focused, "name field accepts keystrokes");
-                assert!(
-                    modal.field_focus.is_focused(window),
-                    "name field owns window focus on open"
-                );
-            });
+        modal.update(cx, |modal, _| {
+            assert!(modal.did_initial_focus, "ready to type into");
+            let ids = |modal: &AddSourceModal| -> Vec<String> {
+                modal.ordered().into_iter().map(|item| item.id).collect()
+            };
+            assert_eq!(ids(modal)[0], "xshm_input", "captures come first");
+            modal.search = "source COLOR".into();
+            assert_eq!(ids(modal), ["color_source_v3"]);
+            modal.search.clear();
+            modal.set_plugin("image-source");
+            assert_eq!(ids(modal).len(), 2);
+            modal.set_plugin("");
+            assert_eq!(ids(modal).len(), 4);
+            assert_eq!(modal.plugins().len(), 3);
         });
+    }
+
+    #[gpui::test]
+    fn the_second_step_creates_or_reuses(cx: &mut TestAppContext) {
+        let (modal, cx) = cx.add_window_view(|_, cx| {
+            AddSourceModal::new(kinds(), vec!["Image".into()], RevoTheme::future(), cx)
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&modal, move |_, event: &AddSourceEvent, _| {
+                seen.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        modal.update(cx, |modal, cx| {
+            assert!(!modal.choose("nothing", cx));
+            assert!(modal.choose("image_source", cx));
+            let found = ReusableSourceInfo {
+                name: "Logo".into(),
+                source_type: "image_source".into(),
+                scenes: vec!["Intro".into()],
+            };
+            assert!(!modal.set_existing("color_source_v3", vec![found.clone()]));
+            assert!(modal.set_existing("image_source", vec![found]));
+            modal.confirm(cx);
+            modal.reuse = Some("Logo".into());
+            modal.confirm(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *events.borrow(),
+            [
+                AddSourceEvent::KindChosen("image_source".into()),
+                AddSourceEvent::Created {
+                    name: "Image 2".into(),
+                    source_type: "image_source".into()
+                },
+                AddSourceEvent::Existing {
+                    name: "Logo".into()
+                },
+            ]
+        );
     }
 }
