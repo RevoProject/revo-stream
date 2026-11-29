@@ -255,6 +255,36 @@ fn try_start(
     Ok(())
 }
 
+pub fn set_paused(runtime: &crate::ObsRuntime, paused: bool) -> Result<String, String> {
+    let output = runtime.output_record;
+    if output.is_null() {
+        return Err("no recording is running".into());
+    }
+    // SAFETY: the output is alive while the runtime holds it.
+    unsafe {
+        if !revo_lib::obs::obs_output_can_pause(output) {
+            return Err("this recording cannot be paused".into());
+        }
+        if revo_lib::obs::obs_output_paused(output) != paused
+            && !revo_lib::obs::obs_output_pause(output, paused)
+        {
+            return Err("the recording shares its encoder with the stream".into());
+        }
+    }
+    Ok(if paused {
+        "Recording paused"
+    } else {
+        "Recording resumed"
+    }
+    .into())
+}
+
+pub fn is_paused(runtime: &crate::ObsRuntime) -> bool {
+    let output = runtime.output_record;
+    // SAFETY: as above.
+    !output.is_null() && unsafe { revo_lib::obs::obs_output_paused(output) }
+}
+
 pub fn stop_recording(runtime: &mut crate::ObsRuntime) -> Result<String, String> {
     if runtime.output_record.is_null() {
         return Ok("Recording not active".to_string());

@@ -55,7 +55,9 @@ pub use plugins_state::{PluginsDraft, PluginsEvent};
 pub use preview_modal::PreviewModal;
 pub use settings_modal::SettingsModal;
 pub use settings_state::{OutputTab, SettingsDraft, SettingsEvent, SettingsSection, TextField};
-pub use shortcut_capture_modal::{ShortcutCaptureEvent, ShortcutCaptureModal, SHORTCUTS};
+pub use shortcut_capture_modal::{
+    canonical_combo, format_keystroke, ShortcutCaptureEvent, ShortcutCaptureModal, SHORTCUTS,
+};
 pub use source_info_modal::SourceInfoModal;
 pub use source_instance_modal::{SourceInstanceModal, SourceInstanceOption};
 pub use source_properties_modal::{SourcePropertiesEvent, SourcePropertiesModal};

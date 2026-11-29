@@ -48,6 +48,7 @@ fn changes_collection(command: &BackendCommand) -> bool {
             | AddScene(_)
             | AddSource { .. }
             | ToggleSourceVisibility(_)
+            | SetSourcesVisible { .. }
             | MoveSource { .. }
             | SetSourceFilters { .. }
             | UpdateSource { .. }
@@ -508,6 +509,7 @@ impl BackendRuntime for ObsBackendRuntime {
             recording: record_state.is_running(),
             streaming: stream_state.is_running(),
             record_state,
+            recording_paused: recording::is_paused(runtime),
             stream_state,
             studio_mode: self.studio_mode,
             realtime_refresh: self.realtime_refresh,
@@ -637,6 +639,14 @@ impl ObsBackendRuntime {
                 self.recording_follows_stream = false;
                 recording::stop_recording(&mut self.runtime)
             }
+            BackendCommand::SetRecordingPaused(paused) => {
+                recording::set_paused(&self.runtime, paused)
+            }
+            BackendCommand::SetSourcesVisible {
+                visible,
+                all_scenes,
+            } => crate::scenes::scene_items::set_all_visible(&self.runtime, visible, all_scenes)
+                .map(|count| format!("sources visible: {visible} ({count})")),
             BackendCommand::StartStreaming => {
                 let settings = crate::settings::core::settings_get()?;
                 if settings.stream_key == revo_core::settings::KEPT_SECRET {

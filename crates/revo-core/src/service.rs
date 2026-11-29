@@ -34,6 +34,7 @@ pub enum BackendCommand {
     StopObs,
     StartRecording,
     StopRecording,
+    SetRecordingPaused(bool),
     StartStreaming,
     StopStreaming,
     ForcePreviewResolution,
@@ -58,6 +59,11 @@ pub enum BackendCommand {
     },
     SelectSource(String),
     ToggleSourceVisibility(String),
+    /// Shows or hides every source of the current scene, or of all scenes.
+    SetSourcesVisible {
+        visible: bool,
+        all_scenes: bool,
+    },
     ToggleSourceLock(String),
     MoveSource {
         id: String,
@@ -332,6 +338,8 @@ pub struct BackendSnapshot {
     #[serde(default)]
     pub record_state: OutputState,
     #[serde(default)]
+    pub recording_paused: bool,
+    #[serde(default)]
     pub stream_state: OutputState,
     pub studio_mode: bool,
     pub realtime_refresh: bool,
@@ -383,6 +391,7 @@ impl Default for BackendSnapshot {
             recording: false,
             streaming: false,
             record_state: OutputState::Idle,
+            recording_paused: false,
             stream_state: OutputState::Idle,
             studio_mode: false,
             realtime_refresh: true,

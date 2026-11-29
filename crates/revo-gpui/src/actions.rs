@@ -56,6 +56,7 @@ pub enum ComponentEvent {
     StopObs,
     StartRecording,
     StopRecording,
+    SetRecordingPaused(bool),
     StartStreaming,
     StopStreaming,
     ForcePreviewResolution,
@@ -95,6 +96,10 @@ pub enum ComponentEvent {
     AddSource,
     SelectSource(String),
     ToggleSourceVisibility(String),
+    SetSourcesVisible {
+        visible: bool,
+        all_scenes: bool,
+    },
     ToggleSourceLock(String),
     MoveSource {
         id: String,

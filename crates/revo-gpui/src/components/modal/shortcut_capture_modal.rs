@@ -6,8 +6,7 @@
 //! actions, and emits the accepted value so the settings draft can persist it
 //! through the existing Save pipeline.
 //!
-//! Global shortcut execution is out of scope for 0.5; this dialog only edits
-//! the persisted bindings.
+//! `Workspace::run_shortcut` carries the bindings out.
 
 use gpui::{
     div, prelude::*, px, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent,

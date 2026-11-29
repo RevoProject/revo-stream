@@ -2195,12 +2195,13 @@ impl SettingsModal {
                         div()
                             .text_color(self.theme.text_muted)
                             .text_size(px(10.))
-                            .child(
-                            "Shortcuts are stored, but have no effect yet. Choose a row or … to \
- capture a key combination. × clears it; "
-                                .to_string()
-                                + "combinations are saved with the profile.",
-                        ),
+                            .child(if cfg!(target_os = "linux") {
+                                "Choose a row to set its keys. On X11 they also work while \
+                                     RevoStream is in the background."
+                            } else {
+                                "Choose a row to set its keys. They work while RevoStream \
+                                     is in front."
+                            }),
                     ),
                 );
                 for (label, key) in SHORTCUTS {

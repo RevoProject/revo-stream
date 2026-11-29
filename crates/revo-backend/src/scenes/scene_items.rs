@@ -170,3 +170,33 @@ pub fn place(placements: Vec<Placement>, factor: (f32, f32)) {
         }
     }
 }
+
+/// Shows or hides every source of the current scene, or of all scenes.
+pub fn set_all_visible(
+    runtime: &crate::ObsRuntime,
+    visible: bool,
+    all_scenes: bool,
+) -> Result<usize, String> {
+    let scenes: Vec<_> = if all_scenes {
+        runtime.scenes.values().collect()
+    } else {
+        vec![crate::current_scene(runtime)?]
+    };
+    let mut count = 0;
+    for scene in scenes {
+        let mut items: Vec<*mut revo_lib::obs::obs_scene_item> = Vec::new();
+        // SAFETY: the scene is alive and keeps its items alive.
+        unsafe {
+            revo_lib::obs::obs_scene_enum_items(
+                scene.scene,
+                Some(collect_scene_items_cb),
+                &mut items as *mut _ as *mut std::os::raw::c_void,
+            );
+            for item in &items {
+                revo_lib::obs::obs_sceneitem_set_visible(*item, visible);
+            }
+        }
+        count += items.len();
+    }
+    Ok(count)
+}

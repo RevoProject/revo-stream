@@ -499,6 +499,16 @@ impl WorkspaceState {
             ComponentEvent::ToggleSourceVisibility(id) => {
                 BackendCommand::ToggleSourceVisibility(id)
             }
+            ComponentEvent::SetRecordingPaused(paused) => {
+                BackendCommand::SetRecordingPaused(paused)
+            }
+            ComponentEvent::SetSourcesVisible {
+                visible,
+                all_scenes,
+            } => BackendCommand::SetSourcesVisible {
+                visible,
+                all_scenes,
+            },
             ComponentEvent::ToggleSourceLock(id) => BackendCommand::ToggleSourceLock(id),
             ComponentEvent::MoveSource { id, direction } => {
                 BackendCommand::MoveSource { id, direction }
@@ -751,6 +761,9 @@ pub struct Workspace {
     tray: Option<crate::services::tray::Tray>,
     /// Whether the tray was asked for, also when there is none.
     tray_wanted: bool,
+    shortcuts: Vec<crate::services::hotkeys::Binding>,
+    /// Counts changes of `shortcuts`; an older watcher ends.
+    hotkeys_watch: u64,
     /// Frames missed in a row, and whether the preview gave up because of them.
     #[cfg(feature = "obs-backend")]
     preview_misses: u32,
@@ -790,6 +803,9 @@ fn output_status(snapshot: &BackendSnapshot) -> Option<String> {
         OutputState::Starting => Some(format!("Output: {name} is starting…")),
         OutputState::Idle | OutputState::Active => None,
     };
+    if snapshot.recording_paused {
+        return Some("Output: recording is paused".into());
+    }
     describe("stream", &snapshot.stream_state)
         .or_else(|| describe("recording", &snapshot.record_state))
 }
@@ -1184,6 +1200,8 @@ impl Workspace {
             settings_place: None,
             tray: None,
             tray_wanted: false,
+            shortcuts: Vec::new(),
+            hotkeys_watch: 0,
             #[cfg(feature = "obs-backend")]
             preview_misses: 0,
             #[cfg(feature = "obs-backend")]
@@ -1350,6 +1368,7 @@ impl Workspace {
         self.resolve_pending_properties(&snapshot, cx);
         self.apply_theme_style(&snapshot, cx);
         self.apply_tray(&snapshot, cx);
+        self.apply_shortcuts(&snapshot, cx);
         self.last_snapshot = snapshot;
         cx.notify();
     }
@@ -1434,6 +1453,198 @@ impl Workspace {
             Some(serde_json::Value::Number(value)) => value.as_i64().is_some_and(|v| v != 0),
             _ => false,
         }
+    }
+
+    /// Combinations set in Settings > Shortcuts, in canonical form.
+    fn shortcut_bindings(snapshot: &BackendSnapshot) -> Vec<crate::services::hotkeys::Binding> {
+        let Some(profile) = snapshot
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.ui_profile.as_ref())
+        else {
+            return Vec::new();
+        };
+        crate::components::modal::SHORTCUTS
+            .iter()
+            .filter_map(|(_, key)| {
+                let combo = profile.get(*key)?.as_str()?;
+                let combo = crate::components::modal::canonical_combo(combo)?;
+                Some((*key, combo))
+            })
+            .collect()
+    }
+
+    /// Keeps the shortcuts as the settings say, and the watcher outside the
+    /// window only while there are any.
+    fn apply_shortcuts(&mut self, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
+        let bindings = Self::shortcut_bindings(snapshot);
+        if bindings == self.shortcuts {
+            return;
+        }
+        self.shortcuts = bindings.clone();
+        self.hotkeys_watch += 1;
+        let watch = self.hotkeys_watch;
+        if bindings.is_empty() || cfg!(test) {
+            return;
+        }
+        cx.spawn(async move |workspace, cx| {
+            let hotkeys = cx
+                .background_executor()
+                .spawn(async { crate::services::hotkeys::GlobalHotkeys::watch(bindings) })
+                .await;
+            let hotkeys = match hotkeys {
+                Ok(hotkeys) => hotkeys,
+                // Not fatal: they still work inside the window.
+                Err(error) => {
+                    eprintln!("[hotkeys] only inside the window: {error}");
+                    return;
+                }
+            };
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                let events = hotkeys.events();
+                let current = workspace.update(cx, |workspace, cx| {
+                    // GPUI delivers the keys pressed in our own windows.
+                    if cx.active_window().is_none() {
+                        for action in events {
+                            workspace.run_shortcut(action, cx);
+                        }
+                    }
+                    workspace.hotkeys_watch == watch
+                });
+                if !matches!(current, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A key pressed in one of our windows. Returns whether it was a shortcut.
+    fn shortcut_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<'_, Self>) -> bool {
+        // Settings is where combinations are typed to be captured.
+        if self.shortcuts.is_empty() || self.state.active_modal == ActiveModal::Settings {
+            return false;
+        }
+        let Ok(Some(combo)) = crate::components::modal::format_keystroke(keystroke) else {
+            return false;
+        };
+        // Shift with a letter is ordinary typing while there is a field.
+        let modifiers = keystroke.modifiers;
+        let types_text = keystroke.key_char.is_some()
+            && !(modifiers.control || modifiers.alt || modifiers.platform);
+        let field = self.state.active_modal != ActiveModal::None
+            || self.scenes.read(cx).rename_draft.is_some();
+        if types_text && field {
+            return false;
+        }
+        let Some((action, _)) = self.shortcuts.iter().find(|(_, bound)| *bound == combo) else {
+            return false;
+        };
+        let action = *action;
+        self.run_shortcut(action, cx);
+        true
+    }
+
+    /// What one shortcut does now; `None` when it has nothing to do.
+    fn shortcut_event(&self, action: &str, cx: &App) -> Option<ComponentEvent> {
+        let header = &self.header.read(cx).state;
+        let visible = |visible, all_scenes| {
+            Some(ComponentEvent::SetSourcesVisible {
+                visible,
+                all_scenes,
+            })
+        };
+        match action {
+            "shortcut_start_stream" => {
+                (!header.streaming).then_some(ComponentEvent::StartStreaming)
+            }
+            "shortcut_stop_stream" => header.streaming.then_some(ComponentEvent::StopStreaming),
+            "shortcut_start_record" => {
+                (!header.recording).then_some(ComponentEvent::StartRecording)
+            }
+            "shortcut_stop_record" => header.recording.then_some(ComponentEvent::StopRecording),
+            "shortcut_pause_record" => header
+                .recording
+                .then_some(ComponentEvent::SetRecordingPaused(true)),
+            "shortcut_resume_record" => header
+                .recording
+                .then_some(ComponentEvent::SetRecordingPaused(false)),
+            "shortcut_show_sources" => visible(true, false),
+            "shortcut_hide_sources" => visible(false, false),
+            "shortcut_show_scene_items" => visible(true, true),
+            "shortcut_hide_scene_items" => visible(false, true),
+            "shortcut_next_scene" => self.neighbour_scene(1, cx),
+            "shortcut_prev_scene" => self.neighbour_scene(-1, cx),
+            _ => None,
+        }
+    }
+
+    /// The scene before or after the current one, around the ends. In studio
+    /// mode it becomes the preview.
+    fn neighbour_scene(&self, step: isize, cx: &App) -> Option<ComponentEvent> {
+        let panel = self.scenes.read(cx);
+        let count = panel.scenes.len();
+        if count < 2 {
+            return None;
+        }
+        let studio = panel.studio_mode;
+        let preview = panel.preview_scene.as_deref().filter(|_| studio);
+        let current = panel
+            .scenes
+            .iter()
+            .position(|scene| match preview {
+                Some(preview) => scene.name == preview,
+                None => scene.active,
+            })
+            .unwrap_or(0);
+        let next = (current as isize + step).rem_euclid(count as isize) as usize;
+        let name = panel.scenes[next].name.clone();
+        Some(if studio {
+            ComponentEvent::SetScenePreview(name)
+        } else {
+            ComponentEvent::SelectScene(name)
+        })
+    }
+
+    fn run_shortcut(&mut self, action: &'static str, cx: &mut Context<'_, Self>) {
+        let transform_open = matches!(self.state.active_modal, ActiveModal::SourceProperties(_));
+        match action {
+            "shortcut_show_transform" => {
+                let selected = self.sources.read(cx).selected_id.clone();
+                match selected {
+                    Some(id) if self.state.active_modal == ActiveModal::None => {
+                        self.state.active_modal = ActiveModal::SourceProperties(id.clone());
+                        self.open_source_properties_modal(&id, false, cx);
+                    }
+                    Some(_) => {}
+                    None => self.state.status = "Select a source first".into(),
+                }
+                cx.notify();
+                return;
+            }
+            "shortcut_hide_transform" => {
+                if transform_open {
+                    self.close_source_properties_modal(cx);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let Some(event) = self.shortcut_event(action, cx) else {
+            return;
+        };
+        // The question would replace the open dialog and lose what is in it.
+        if self.state.active_modal != ActiveModal::None
+            && self.state.confirm_request(&event).is_some()
+        {
+            self.state.status = "Close the open dialog first: this needs confirming".into();
+            cx.notify();
+            return;
+        }
+        self.route_event(event, cx);
     }
 
     /// Shows or removes the tray icon as the settings say.
@@ -1680,6 +1891,29 @@ impl Workspace {
                 vec![BackendCommand::ToggleSourceVisibility(id.clone())],
                 vec![BackendCommand::ToggleSourceVisibility(id.clone())],
             ),
+            // Changes to other scenes are not undoable.
+            ComponentEvent::SetSourcesVisible {
+                visible,
+                all_scenes: false,
+            } => {
+                let toggles: Vec<BackendCommand> = self
+                    .sources
+                    .read(cx)
+                    .sources
+                    .iter()
+                    .filter(|source| source.visible != *visible)
+                    .map(|source| BackendCommand::ToggleSourceVisibility(source.id.clone()))
+                    .collect();
+                if toggles.is_empty() {
+                    return None;
+                }
+                let label = if *visible {
+                    "Show all sources"
+                } else {
+                    "Hide all sources"
+                };
+                entry(label.into(), toggles.clone(), toggles)
+            }
             ComponentEvent::ToggleSourceLock(id) => entry(
                 format!("Toggle lock of '{id}'"),
                 vec![BackendCommand::ToggleSourceLock(id.clone())],
@@ -5366,6 +5600,16 @@ pub fn run_native_app() {
                 |window, cx| {
                     let workspace = cx.new(Workspace::new);
                     let weak = workspace.downgrade();
+                    let keys = weak.clone();
+                    cx.intercept_keystrokes(move |event, _, cx| {
+                        let taken = keys.update(cx, |workspace, cx| {
+                            workspace.shortcut_key(&event.keystroke, cx)
+                        });
+                        if matches!(taken, Ok(true)) {
+                            cx.stop_propagation();
+                        }
+                    })
+                    .detach();
                     window.on_window_should_close(cx, move |window, cx| {
                         let keep = weak
                             .read_with(cx, |workspace, _| workspace.tray.is_some())

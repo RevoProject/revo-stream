@@ -777,3 +777,37 @@ fn classic_style_opens_modals_on_the_workspace_palette(cx: &mut TestAppContext) 
         assert_eq!(modal.read(cx).theme, RevoTheme::future());
     });
 }
+
+#[gpui::test]
+fn shortcuts_run_what_they_are_bound_to(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));
+    let keystroke = |text: &str| gpui::Keystroke::parse(text).unwrap();
+    workspace.update(cx, |w, cx| {
+        let mut snapshot = BackendSnapshot::default();
+        let mut settings = revo_core::settings::default_settings();
+        settings.ui_profile = Some(json!({
+            "shortcut_start_record": "ctrl+shift+f9",
+            "shortcut_hide_sources": "Shift+H",
+            "shortcut_stop_record": ""
+        }));
+        snapshot.settings = Some(settings);
+        w.apply_snapshot(snapshot, cx);
+        assert_eq!(w.shortcuts.len(), 2);
+
+        assert!(!w.shortcut_key(&keystroke("f9"), cx));
+        assert!(w.shortcut_key(&keystroke("ctrl-shift-f9"), cx));
+        assert_eq!(w.state.last_command, Some(BackendCommand::StartRecording));
+
+        // Typing a capital letter into a dialog is not a shortcut.
+        let mut capital = keystroke("shift-h");
+        capital.key_char = Some("H".into());
+        w.state.active_modal = ActiveModal::AddSource;
+        assert!(!w.shortcut_key(&capital, cx));
+        w.state.active_modal = ActiveModal::None;
+        assert!(w.shortcut_key(&capital, cx));
+        // Settings captures combinations instead of running them.
+        w.state.active_modal = ActiveModal::Settings;
+        assert!(!w.shortcut_key(&keystroke("ctrl-shift-f9"), cx));
+    });
+}

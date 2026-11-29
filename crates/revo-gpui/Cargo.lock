@@ -4476,6 +4476,7 @@ dependencies = [
  "libc",
  "revo-core",
  "serde_json",
+ "x11rb",
 ]
 
 [[package]]

@@ -174,7 +174,10 @@ impl BackendRuntime for MockBackendRuntime {
                 self.snapshot.streaming = false;
             }
             BackendCommand::StartRecording => self.snapshot.recording = true,
-            BackendCommand::StopRecording => self.snapshot.recording = false,
+            BackendCommand::StopRecording => {
+                self.snapshot.recording = false;
+                self.snapshot.recording_paused = false;
+            }
             BackendCommand::StartStreaming => self.snapshot.streaming = true,
             BackendCommand::StopStreaming => self.snapshot.streaming = false,
             BackendCommand::ForcePreviewResolution => {
@@ -254,6 +257,18 @@ impl BackendRuntime for MockBackendRuntime {
                     });
             }
             BackendCommand::SelectSource(id) => self.snapshot.selected_source = Some(id),
+            BackendCommand::SetRecordingPaused(paused) => {
+                if !self.snapshot.recording {
+                    return Err(BackendError::Runtime("no recording is running".into()));
+                }
+                self.snapshot.recording_paused = paused;
+            }
+            BackendCommand::SetSourcesVisible { visible, .. } => {
+                self.snapshot.visible_sources = match visible {
+                    true => self.snapshot.sources.clone(),
+                    false => Vec::new(),
+                };
+            }
             BackendCommand::ToggleSourceVisibility(id) => {
                 toggle_membership(&mut self.snapshot.visible_sources, id)
             }
