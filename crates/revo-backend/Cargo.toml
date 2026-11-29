@@ -12,7 +12,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
-base64 = "0.22"
+base64 = "0.23"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Same URL parser that tauri re-exports; used for browser URL validation.
@@ -25,7 +25,7 @@ keyring = { version = "3.6", default-features = false, features = ["apple-native
 # CDP transport where `--remote-debugging-pipe` is not used; compiled into the
 # tests everywhere.
 [target.'cfg(not(unix))'.dependencies]
-tungstenite = "0.24"
+tungstenite = "0.30"
 
 [target.'cfg(unix)'.dev-dependencies]
-tungstenite = "0.24"
+tungstenite = "0.30"
