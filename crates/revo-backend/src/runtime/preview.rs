@@ -207,14 +207,7 @@ pub fn capture_screenshot(
     } else if let Some(raw_id) = source_id {
         let source_key = raw_id.trim().to_string();
         if source_key.is_empty() {
-            let scene_source = match crate::current_scene(runtime) {
-                Ok(scene) => scene.scene_source,
-                Err(_) => return Err("no active scene".to_string()),
-            };
-            if scene_source.is_null() {
-                return Err("scene source unavailable".to_string());
-            }
-            scene_source
+            program_source(runtime)?
         } else {
             // First try to resolve a scene with the requested name.
             if let Some(scene_state) = runtime.scenes.get(&source_key) {
@@ -237,14 +230,7 @@ pub fn capture_screenshot(
             }
         }
     } else {
-        let scene_source = match crate::current_scene(runtime) {
-            Ok(scene) => scene.scene_source,
-            Err(_) => return Err("no active scene".to_string()),
-        };
-        if scene_source.is_null() {
-            return Err("scene source unavailable".to_string());
-        }
-        scene_source
+        program_source(runtime)?
     };
     ensure_preview_renderer(runtime, render_source)?;
 
@@ -311,6 +297,26 @@ pub fn capture_screenshot(
         capture_generation,
         capture_scene_output,
     }))
+}
+
+/// Whether one scene is turning into the next right now.
+pub fn transitioning(runtime: &crate::ObsRuntime) -> bool {
+    // SAFETY: the transition is alive while the runtime holds it.
+    runtime.initialized
+        && !runtime.transition_source.is_null()
+        && unsafe { revo_lib::obs::obs_transition_is_active(runtime.transition_source) }
+}
+
+/// What viewers see: the transition while one runs, otherwise the scene.
+fn program_source(runtime: &crate::ObsRuntime) -> Result<*mut revo_lib::obs::obs_source, String> {
+    if transitioning(runtime) {
+        return Ok(runtime.transition_source);
+    }
+    match crate::current_scene(runtime) {
+        Ok(scene) if !scene.scene_source.is_null() => Ok(scene.scene_source),
+        Ok(_) => Err("scene source unavailable".to_string()),
+        Err(_) => Err("no active scene".to_string()),
+    }
 }
 
 /// A source looked up by name, with the reference that lookup returns.
@@ -912,7 +918,7 @@ pub fn begin_scene_frame(
     runtime: &mut crate::ObsRuntime,
     (width, height): (u32, u32),
 ) -> Result<PendingSceneFrame, String> {
-    let source = crate::current_scene(runtime)?.scene_source;
+    let source = program_source(runtime)?;
     if source.is_null() {
         return Err("scene source unavailable".to_string());
     }

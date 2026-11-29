@@ -112,7 +112,7 @@ def send(message):
     client.sendall(struct.pack("<I", len(payload)) + payload)
 
 
-send({"version": 8, "token": os.environ["REVO_ENGINE_TOKEN"]})
+send({"version": 9, "token": os.environ["REVO_ENGINE_TOKEN"]})
 welcome = read_frame()
 if "Accepted" not in welcome:
     raise SystemExit(f"engine refused the handshake: {welcome}")

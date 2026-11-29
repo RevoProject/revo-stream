@@ -31,6 +31,8 @@ const LEVELS_INTERVAL: Duration = Duration::from_millis(50);
 /// Time the GPU gets to copy a frame before it is read.
 const READBACK_DELAY: Duration = Duration::from_millis(8);
 /// Accepted range of the preview interval.
+/// While a transition runs, so that it can be seen.
+const TRANSITION_INTERVAL: Duration = Duration::from_millis(33);
 const PREVIEW_INTERVAL_MS: std::ops::RangeInclusive<u32> = 16..=1000;
 /// How often performance counters are logged.
 const STATS_INTERVAL: Duration = Duration::from_secs(60);
@@ -234,7 +236,11 @@ fn run_loop(
             }
         }
         // A changed interval takes effect at once instead of after the old one.
-        next_preview = next_preview.min(Instant::now() + backend.preview_interval);
+        let interval = match crate::runtime::preview::transitioning(&backend.runtime) {
+            true => backend.preview_interval.min(TRANSITION_INTERVAL),
+            false => backend.preview_interval,
+        };
+        next_preview = next_preview.min(Instant::now() + interval);
         let due = pending
             .as_ref()
             .map_or(next_preview, |(ready, _)| *ready)
@@ -260,12 +266,12 @@ fn run_loop(
                     .ok()
                     .map(|frame| (Instant::now() + READBACK_DELAY, frame));
             }
-            next_preview += backend.preview_interval;
+            next_preview += interval;
             let now = Instant::now();
             if next_preview <= now {
                 // Behind schedule: skip the missed frames instead of bursting,
                 // and leave time for requests between two slow captures.
-                next_preview = now + backend.preview_interval;
+                next_preview = now + interval;
             }
         }
     }

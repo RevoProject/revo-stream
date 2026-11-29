@@ -606,21 +606,32 @@ impl WorkspaceState {
     }
 
     pub fn route_transition(&mut self, event: TransitionEvent) -> Vec<BackendCommand> {
-        self.close_modal();
+        if !matches!(event, TransitionEvent::Save(_)) {
+            self.close_modal();
+        }
         match event {
             TransitionEvent::Apply {
-                kind,
-                duration_ms,
-                params,
+                transition,
+                custom,
+                profiles,
             } => {
-                self.status = format!("Transition: {}", kind.label());
-                let command = BackendCommand::SetTransition {
-                    kind: kind.value().to_owned(),
-                    duration_ms,
-                    params,
-                };
-                self.last_command = Some(command.clone());
-                vec![command]
+                let mut commands = Vec::new();
+                commands.extend(profiles.map(BackendCommand::SetTransitionProfiles));
+                commands.push(BackendCommand::SetTransition {
+                    kind: transition.kind,
+                    duration_ms: transition.duration_ms,
+                    params: transition.params,
+                    profile: if custom {
+                        transition.name
+                    } else {
+                        String::new()
+                    },
+                });
+                self.last_command = commands.last().cloned();
+                commands
+            }
+            TransitionEvent::Save(profiles) => {
+                vec![BackendCommand::SetTransitionProfiles(profiles)]
             }
             TransitionEvent::Close => Vec::new(),
         }
@@ -809,6 +820,8 @@ pub struct Workspace {
     #[cfg(feature = "obs-backend")]
     software_rendering: bool,
     /// Display scale measured on the last render.
+    #[cfg(feature = "obs-backend")]
+    transition_until: Instant,
     #[cfg(feature = "obs-backend")]
     preview_scale: f32,
     #[cfg(feature = "obs-backend")]
@@ -1244,6 +1257,8 @@ impl Workspace {
             frame_retirement: Default::default(),
             #[cfg(feature = "obs-backend")]
             software_rendering: false,
+            #[cfg(feature = "obs-backend")]
+            transition_until: Instant::now(),
             #[cfg(feature = "obs-backend")]
             preview_scale: 1.0,
             #[cfg(feature = "obs-backend")]
@@ -2189,6 +2204,8 @@ impl Workspace {
             BackendCommand::ImportTheme { .. } => "The theme was not installed",
             BackendCommand::RemoveTheme(_) => "The theme was not removed",
             BackendCommand::ImportTemplate(_) => "The template was not imported",
+            BackendCommand::SetTransition { .. } => "The transition was not applied",
+            BackendCommand::SetTransitionProfiles(_) => "The transitions were not saved",
             _ => return,
         };
         if let (BackendCommand::ImportTemplate(_), Some(modal)) = (command, &self.templates_modal) {
@@ -2436,6 +2453,25 @@ impl Workspace {
         true
     }
 
+    /// The preview gets faster for as long as a transition can run.
+    #[cfg(feature = "obs-backend")]
+    fn expect_transition(&mut self, command: &BackendCommand) {
+        let length = match command {
+            BackendCommand::StudioFade { duration_ms, .. } => *duration_ms,
+            BackendCommand::SelectScene(_) | BackendCommand::StudioTransition { .. } => {
+                match self.last_snapshot.transition_kind.as_deref() {
+                    Some("cut") | None => return,
+                    // As long as its video, which only the engine knows.
+                    Some("stinger") => 6000,
+                    Some(_) => self.last_snapshot.transition_duration_ms,
+                }
+            }
+            _ => return,
+        };
+        let length = Duration::from_millis(u64::from(length.min(20_000)) + 500);
+        self.transition_until = Instant::now() + length;
+    }
+
     #[cfg(feature = "obs-backend")]
     fn preview_interval_ms(&self) -> u32 {
         // The planner shows the picture itself.
@@ -2443,11 +2479,15 @@ impl Workspace {
             self.state.active_modal,
             ActiveModal::None | ActiveModal::GraphicPlanner
         );
-        crate::services::preview_interval_ms(
+        let interval = crate::services::preview_interval_ms(
             self.preview_quality(),
             self.software_rendering,
             covered,
-        )
+        );
+        match Instant::now() < self.transition_until && !covered {
+            true => interval.min(if self.software_rendering { 50 } else { 33 }),
+            false => interval,
+        }
     }
 
     #[cfg(feature = "obs-backend")]
@@ -2468,9 +2508,21 @@ impl Workspace {
         let mut interval_ms = crate::services::preview_interval_ms(None, false, false);
         let mut next_filters = Instant::now();
         cx.spawn(async move |workspace, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(interval_ms.into()))
-                .await;
+            // In steps: a transition that starts meanwhile ends the wait.
+            let due = Instant::now() + Duration::from_millis(interval_ms.into());
+            loop {
+                let left = due.saturating_duration_since(Instant::now());
+                let wait = left.min(Duration::from_millis(40));
+                cx.background_executor().timer(wait).await;
+                if left <= wait {
+                    break;
+                }
+                match workspace.read_with(cx, |workspace, _| workspace.preview_interval_ms()) {
+                    Ok(interval) if interval < interval_ms => break,
+                    Ok(_) => {}
+                    Err(_) => return,
+                }
+            }
             // Studio mode adds a second capture: the preview scene alongside
             // the program composite.
             let (backend, preview_scene, size, interval) =
@@ -2634,6 +2686,8 @@ impl Workspace {
     ) {
         for command in commands {
             self.state.last_command = Some(command.clone());
+            #[cfg(feature = "obs-backend")]
+            self.expect_transition(&command);
             if matches!(
                 command,
                 BackendCommand::StartRecording | BackendCommand::StartStreaming
@@ -2797,13 +2851,7 @@ impl Workspace {
             ComponentEvent::SetSceneProgram(name) => {
                 let name = name.clone();
                 self.state.status = format!("Program: {name}");
-                if let Err(error) = self
-                    .backend
-                    .try_dispatch(BackendCommand::SelectScene(name.clone()))
-                {
-                    self.state.status = format!("Backend error: {error}");
-                }
-                self.refresh_snapshot(cx);
+                self.dispatch([BackendCommand::SelectScene(name)], cx);
                 return;
             }
             _ => {}
@@ -2864,6 +2912,8 @@ impl Workspace {
                     snapshot.transition_kind.as_deref().unwrap_or("cut"),
                     snapshot.transition_duration_ms,
                     &snapshot.transition_params,
+                    &snapshot.transition_profile,
+                    &snapshot.transition_profiles,
                 );
             });
         }
@@ -3313,18 +3363,6 @@ impl Workspace {
             }
             SettingsEvent::RemoveTheme(id) => {
                 this.dispatch([BackendCommand::RemoveTheme(id.clone())], cx);
-            }
-            SettingsEvent::ExtractDefaultTheme { root_dir } => {
-                if let Err(error) = this
-                    .backend
-                    .try_dispatch(BackendCommand::ExtractDefaultTheme {
-                        root_dir: root_dir.clone(),
-                    })
-                {
-                    this.state.status = format!("Backend error: {error}");
-                } else {
-                    this.state.status = format!("Default theme extracted under {root_dir}");
-                }
             }
             SettingsEvent::ExportProfile {
                 path,

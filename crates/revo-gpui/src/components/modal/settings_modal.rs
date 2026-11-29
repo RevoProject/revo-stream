@@ -1434,6 +1434,42 @@ impl SettingsModal {
         )
     }
 
+    /// Saves the selected theme to a file, to be changed or given away.
+    fn extract_theme(&mut self, cx: &mut Context<Self>) {
+        let style = self.draft.profile_value("interface_style");
+        let (name, css) = crate::themes::source(&style, &self.themes);
+        let folder = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        let file = format!("{}.revotheme", name.to_lowercase().replace(' ', "-"));
+        let receiver = cx.prompt_for_new_path(&folder, Some(&file));
+        cx.spawn(async move |modal, cx| {
+            let notice = match receiver.await {
+                Ok(Ok(Some(path))) => {
+                    let path = path.with_extension("revotheme");
+                    let target = path.clone();
+                    let written = cx
+                        .background_executor()
+                        .spawn(async move { crate::themes::write(&target, &name, &css) })
+                        .await;
+                    match written {
+                        Ok(()) => format!("Theme saved as {}", path.display()),
+                        Err(error) => error,
+                    }
+                }
+                Ok(Err(error)) => format!("No file dialog is available: {error}"),
+                // Cancelled.
+                _ => return,
+            };
+            let _ = modal.update(cx, |modal, cx| {
+                modal.draft.notice = Some(notice);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// A theme was installed while this is open.
     pub fn theme_installed(&mut self, id: &str) {
         let style = format!("{}{id}", crate::themes::STYLE_PREFIX);
@@ -2190,44 +2226,36 @@ impl SettingsModal {
                     .child(self.group_label("Theme extraction"))
                     .child(
                         self.extra(
-                            "extract theme",
+                            "extract export theme revotheme",
                             div()
-                                .id("look-extract-theme")
-                                .cursor_pointer()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(self.theme.border)
-                                .bg(self.theme.surface_active)
-                                .text_color(self.theme.text)
-                                .text_size(px(11.))
-                                .child("Extract default theme…")
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    // Plan §4.2: pick the root directory (themes/ will be
-                                    // created inside it) via the native folder dialog.
-                                    let receiver = cx.prompt_for_paths(PathPromptOptions {
-                                        files: false,
-                                        directories: true,
-                                        multiple: false,
-                                        prompt: Some("Select theme root directory".into()),
-                                    });
-                                    cx.spawn(async move |modal, cx| {
-                                        let picked = receiver
-                                            .await
-                                            .ok()
-                                            .and_then(|r| r.ok().flatten())
-                                            .and_then(|paths| paths.into_iter().next());
-                                        let Some(root_dir) = picked else { return };
-                                        let root_dir = root_dir.to_string_lossy().into_owned();
-                                        let _ = modal.update(cx, move |_, cx| {
-                                            cx.emit(SettingsEvent::ExtractDefaultTheme {
-                                                root_dir,
-                                            });
-                                        });
-                                    })
-                                    .detach();
-                                })),
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div().flex().child(
+                                        action_button(
+                                            "look-extract-theme",
+                                            "Extract the selected theme…",
+                                            ButtonKind::Plain,
+                                            true,
+                                            self.theme,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.extract_theme(cx);
+                                            }),
+                                        ),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(self.theme.text_muted)
+                                        .text_size(px(11.))
+                                        .child(
+                                            "Saves a .revotheme file. It is a ZIP archive: edit \
+                                             the colors in theme.css and install it again.",
+                                        ),
+                                ),
                         ),
                     );
             }

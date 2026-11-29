@@ -76,10 +76,6 @@ pub enum SettingsEvent {
     ImportObsSceneCollection {
         path: String,
     },
-    /// Extract the default theme under the selected root directory (plan §4.2).
-    ExtractDefaultTheme {
-        root_dir: String,
-    },
     /// Install the `.revotheme` file at this path.
     ImportTheme {
         path: String,

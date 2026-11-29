@@ -102,7 +102,10 @@ pub enum BackendCommand {
         kind: String,
         duration_ms: u32,
         params: std::collections::BTreeMap<String, String>,
+        /// Name of the profile it comes from, if it does.
+        profile: String,
     },
+    SetTransitionProfiles(Vec<crate::models::TransitionProfile>),
     /// Studio-mode transition controls (plan §19.2): take the preview scene to
     /// program with an immediate cut.
     StudioCut {
@@ -160,11 +163,6 @@ pub enum BackendCommand {
         path: String,
     },
     RemoveTheme(String),
-    /// Extract the default theme under `<root_dir>/themes/default_local`
-    /// (revo-backend `settings::themes::themes_extract_default`, plan §4.2).
-    ExtractDefaultTheme {
-        root_dir: String,
-    },
     /// Export the active OBS profile to a JSON file at `path` (plan §11.2).
     ExportProfile {
         path: String,
@@ -383,6 +381,11 @@ pub struct BackendSnapshot {
     pub transition_duration_ms: u32,
     #[serde(default)]
     pub transition_params: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub transition_profiles: Vec<crate::models::TransitionProfile>,
+    /// The profile in use; empty for none.
+    #[serde(default)]
+    pub transition_profile: String,
     pub source_transforms: Vec<PlacedSource>,
     pub audio_levels: Vec<(String, u32)>,
     pub last_error: Option<String>,
@@ -441,6 +444,8 @@ impl Default for BackendSnapshot {
             imported_template: Default::default(),
             transition_duration_ms: 300,
             transition_params: Default::default(),
+            transition_profiles: Vec::new(),
+            transition_profile: String::new(),
             source_transforms: Vec::new(),
             audio_levels: Vec::new(),
             last_error: None,

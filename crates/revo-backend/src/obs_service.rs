@@ -49,6 +49,7 @@ fn changes_collection(command: &BackendCommand) -> bool {
             | AddSource { .. }
             | AddExistingSource(_)
             | SetTransition { .. }
+            | SetTransitionProfiles(_)
             | ImportTemplate(_)
             | ToggleSourceVisibility(_)
             | SetSourcesVisible { .. }
@@ -562,6 +563,8 @@ impl BackendRuntime for ObsBackendRuntime {
             imported_template: self.imported_template.clone(),
             transition_duration_ms: runtime.program_transition_duration_ms,
             transition_params: runtime.program_transition_params.clone(),
+            transition_profiles: runtime.transition_profiles.clone(),
+            transition_profile: runtime.transition_profile.clone(),
             source_transforms,
             audio_levels,
             last_error: self.last_error.clone(),
@@ -816,7 +819,20 @@ impl ObsBackendRuntime {
                 kind,
                 duration_ms,
                 params,
-            } => scene_ops::set_program_transition(&mut self.runtime, &kind, duration_ms, params),
+                profile,
+            } => {
+                let set = scene_ops::set_program_transition(
+                    &mut self.runtime,
+                    &kind,
+                    duration_ms,
+                    params,
+                )?;
+                self.runtime.transition_profile = profile;
+                Ok(set)
+            }
+            BackendCommand::SetTransitionProfiles(profiles) => {
+                scene_ops::set_transition_profiles(&mut self.runtime, profiles)
+            }
             BackendCommand::StudioCut { scene } => scene_ops::switch_program_scene(
                 &mut self.runtime,
                 &scene,
@@ -939,31 +955,6 @@ impl ObsBackendRuntime {
             BackendCommand::RemoveTheme(id) => {
                 *self.themes.borrow_mut() = None;
                 crate::settings::themes::remove_theme(&id)
-            }
-            BackendCommand::ExtractDefaultTheme { root_dir } => {
-                let root = if root_dir.trim().is_empty() {
-                    crate::settings::core::resolve_root_dir(None)
-                        .map(|path| path.to_string_lossy().to_string())
-                        .map_err(|error| error)?
-                } else {
-                    root_dir
-                };
-                crate::settings::themes::themes_extract_default(
-                    Some(root),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
             }
             BackendCommand::ExportProfile {
                 path,

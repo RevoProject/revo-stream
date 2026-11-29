@@ -366,13 +366,18 @@ impl BackendRuntime for MockBackendRuntime {
                     }
                 }
             }
+            BackendCommand::SetTransitionProfiles(profiles) => {
+                self.snapshot.transition_profiles = profiles;
+            }
             BackendCommand::SetTransition {
                 kind,
                 duration_ms,
                 params,
+                profile,
             } => {
                 self.snapshot.transition_kind = Some(kind);
                 self.snapshot.transition_duration_ms = duration_ms;
+                self.snapshot.transition_profile = profile;
                 self.snapshot.transition_params = params;
             }
             BackendCommand::SetSourceFilters { .. } => {
@@ -410,7 +415,6 @@ impl BackendRuntime for MockBackendRuntime {
             BackendCommand::ImportRevoSceneCollection { .. } => {}
             BackendCommand::ExportObsSceneCollection { .. } => {}
             BackendCommand::ImportObsSceneCollection { .. } => {}
-            BackendCommand::ExtractDefaultTheme { .. } => {}
             BackendCommand::ImportTheme { .. }
             | BackendCommand::RemoveTheme(_)
             | BackendCommand::ImportTemplate(_) => {

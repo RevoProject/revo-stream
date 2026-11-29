@@ -83,6 +83,8 @@ pub struct ObsRuntime {
     pub program_transition_kind: String,
     pub program_transition_duration_ms: u32,
     pub program_transition_params: std::collections::BTreeMap<String, String>,
+    pub transition_profiles: Vec<revo_core::models::TransitionProfile>,
+    pub transition_profile: String,
     /// Kind of `transition_source`, which a one-off fade makes differ from the
     /// configured kind until the next ordinary switch.
     pub live_transition_kind: String,
@@ -134,6 +136,8 @@ impl Default for ObsRuntime {
             program_transition_kind: "cut".to_string(),
             program_transition_duration_ms: 300,
             program_transition_params: Default::default(),
+            transition_profiles: Vec::new(),
+            transition_profile: String::new(),
             live_transition_kind: "cut".to_string(),
         }
     }

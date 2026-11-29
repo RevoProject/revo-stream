@@ -51,6 +51,15 @@ pub struct SceneInfo {
     pub locked: bool,
 }
 
+/// A transition somebody set up and named.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransitionProfile {
+    pub name: String,
+    pub kind: String,
+    pub duration_ms: u32,
+    pub params: std::collections::BTreeMap<String, String>,
+}
+
 /// An installed theme.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemePackage {

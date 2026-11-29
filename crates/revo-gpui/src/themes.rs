@@ -89,6 +89,68 @@ pub fn look(style: &str, installed: &[ThemePackage]) -> Look {
     }
 }
 
+/// Name and style sheet of a style. The two native ones get one made of their
+/// colors.
+pub fn source(style: &str, installed: &[ThemePackage]) -> (String, String) {
+    let id = style.strip_prefix(STYLE_PREFIX).unwrap_or_default();
+    if let Some(theme) = installed.iter().find(|theme| theme.id == id) {
+        return (theme.name.clone(), theme.css.clone());
+    }
+    if let Some((_, name, css)) = BUILT_IN.iter().find(|(built_in, _, _)| *built_in == id) {
+        return (name.to_string(), css.to_string());
+    }
+    let look = look(style, installed);
+    let name = match look.kind {
+        ThemeKind::RevoClassic => "RevoClassic",
+        ThemeKind::RevoFuture => "RevoFuture",
+    };
+    let theme = look.theme;
+    let mut css = ":root {\n  color-scheme: dark;\n".to_string();
+    for (property, color) in [
+        ("bg", theme.background),
+        ("surface", theme.surface),
+        ("surface-2", theme.surface_elevated),
+        ("surface-3", theme.surface_active),
+        ("border", theme.border),
+        ("border-strong", theme.border_strong),
+        ("text", theme.text),
+        ("text-muted", theme.text_muted),
+        ("accent", theme.accent),
+        ("accent-strong", theme.accent_pressed),
+        ("success", theme.success),
+        ("danger", theme.danger),
+        ("warning", theme.warning),
+    ] {
+        let byte = |part: f32| (part * 255.).round() as u8;
+        css += &format!(
+            "  --{property}: #{:02x}{:02x}{:02x};\n",
+            byte(color.r),
+            byte(color.g),
+            byte(color.b)
+        );
+    }
+    css += "  --revo-disable-rounded: 0;\n}\n";
+    (name.to_string(), css)
+}
+
+/// Writes a `.revotheme` file. Blocking; background threads only.
+pub fn write(path: &std::path::Path, name: &str, css: &str) -> Result<(), String> {
+    use std::io::Write;
+    let failed = |error: &dyn std::fmt::Display| format!("The theme cannot be saved: {error}");
+    let config = serde_json::json!({"name": name, "author": "", "version": "1.0.0"});
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (file, text) in [
+        ("theme.css", css.to_string()),
+        ("config.revo", format!("{config:#}")),
+    ] {
+        archive.start_file(file, options).map_err(|e| failed(&e))?;
+        archive.write_all(text.as_bytes()).map_err(|e| failed(&e))?;
+    }
+    let archive = archive.finish().map_err(|e| failed(&e))?.into_inner();
+    std::fs::write(path, archive).map_err(|e| failed(&e))
+}
+
 /// The last value of a custom property, as the cascade has it.
 fn property<'a>(css: &'a str, name: &str) -> Option<&'a str> {
     let mut found = None;
@@ -247,6 +309,25 @@ mod tests {
         assert_eq!(palette("").background, RevoTheme::classic().background);
         assert_eq!(color("--bg: url(x)", "bg"), None);
         assert_eq!(color("--bg: #żó", "bg"), None);
+    }
+
+    #[test]
+    fn extracted_themes_have_the_colors_they_came_from() {
+        for style in ["future", "classic", "theme:nord"] {
+            let (name, css) = source(style, &[]);
+            assert!(!name.is_empty());
+            let (made, from) = (palette(&css), look(style, &[]).theme);
+            assert_eq!(made.background, from.background, "{style}");
+            assert_eq!(made.accent, from.accent, "{style}");
+            assert_eq!(made.text, from.text, "{style}");
+            assert_eq!(color(&css, "warning"), Some(from.warning), "{style}");
+        }
+        let path = std::env::temp_dir().join(format!("revo-{}.revotheme", std::process::id()));
+        write(&path, "Mine", ":root{}").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        assert_eq!(zip::ZipArchive::new(file).unwrap().len(), 2);
+        std::fs::remove_file(&path).unwrap();
+        assert!(write(std::path::Path::new("/nowhere/x"), "a", "").is_err());
     }
 
     #[test]

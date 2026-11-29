@@ -5,6 +5,10 @@
 //! options the kind has. Nothing changes until Apply. Each kind remembers its
 //! options while the application runs; the applied one is saved with the scene
 //! collection.
+//!
+//! Below the kinds are the custom transitions: any number of named ones, such as
+//! several stingers, each with a kind and options of its own. They are saved with
+//! the scene collection as well.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -154,20 +158,27 @@ const PATTERNS: [(&str, &str); 35] = [
     ("", "None"),
 ];
 
+use revo_core::models::TransitionProfile;
+
 pub type TransitionParams = BTreeMap<String, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransitionEvent {
     Apply {
-        kind: TransitionKind,
-        duration_ms: u32,
-        params: TransitionParams,
+        transition: TransitionProfile,
+        /// Whether it is one of the named ones.
+        custom: bool,
+        /// The named ones, where they changed.
+        profiles: Option<Vec<TransitionProfile>>,
     },
+    /// Only the named ones; what is in use stays.
+    Save(Vec<TransitionProfile>),
     Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
+    Name,
     Duration,
     Media,
     Point,
@@ -179,6 +190,13 @@ pub struct TransitionsPanel {
     pub reduce_motion: bool,
     /// What is in use.
     applied: (TransitionKind, u32, TransitionParams),
+    applied_profile: String,
+    profiles: Vec<TransitionProfile>,
+    saved_profiles: Vec<TransitionProfile>,
+    /// The custom transition being edited.
+    custom: Option<usize>,
+    /// Duration and options of the plain kinds meanwhile.
+    plain: (u32, HashMap<TransitionKind, TransitionParams>),
     kind: TransitionKind,
     duration_ms: u32,
     params: HashMap<TransitionKind, TransitionParams>,
@@ -202,6 +220,11 @@ impl TransitionsPanel {
             theme,
             reduce_motion: false,
             applied: (TransitionKind::Cut, 300, TransitionParams::new()),
+            applied_profile: String::new(),
+            profiles: Vec::new(),
+            saved_profiles: Vec::new(),
+            custom: None,
+            plain: (300, HashMap::new()),
             kind: TransitionKind::Cut,
             duration_ms: 300,
             params: HashMap::new(),
@@ -215,15 +238,172 @@ impl TransitionsPanel {
     }
 
     /// Starts from what is in use.
-    pub fn open(&mut self, kind: &str, duration_ms: u32, params: &TransitionParams) {
+    pub fn open(
+        &mut self,
+        kind: &str,
+        duration_ms: u32,
+        params: &TransitionParams,
+        profile: &str,
+        profiles: &[TransitionProfile],
+    ) {
+        self.leave_custom();
+        self.profiles = profiles.to_vec();
         let kind = TransitionKind::from_value(kind).unwrap_or(TransitionKind::Cut);
-        self.kind = kind;
-        self.duration_ms = duration_ms.clamp(*DURATION_MS.start(), *DURATION_MS.end());
-        self.params.insert(kind, params.clone());
-        self.applied = (kind, self.duration_ms, self.current_params());
+        let duration_ms = duration_ms.clamp(*DURATION_MS.start(), *DURATION_MS.end());
+        self.applied_profile = profile.to_string();
+        match profiles.iter().position(|known| known.name == profile) {
+            Some(index) => {
+                self.choose_custom(index);
+                // As it is in use, which the profile may not be any more.
+                let current = (self.kind, self.duration_ms, self.current_params());
+                let running = params.clone();
+                let same = current.0 == kind
+                    && current.1 == duration_ms
+                    && current
+                        .2
+                        .iter()
+                        .all(|(key, value)| running.get(key) == Some(value));
+                self.applied = match same {
+                    true => current,
+                    false => (kind, duration_ms, running),
+                };
+            }
+            None => {
+                self.applied_profile.clear();
+                self.kind = kind;
+                self.duration_ms = duration_ms;
+                self.params.insert(kind, params.clone());
+                self.applied = (kind, self.duration_ms, self.current_params());
+            }
+        }
+        self.saved_profiles = self.profiles.clone();
         self.field = None;
         self.plays = 0;
         self.take_focus = true;
+    }
+
+    /// Back to the plain kinds and what was set for them.
+    fn leave_custom(&mut self) {
+        if self.custom.take().is_some() {
+            (self.duration_ms, self.params) = std::mem::take(&mut self.plain);
+        }
+    }
+
+    fn choose_custom(&mut self, index: usize) {
+        let Some(profile) = self.profiles.get(index).cloned() else {
+            return;
+        };
+        self.leave_custom();
+        self.plain = (self.duration_ms, std::mem::take(&mut self.params));
+        self.custom = Some(index);
+        self.kind = TransitionKind::from_value(&profile.kind).unwrap_or(TransitionKind::Fade);
+        let range = *DURATION_MS.start()..=*DURATION_MS.end();
+        self.duration_ms = profile.duration_ms.clamp(*range.start(), *range.end());
+        self.params.insert(self.kind, profile.params);
+        self.field = None;
+        self.plays += 1;
+        self.store();
+    }
+
+    /// Keeps the edited custom transition in the list.
+    fn store(&mut self) {
+        let (kind, duration_ms, params) = (self.kind, self.duration_ms, self.current_params());
+        if let Some(profile) = self.custom.and_then(|index| self.profiles.get_mut(index)) {
+            profile.kind = kind.value().to_string();
+            profile.duration_ms = duration_ms;
+            profile.params = params;
+        }
+    }
+
+    /// Adds a custom transition like the one that is shown.
+    fn add_custom(&mut self) {
+        let name = (1..)
+            .map(|number| format!("Custom {number}"))
+            .find(|name| !self.profiles.iter().any(|known| known.name == *name))
+            .unwrap_or_default();
+        // A cut has nothing to set up; stingers are what people have several of.
+        let (kind, params) = match self.kind {
+            TransitionKind::Cut => (TransitionKind::Stinger, TransitionParams::new()),
+            kind => (kind, self.current_params()),
+        };
+        self.profiles.push(TransitionProfile {
+            name,
+            kind: kind.value().to_string(),
+            duration_ms: self.duration_ms,
+            params,
+        });
+        self.choose_custom(self.profiles.len() - 1);
+        self.edit_field(Field::Name);
+    }
+
+    fn remove_custom(&mut self, index: usize) {
+        if index >= self.profiles.len() {
+            return;
+        }
+        let shown = self.custom;
+        self.profiles.remove(index);
+        match shown {
+            Some(shown) if shown == index => self.leave_custom(),
+            Some(shown) if shown > index => self.custom = Some(shown - 1),
+            _ => {}
+        }
+        self.field = None;
+    }
+
+    /// Starts typing; what was there is replaced.
+    fn edit_field(&mut self, field: Field) {
+        self.field = Some(field);
+        self.text = self.field_text(field);
+        self.caret = CaretField::default();
+        self.caret.set_value(self.text.clone());
+        self.caret.session.anchor = Some(0);
+        self.caret.session.cursor = self.caret.session.len();
+    }
+
+    /// Name of the custom transition that is shown; empty for a plain kind.
+    fn custom_name(&self) -> String {
+        let profile = self.custom.and_then(|index| self.profiles.get(index));
+        profile.map_or(String::new(), |profile| profile.name.trim().to_string())
+    }
+
+    /// The custom transitions with tidy names, where they changed.
+    fn changed_profiles(&self) -> Option<Vec<TransitionProfile>> {
+        let mut profiles = self.profiles.clone();
+        for profile in &mut profiles {
+            profile.name = profile.name.trim().to_string();
+        }
+        (profiles != self.saved_profiles).then_some(profiles)
+    }
+
+    /// Why the custom transitions cannot be saved.
+    fn profiles_problem(&self) -> Option<&'static str> {
+        let mut names = std::collections::HashSet::new();
+        for profile in &self.profiles {
+            let name = profile.name.trim().to_lowercase();
+            if name.is_empty() {
+                return Some("Give the custom transition a name.");
+            }
+            if !names.insert(name) {
+                return Some("Two custom transitions have the same name.");
+            }
+        }
+        None
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.profiles_problem().is_some() {
+            return;
+        }
+        if let Some(profiles) = self.changed_profiles() {
+            self.saved_profiles = profiles.clone();
+            self.profiles = profiles.clone();
+            // The one in use may be gone or renamed.
+            let known = |name: &String| profiles.iter().any(|profile| profile.name == *name);
+            if !known(&self.applied_profile) {
+                self.applied_profile.clear();
+            }
+            cx.emit(TransitionEvent::Save(profiles));
+        }
     }
 
     /// Options of the chosen kind, with defaults for what was never set.
@@ -255,15 +435,26 @@ impl TransitionsPanel {
         params.insert(key.to_string(), value);
         self.params.insert(self.kind, params);
         self.plays += 1;
+        self.store();
     }
 
     fn set_duration(&mut self, duration_ms: u32) {
         self.duration_ms = duration_ms.clamp(*DURATION_MS.start(), *DURATION_MS.end());
         self.field = None;
         self.plays += 1;
+        self.store();
+    }
+
+    /// Changes the kind of the custom transition.
+    fn set_kind(&mut self, kind: TransitionKind) {
+        self.kind = kind;
+        self.field = None;
+        self.plays += 1;
+        self.store();
     }
 
     fn choose(&mut self, kind: TransitionKind) {
+        self.leave_custom();
         self.kind = kind;
         self.field = None;
         self.plays += 1;
@@ -274,10 +465,14 @@ impl TransitionsPanel {
         *kind != self.kind
             || (self.kind.has_duration() && *duration != self.duration_ms)
             || *params != self.current_params()
+            || self.custom_name() != self.applied_profile
     }
 
     /// Why this cannot be applied.
     fn problem(&self) -> Option<&'static str> {
+        if let Some(problem) = self.profiles_problem() {
+            return Some(problem);
+        }
         let missing =
             self.kind == TransitionKind::Stinger && self.param("media_file").trim().is_empty();
         missing.then_some("Choose the video of the stinger first.")
@@ -288,14 +483,23 @@ impl TransitionsPanel {
             return;
         }
         cx.emit(TransitionEvent::Apply {
-            kind: self.kind,
-            duration_ms: self.duration_ms,
-            params: self.current_params(),
+            transition: TransitionProfile {
+                name: self.custom_name(),
+                kind: self.kind.value().to_string(),
+                duration_ms: self.duration_ms,
+                params: self.current_params(),
+            },
+            custom: self.custom.is_some(),
+            profiles: self.changed_profiles(),
         });
     }
 
     fn field_text(&self, field: Field) -> String {
         match field {
+            Field::Name => {
+                let profile = self.custom.and_then(|index| self.profiles.get(index));
+                profile.map_or(String::new(), |profile| profile.name.clone())
+            }
             Field::Duration => self.duration_ms.to_string(),
             Field::Media => self.param("media_file"),
             Field::Point => self.param("transition_point_ms"),
@@ -306,9 +510,15 @@ impl TransitionsPanel {
     fn commit_text(&mut self, field: Field) {
         let text = self.text.trim().to_string();
         match field {
+            Field::Name => {
+                if let Some(profile) = self.custom.and_then(|index| self.profiles.get_mut(index)) {
+                    profile.name = self.text.chars().take(80).collect();
+                }
+            }
             Field::Duration => {
                 if let Ok(value) = text.parse::<u32>() {
                     self.duration_ms = value.clamp(*DURATION_MS.start(), *DURATION_MS.end());
+                    self.store();
                 }
             }
             Field::Media => self.set_param("media_file", text),
@@ -333,7 +543,10 @@ impl TransitionsPanel {
                 let Some(field) = self.field else { return };
                 let typed = event.keystroke.key_char.as_deref().unwrap_or("");
                 let digits = typed.chars().all(|c| c.is_ascii_digit());
-                if field != Field::Media && !digits && !event.keystroke.modifiers.control {
+                if !matches!(field, Field::Media | Field::Name)
+                    && !digits
+                    && !event.keystroke.modifiers.control
+                {
                     return;
                 }
                 if let Some(next) = self.caret.keystroke(event, &self.text, cx) {
@@ -367,7 +580,10 @@ impl TransitionsPanel {
     }
 
     fn look(&self, kind: TransitionKind) -> StageLook {
-        let params = self.params.get(&kind);
+        self.look_of(kind, self.params.get(&kind))
+    }
+
+    fn look_of(&self, kind: TransitionKind, params: Option<&TransitionParams>) -> StageLook {
         let get = |key: &str| {
             params
                 .and_then(|params| params.get(key))
@@ -391,8 +607,8 @@ impl TransitionsPanel {
 
     fn kind_card(&self, kind: TransitionKind, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let selected = self.kind == kind;
-        let in_use = self.applied.0 == kind;
+        let selected = self.custom.is_none() && self.kind == kind;
+        let in_use = self.applied_profile.is_empty() && self.applied.0 == kind;
         div()
             .id(SharedString::from(format!("transition-{}", kind.value())))
             .flex()
@@ -419,8 +635,12 @@ impl TransitionsPanel {
                 cx.notify();
             }))
             .child(
-                self.look(kind)
-                    .draw(stage(px(64.), px(36.)), middle_of(kind), false),
+                // Not with the options of the custom one that is edited.
+                match self.custom {
+                    Some(_) => self.look_of(kind, self.plain.1.get(&kind)),
+                    None => self.look(kind),
+                }
+                .draw(stage(px(64.), px(36.)), middle_of(kind), false),
             )
             .child(
                 div()
@@ -452,6 +672,127 @@ impl TransitionsPanel {
                     ),
             )
             .into_any_element()
+    }
+
+    fn custom_card(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let profile = &self.profiles[index];
+        let kind = TransitionKind::from_value(&profile.kind).unwrap_or(TransitionKind::Fade);
+        let selected = self.custom == Some(index);
+        let in_use = !self.applied_profile.is_empty() && self.applied_profile == profile.name;
+        let file = profile.params.get("media_file").map(std::path::Path::new);
+        let file = file.and_then(|path| path.file_name());
+        let details = match (kind, file) {
+            (TransitionKind::Stinger, Some(file)) => {
+                format!("{} · {}", kind.label(), file.to_string_lossy())
+            }
+            (TransitionKind::Stinger, None) => format!("{} · no video yet", kind.label()),
+            (TransitionKind::Cut, _) => kind.label().to_string(),
+            _ => format!("{} · {} ms", kind.label(), profile.duration_ms),
+        };
+        div()
+            .id(("transition-custom", index))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .p_2()
+            .cursor_pointer()
+            .rounded_md()
+            .border_1()
+            .border_color(if selected { theme.accent } else { theme.border })
+            .bg(if selected {
+                theme.surface_selected
+            } else {
+                theme.surface_elevated
+            })
+            .hover(move |style| style.border_color(theme.border_selected))
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                if this.custom != Some(index) {
+                    this.choose_custom(index);
+                }
+                if event.click_count() == 2 {
+                    this.apply(cx);
+                }
+                cx.notify();
+            }))
+            .child(self.look_of(kind, Some(&profile.params)).draw(
+                stage(px(64.), px(36.)),
+                middle_of(kind),
+                false,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_size(px(13.))
+                            .child(div().min_w_0().truncate().child(profile.name.clone()))
+                            .children(in_use.then(|| {
+                                div()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(theme.success_active)
+                                    .text_size(px(10.))
+                                    .text_color(theme.on_accent)
+                                    .child("In use")
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_muted)
+                            .truncate()
+                            .child(details),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("transition-remove", index))
+                    .flex_none()
+                    .px_1()
+                    .text_size(px(12.))
+                    .text_color(theme.text_muted)
+                    .hover(move |style| style.text_color(theme.danger))
+                    .child("✕")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.remove_custom(index);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Name and kind of the custom transition.
+    fn custom_rows(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let name = self
+            .text_field(Field::Name, "transition-name", "Name", window, cx)
+            .flex_1()
+            .min_w_0();
+        let mut kinds = div().flex().flex_wrap().gap_1();
+        for kind in TransitionKind::ALL {
+            let id = format!("transition-kind-{}", kind.value());
+            kinds = kinds.child(
+                self.chip(id, kind.label().into(), self.kind == kind)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_kind(kind);
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.row("Name", div().flex().flex_1().min_w_0().child(name)))
+            .child(self.row("Type", div().flex_1().min_w_0().child(kinds)))
     }
 
     /// The stage, playing after each change.
@@ -597,13 +938,7 @@ impl TransitionsPanel {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     if this.field != Some(field) {
-                        this.field = Some(field);
-                        this.text = this.field_text(field);
-                        this.caret = CaretField::default();
-                        // Typing replaces what was there.
-                        this.caret.set_value(this.text.clone());
-                        this.caret.session.anchor = Some(0);
-                        this.caret.session.cursor = this.caret.session.len();
+                        this.edit_field(field);
                     } else {
                         let text = this.text.clone();
                         this.caret.place_caret_with_clicks(
@@ -830,6 +1165,9 @@ impl TransitionsPanel {
 
     fn options(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut rows = div().flex().flex_col().gap_1().w_full();
+        if self.custom.is_some() {
+            rows = rows.child(self.custom_rows(window, cx));
+        }
         if self.kind.has_duration() {
             rows = rows.child(self.duration_row(window, cx));
         }
@@ -1072,6 +1410,41 @@ impl Render for TransitionsPanel {
         for kind in TransitionKind::ALL {
             cards = cards.child(self.kind_card(kind, cx));
         }
+        cards = cards.child(
+            div()
+                .pt_2()
+                .text_size(px(12.))
+                .text_color(theme.text_secondary)
+                .child("Custom"),
+        );
+        for index in 0..self.profiles.len() {
+            cards = cards.child(self.custom_card(index, cx));
+        }
+        cards = cards.child(
+            div()
+                .id("transition-add")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .h(px(38.))
+                .cursor_pointer()
+                .rounded_md()
+                .border_1()
+                .border_dashed()
+                .border_color(theme.border_strong)
+                .text_size(px(13.))
+                .text_color(theme.text_secondary)
+                .hover(move |style| style.border_color(theme.accent))
+                .child(icon(theme.text_secondary, "plus", 14.))
+                .child("New custom transition")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.add_custom();
+                    this.focus.focus(window);
+                    cx.notify();
+                })),
+        );
         let options = self.options(window, cx);
         let preview = self.preview(cx);
         let body = div()
@@ -1108,9 +1481,12 @@ impl Render for TransitionsPanel {
             );
         let problem = self.problem();
         let changed = self.is_changed();
+        let unsaved = self.changed_profiles().is_some();
+        let savable = unsaved && self.profiles_problem().is_none();
         let note = match problem {
             Some(problem) => problem,
             None if changed => "Not applied yet",
+            None if unsaved => "Not saved yet",
             None => "",
         };
         let footer = div()
@@ -1138,6 +1514,19 @@ impl Render for TransitionsPanel {
                             theme,
                         )
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(TransitionEvent::Close))),
+                    )
+                    .child(
+                        action_button(
+                            "transition-save",
+                            "Save custom",
+                            ButtonKind::Plain,
+                            savable,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.save(cx);
+                            cx.notify();
+                        })),
                     )
                     .child(
                         action_button(
@@ -1183,7 +1572,7 @@ mod tests {
         });
         let up = TransitionParams::from([("direction".to_string(), "up".to_string())]);
         panel.update(cx, |panel, cx| {
-            panel.open("slide", 500, &up);
+            panel.open("slide", 500, &up, "", &[]);
             assert!(!panel.is_changed());
             panel.apply(cx);
             panel.choose(TransitionKind::FadeToColor);
@@ -1199,15 +1588,16 @@ mod tests {
         let events = events.borrow();
         assert_eq!(events.len(), 1, "nothing to apply is not applied");
         let TransitionEvent::Apply {
-            kind,
-            duration_ms,
-            params,
+            transition,
+            custom: false,
+            profiles: None,
         } = &events[0]
         else {
             panic!("expected Apply");
         };
-        assert_eq!(*kind, TransitionKind::FadeToColor);
-        assert_eq!(*duration_ms, *DURATION_MS.start());
+        assert_eq!(transition.kind, "fade_to_color");
+        assert_eq!(transition.duration_ms, *DURATION_MS.start());
+        let params = &transition.params;
         assert_eq!(params["color"], "#ffffff");
         assert_eq!(params["switch_point"], "50");
     }
@@ -1217,12 +1607,64 @@ mod tests {
         let (panel, cx) =
             cx.add_window_view(|_, cx| TransitionsPanel::new(RevoTheme::future(), cx));
         panel.update(cx, |panel, _| {
-            panel.open("nonsense", 1, &TransitionParams::new());
+            panel.open("nonsense", 1, &TransitionParams::new(), "", &[]);
             assert_eq!(panel.kind, TransitionKind::Cut);
             panel.choose(TransitionKind::Stinger);
             assert!(panel.problem().is_some());
             panel.set_param("media_file", "/tmp/a.webm".into());
             assert!(panel.problem().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn custom_transitions_are_independent_of_the_kinds(cx: &mut TestAppContext) {
+        let (panel, cx) =
+            cx.add_window_view(|_, cx| TransitionsPanel::new(RevoTheme::future(), cx));
+        panel.update(cx, |panel, _| {
+            panel.open("fade", 700, &TransitionParams::new(), "", &[]);
+            panel.choose(TransitionKind::Stinger);
+            panel.set_param("media_file", "/a.webm".into());
+            panel.add_custom();
+            assert_eq!(panel.custom_name(), "Custom 1");
+            panel.set_param("media_file", "/b.webm".into());
+            panel.add_custom();
+            assert_eq!(panel.custom_name(), "Custom 2");
+            assert_eq!(panel.param("media_file"), "/b.webm", "like the one shown");
+            panel.set_kind(TransitionKind::Slide);
+            panel.set_duration(1000);
+            let kinds: Vec<_> = panel.profiles.iter().map(|p| p.kind.as_str()).collect();
+            assert_eq!(kinds, ["stinger", "slide"]);
+
+            panel.choose(TransitionKind::Stinger);
+            assert_eq!(panel.param("media_file"), "/a.webm");
+            assert_eq!(panel.duration_ms, 700);
+            panel.choose_custom(0);
+            assert_eq!(panel.param("media_file"), "/b.webm");
+
+            panel.text = "custom 2".into();
+            panel.commit_text(Field::Name);
+            assert!(panel.problem().unwrap().contains("same name"));
+            panel.text = " ".into();
+            panel.commit_text(Field::Name);
+            assert!(panel.problem().unwrap().contains("name"));
+            panel.text = " Intro ".into();
+            panel.commit_text(Field::Name);
+            assert_eq!(panel.problem(), None);
+            let saved = panel.changed_profiles().unwrap();
+            assert_eq!(saved[0].name, "Intro");
+
+            panel.remove_custom(0);
+            assert_eq!(panel.custom, None);
+            assert_eq!(panel.profiles.len(), 1);
+
+            // Opening it again starts from the one in use.
+            let params = saved[0].params.clone();
+            panel.open("stinger", 700, &params, "Intro", &saved);
+            assert_eq!(panel.custom, Some(0));
+            assert!(!panel.is_changed());
+            assert_eq!(panel.changed_profiles(), None);
+            panel.choose(TransitionKind::Stinger);
+            assert!(panel.is_changed(), "the plain one is another");
         });
     }
 

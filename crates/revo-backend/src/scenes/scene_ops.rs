@@ -117,6 +117,43 @@ pub fn set_program_transition(
     Ok(format!("program transition: {kind} ({duration}ms)"))
 }
 
+/// Replaces the named transitions.
+pub fn set_transition_profiles(
+    runtime: &mut crate::ObsRuntime,
+    profiles: Vec<revo_core::models::TransitionProfile>,
+) -> Result<String, String> {
+    let mut names = std::collections::HashSet::new();
+    for profile in &profiles {
+        if profile.name.trim().is_empty() {
+            return Err("every custom transition needs a name".to_string());
+        }
+        if !names.insert(profile.name.trim().to_lowercase()) {
+            return Err(format!(
+                "two custom transitions are called '{}'",
+                profile.name
+            ));
+        }
+        let known = PROGRAM_TRANSITION_TYPES
+            .iter()
+            .any(|(kind, _)| *kind == profile.kind);
+        if !known {
+            return Err(format!("unknown transition kind: {}", profile.kind));
+        }
+    }
+    if profiles.len() > 200 {
+        return Err("there are too many custom transitions".to_string());
+    }
+    // The transition in use stays, also when its profile is gone.
+    if !profiles
+        .iter()
+        .any(|profile| profile.name == runtime.transition_profile)
+    {
+        runtime.transition_profile.clear();
+    }
+    runtime.transition_profiles = profiles;
+    Ok("custom transitions saved".to_string())
+}
+
 /// Makes the live transition the configured one, after a one-off fade.
 pub fn ensure_configured_transition(runtime: &mut crate::ObsRuntime) -> Result<(), String> {
     if runtime.transition_source.is_null()

@@ -387,20 +387,36 @@ fn mixer_events_route_into_typed_backend_commands() {
 }
 
 #[test]
-fn applying_a_transition_is_one_command_and_closes_the_dialog() {
+fn applying_a_transition_saves_profiles_first_and_closes_the_dialog() {
     let mut state = WorkspaceState::default();
     state.active_modal = ActiveModal::Transitions;
-    let commands = state.route_transition(TransitionEvent::Apply {
-        kind: crate::components::modules::TransitionKind::Fade,
-        duration_ms: 500,
-        params: Default::default(),
-    });
-    let expected = BackendCommand::SetTransition {
+    let transition = revo_core::models::TransitionProfile {
+        name: "Mine".into(),
         kind: "fade".into(),
         duration_ms: 500,
         params: Default::default(),
     };
-    assert_eq!(commands, [expected]);
+    let profiles = vec![transition.clone()];
+    assert_eq!(
+        state.route_transition(TransitionEvent::Save(profiles.clone())),
+        [BackendCommand::SetTransitionProfiles(profiles.clone())]
+    );
+    assert_eq!(state.active_modal, ActiveModal::Transitions);
+    let commands = state.route_transition(TransitionEvent::Apply {
+        transition,
+        custom: true,
+        profiles: Some(profiles.clone()),
+    });
+    let set = BackendCommand::SetTransition {
+        kind: "fade".into(),
+        duration_ms: 500,
+        params: Default::default(),
+        profile: "Mine".into(),
+    };
+    assert_eq!(
+        commands,
+        [BackendCommand::SetTransitionProfiles(profiles), set]
+    );
     assert_eq!(state.active_modal, ActiveModal::None);
     assert!(state.route_transition(TransitionEvent::Close).is_empty());
 }

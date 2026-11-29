@@ -383,8 +383,10 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
         "transition": {
             "kind": runtime.program_transition_kind,
             "duration_ms": runtime.program_transition_duration_ms,
-            "params": runtime.program_transition_params
+            "params": runtime.program_transition_params,
+            "profile": runtime.transition_profile
         },
+        "transition_profiles": runtime.transition_profiles,
         "scenes": scenes_json
     });
     serde_json::to_string_pretty(&doc).map_err(|e| format!("export failed: {e}"))
@@ -600,7 +602,18 @@ fn apply_transition(runtime: &mut crate::ObsRuntime, saved: Option<&serde_json::
     );
     if let Err(error) = result {
         eprintln!("[scenes] transition not restored: {error}");
+        return;
     }
+    let profile = saved.get("profile").and_then(|v| v.as_str()).unwrap_or("");
+    let known = runtime
+        .transition_profiles
+        .iter()
+        .any(|known| known.name == profile);
+    runtime.transition_profile = if known {
+        profile.to_string()
+    } else {
+        String::new()
+    };
 }
 
 fn parse_collection(json: &str) -> Result<Plan, String> {
@@ -908,6 +921,20 @@ fn apply_collection(
         let _ = crate::set_current_scene_internal(runtime, selected.as_str());
     }
 
+    let profiles = doc.get("transition_profiles").cloned().unwrap_or_default();
+    let profiles: Vec<revo_core::models::TransitionProfile> =
+        serde_json::from_value(profiles).unwrap_or_default();
+    // Imported ones are added to those there are.
+    let mut all = runtime.transition_profiles.clone();
+    for profile in profiles {
+        let name = profile.name.to_lowercase();
+        if !all.iter().any(|known| known.name.to_lowercase() == name) {
+            all.push(profile);
+        }
+    }
+    if let Err(error) = crate::scenes::scene_ops::set_transition_profiles(runtime, all) {
+        eprintln!("[scenes] custom transitions not restored: {error}");
+    }
     apply_transition(runtime, doc.get("transition"));
 
     Ok(Loaded {

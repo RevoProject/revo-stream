@@ -22,7 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
-PROTOCOL = 8
+PROTOCOL = 9
 
 
 class Engine:
