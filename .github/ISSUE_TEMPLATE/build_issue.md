@@ -18,7 +18,6 @@ title: ""
 - RevoStream version / commit:
 - Install method or build command:
 - Rust version (`rustc --version`):
-- Node/pnpm version (legacy Tauri path only):
 - OBS/libobs source: system / bundled `revo-root` / bootstrapped
 
 ## 🪵 Command and output

@@ -5,28 +5,35 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+  # The three crates of the application. The vendored GPUI is not updated here.
   - package-ecosystem: cargo
     directory: /crates/revo-core
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      compatible:
+        update-types: [minor, patch]
   - package-ecosystem: cargo
     directory: /crates/revo-backend
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      compatible:
+        update-types: [minor, patch]
   - package-ecosystem: cargo
     directory: /crates/revo-gpui
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
-  - package-ecosystem: cargo
-    directory: /src-tauri
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-  - package-ecosystem: npm
-    directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+    ignore:
+      # Opens password-protected templates: a new major is moved to by hand.
+      - dependency-name: argon2
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Has to stay at the version the vendored GPUI uses.
+      - dependency-name: x11rb
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      compatible:
+        update-types: [minor, patch]

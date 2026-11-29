@@ -10,11 +10,6 @@
 # GPUI UI
 /crates/revo-gpui/ @klubuntu
 
-# Legacy compatibility
-/src-tauri/ @klubuntu
-/src/ @klubuntu
-/static/ @klubuntu
-
 # Docs
 /docs/ @klubuntu
 
