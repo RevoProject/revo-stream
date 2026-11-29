@@ -5,7 +5,7 @@
 # Inputs (release build, plus the runtime staged by prepare-runtime.ps1):
 #   crates/revo-gpui/target/release/revo-gpui.exe
 #   crates/revo-backend/target/release/revo-engine.exe
-#   src-tauri/resources/revo-root
+#   build/revo-root
 #
 # Outputs (crates/revo-gpui/target/release/bundle):
 #   revo-gpui-<version>-windows-x64.zip
@@ -21,7 +21,7 @@ Set-Location $Root
 
 $UiBin = "crates\revo-gpui\target\release\revo-gpui.exe"
 $EngineBin = "crates\revo-backend\target\release\revo-engine.exe"
-$RuntimeRoot = "src-tauri\resources\revo-root"
+$RuntimeRoot = "build\revo-root"
 $BundleDir = "crates\revo-gpui\target\release\bundle"
 
 if (-not (Test-Path $UiBin)) { throw "missing $UiBin" }
@@ -55,8 +55,8 @@ Write-Host "=== Staging application tree ($Version) ==="
 Copy-Item $UiBin (Join-Path $Stage "revo-gpui.exe")
 Copy-Item $EngineBin (Join-Path $Stage "revo-engine.exe")
 Copy-Item $RuntimeRoot (Join-Path $Stage "revo-root") -Recurse
-if (Test-Path "src-tauri\icons\icon.ico") {
-    Copy-Item "src-tauri\icons\icon.ico" (Join-Path $Stage "revo-gpui.ico")
+if (Test-Path "packaging\icons\icon.ico") {
+    Copy-Item "packaging\icons\icon.ico" (Join-Path $Stage "revo-gpui.ico")
 }
 @"
 RevoStream (native GPUI build) $Version

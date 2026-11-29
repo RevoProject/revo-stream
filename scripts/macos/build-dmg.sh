@@ -3,15 +3,15 @@ set -euo pipefail
 
 TARGET="${REVO_TARGET}"
 ARCH="${REVO_ARCH}"
-APP_DIR="src-tauri/target/$TARGET/release/bundle/macos"
-DMG_DIR="src-tauri/target/$TARGET/release/bundle/dmg"
+APP_DIR="build/$TARGET/release/bundle/macos"
+DMG_DIR="build/$TARGET/release/bundle/dmg"
 APP="$(find "$APP_DIR" -maxdepth 1 -type d -name "*.app" -print -quit)"
 if [ -z "$APP" ]; then
   echo "ERROR: normalized .app not found"
   exit 1
 fi
 
-VERSION="$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).version")"
+VERSION="$(awk -F'"' '/^version = /{print $2; exit}' crates/revo-gpui/Cargo.toml)"
 if [ "$ARCH" = "arm64" ]; then
   DMG_ARCH="arm64"
 else

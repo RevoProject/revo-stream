@@ -9,7 +9,7 @@
 set -euo pipefail
 
 ROOT="${HOME}/.cargo/git/checkouts"
-LOCKS=(src-tauri/Cargo.lock crates/revo-backend/Cargo.lock crates/revo-gpui/Cargo.lock)
+LOCKS=(crates/revo-backend/Cargo.lock crates/revo-gpui/Cargo.lock)
 
 # macOS runners ship bash 3.2, which has no mapfile/readarray.
 revisions=()

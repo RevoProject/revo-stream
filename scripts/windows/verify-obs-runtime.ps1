@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$out = "src-tauri/target/release"
+$out = "build/obs"
 $obs = "$out/obs.dll"
 if (-not (Test-Path $obs)) {
   throw "OBS runtime missing: $obs"

@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$ROOT = "src-tauri/resources/revo-root"
+$ROOT = "build/revo-root"
 $required = @(
   "$ROOT\core\lib\obs.dll",
   "$ROOT\core\bin\obs-ffmpeg-mux.exe",

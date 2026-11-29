@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="src-tauri/resources/revo-root"
+ROOT="build/revo-root"
 if [ ! -d "$ROOT/core/lib" ]; then
   echo "ERROR: core/lib does not exist"
   exit 1

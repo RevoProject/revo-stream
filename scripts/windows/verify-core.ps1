@@ -1,6 +1,5 @@
 # Windows gate for the framework-neutral core crates (revo-core, revo-gpui).
-# Runs the same checks as scripts/core/verify.sh without the Tauri metadata
-# step, which requires a Linux pkg-config environment.
+# Runs the same checks as scripts/core/verify.sh.
 $ErrorActionPreference = "Stop"
 
 Set-Location (Join-Path $PSScriptRoot "..\..")

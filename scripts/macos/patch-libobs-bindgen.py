@@ -1,7 +1,6 @@
 """Disable bindgen layout tests for the macOS OBS bindings.
 
-The workspace (`src-tauri`) and the extracted backend (`crates/revo-backend`)
-can pin different libobs-rs revisions, so every fetched checkout is inspected
+The backend and the GPUI lockfiles can pin different libobs-rs revisions, so every fetched checkout is inspected
 instead of a hard-coded commit. Newer upstream revisions already disable layout
 tests, and rewriting those would inject a statement into the middle of a builder
 chain, so an already-correct checkout is left untouched.

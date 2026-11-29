@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DMG_DIR="src-tauri/target/${REVO_TARGET}/release/bundle/dmg"
+DMG_DIR="build/${REVO_TARGET}/release/bundle/dmg"
 DMG="$(
   find "$DMG_DIR" \
     -maxdepth 1 \

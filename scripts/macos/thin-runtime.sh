@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="${1:-src-tauri/resources/revo-root}"
+ROOT="${1:-build/revo-root}"
 
 # Normalize project architecture labels to canonical names reported by lipo.
 case "${REVO_CMAKE_ARCH}" in

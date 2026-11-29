@@ -167,7 +167,7 @@ jobs:
           set -euo pipefail
           bash scripts/macos/populate-revo-root.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/populate-revo-root.log"
           bash scripts/macos/audit-runtime-dependencies.sh \
-            src-tauri/resources/revo-root "$REVO_DIAGNOSTICS" staged-before-ffmpeg \
+            build/revo-root "$REVO_DIAGNOSTICS" staged-before-ffmpeg \
             2>&1 | tee "$REVO_DIAGNOSTICS/logs/audit-before-ffmpeg.log"
           bash scripts/macos/bundle-ffmpeg-dependencies.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/bundle-ffmpeg.log"
           test -s "$REVO_DIAGNOSTICS/staged-obs-deps-provenance.tsv"
@@ -175,7 +175,7 @@ jobs:
           bash scripts/macos/normalize-runtime-rpaths.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/normalize-runtime.log"
           bash scripts/macos/verify-runtime.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/verify-runtime.log"
           bash scripts/macos/audit-runtime-dependencies.sh \
-            src-tauri/resources/revo-root "$REVO_DIAGNOSTICS" staged-final \
+            build/revo-root "$REVO_DIAGNOSTICS" staged-final \
             2>&1 | tee "$REVO_DIAGNOSTICS/logs/audit-staged-final.log"
 
       - name: Build GPUI application
@@ -201,7 +201,7 @@ jobs:
           bash scripts/macos/normalize-app-dylib-paths.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/normalize-app.log"
           bash scripts/macos/codesign-app.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/codesign-app.log"
           bash scripts/macos/verify-app.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/verify-app.log"
-          APP="$(find "src-tauri/target/$REVO_TARGET/release/bundle/macos" -maxdepth 1 -type d -name '*.app' -print -quit)"
+          APP="$(find "build/$REVO_TARGET/release/bundle/macos" -maxdepth 1 -type d -name '*.app' -print -quit)"
           bash scripts/macos/audit-runtime-dependencies.sh "$APP" "$REVO_DIAGNOSTICS" final-app 2>&1 | tee "$REVO_DIAGNOSTICS/logs/audit-final-app.log"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$REVO_DIAGNOSTICS/RevoStream-$REVO_TARGET.app.zip"
 
@@ -209,7 +209,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APP="$(find "src-tauri/target/$REVO_TARGET/release/bundle/macos" -maxdepth 1 -type d -name '*.app' -print -quit)"
+          APP="$(find "build/$REVO_TARGET/release/bundle/macos" -maxdepth 1 -type d -name '*.app' -print -quit)"
           bash scripts/macos/smoke-test-gpui.sh "$APP" 2>&1 | tee "$REVO_DIAGNOSTICS/logs/smoke-test-gpui.log"
 
       - name: Write diagnostic summary

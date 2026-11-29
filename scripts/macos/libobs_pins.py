@@ -10,7 +10,6 @@ import re
 from pathlib import Path
 
 LOCK_FILES = (
-    "src-tauri/Cargo.lock",
     "crates/revo-backend/Cargo.lock",
     "crates/revo-gpui/Cargo.lock",
 )

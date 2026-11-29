@@ -26,7 +26,4 @@ cargo test --locked --manifest-path crates/revo-gpui/Cargo.toml
 step "cargo check (revo-gpui)"
 cargo check --locked --manifest-path crates/revo-gpui/Cargo.toml
 
-step "cargo metadata (src-tauri compatibility seam)"
-cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 >/dev/null
-
 printf '\n==> all core checks passed\n'

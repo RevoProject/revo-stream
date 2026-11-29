@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$ObsOut = "src-tauri/target/release",
-    [string]$Root = "src-tauri/resources/revo-root",
+    [string]$ObsOut = "build/obs",
+    [string]$Root = "build/revo-root",
     [string]$RepoData = "data"
 )
 

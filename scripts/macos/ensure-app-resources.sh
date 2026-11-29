@@ -2,7 +2,7 @@
 set -euo pipefail
 
 TARGET="${REVO_TARGET:?REVO_TARGET is required}"
-APP_DIR="src-tauri/target/$TARGET/release/bundle/macos"
+APP_DIR="build/$TARGET/release/bundle/macos"
 APP="$(find "$APP_DIR" -maxdepth 1 -type d -name "*.app" -print -quit)"
 
 if [ -z "$APP" ]; then
@@ -10,7 +10,7 @@ if [ -z "$APP" ]; then
   exit 1
 fi
 
-SRC="src-tauri/resources/revo-root"
+SRC="build/revo-root"
 DST="$APP/Contents/Resources/resources/revo-root"
 
 test -d "$SRC" || { echo "ERROR: staged runtime root is missing: $SRC"; exit 1; }

@@ -13,7 +13,7 @@ $projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
 $pattern = 'git\+https://github\.com/libobs-rs/libobs-rs\?branch=main#([0-9a-f]+)'
 $revisions = @()
-foreach ($lock in @('src-tauri\Cargo.lock', 'crates\revo-backend\Cargo.lock', 'crates\revo-gpui\Cargo.lock')) {
+foreach ($lock in @('crates\revo-backend\Cargo.lock', 'crates\revo-gpui\Cargo.lock')) {
   $path = Join-Path $projectRoot $lock
   if (-not (Test-Path $path)) { continue }
   foreach ($match in [regex]::Matches((Get-Content $path -Raw), $pattern)) {

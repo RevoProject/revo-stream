@@ -20,7 +20,7 @@ if [ ! -f "$BINARY" ]; then
   exit 1
 fi
 
-VERSION="$(node -p "require('$PROJECT_DIR/package.json').version")-nixos"
+VERSION="$(awk -F'"' '/^version = /{print $2; exit}' "$PROJECT_DIR/crates/revo-gpui/Cargo.toml")-nixos"
 ARCH="$(uname -m)"
 OUTPUT="$PROJECT_DIR/RevoStream-${VERSION}-${ARCH}-linux.run"
 

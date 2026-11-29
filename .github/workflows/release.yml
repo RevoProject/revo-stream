@@ -19,9 +19,8 @@ env:
   OBS_COMMIT: fb4d98bf88fae5fc85cb11fc57f7c5e309282194
 
 # The release artifacts are built from the native GPUI application
-# (crates/revo-gpui UI process + crates/revo-backend engine process). No Tauri
-# bundler, no frontend toolchain: every package family carries the same staged
-# runtime layout described by scripts/linux/package-gpui.sh.
+# (crates/revo-gpui UI process + crates/revo-backend engine process). Every
+# package family carries the same staged runtime layout described by scripts/linux/package-gpui.sh.
 jobs:
   linux:
     name: "Linux x64 (GPUI: AppImage, DEB, RPM, portable)"
@@ -86,13 +85,9 @@ jobs:
         run: choco install nsis wixtoolset -y --no-progress
       - name: Prepare revo-root
         run: ./scripts/windows/prepare-revo-root.ps1
-      - name: Disable CEF for CI build
-        shell: bash
-        run: python3 scripts/release/disable-cef.py
       - name: Fetch Rust dependencies
         shell: bash
         run: |
-          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
           cargo fetch --locked --manifest-path crates/revo-backend/Cargo.toml
           cargo fetch --locked --manifest-path crates/revo-gpui/Cargo.toml
       - name: Patch libobs-bootstrapper dummy DLL feature
@@ -103,8 +98,8 @@ jobs:
         env:
           # Only this step talks to the GitHub API.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        working-directory: src-tauri
-        run: cargo obs-build build --out-dir target/release --tag $env:OBS_VERSION
+        working-directory: crates/revo-backend
+        run: cargo obs-build build --out-dir ../../build/obs --tag $env:OBS_VERSION
       - name: Verify Windows OBS runtime
         run: ./scripts/windows/verify-obs-runtime.ps1
       - name: Populate Windows revo-root
@@ -264,13 +259,13 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/macos/populate-revo-root.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/populate-revo-root.log"
-          bash scripts/macos/audit-runtime-dependencies.sh src-tauri/resources/revo-root "$REVO_DIAGNOSTICS" staged-before-ffmpeg 2>&1 | tee "$REVO_DIAGNOSTICS/logs/audit-before-ffmpeg.log"
+          bash scripts/macos/audit-runtime-dependencies.sh build/revo-root "$REVO_DIAGNOSTICS" staged-before-ffmpeg 2>&1 | tee "$REVO_DIAGNOSTICS/logs/audit-before-ffmpeg.log"
           bash scripts/macos/bundle-ffmpeg-dependencies.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/bundle-ffmpeg.log"
           test -s "$REVO_DIAGNOSTICS/staged-obs-deps-provenance.tsv"
           bash scripts/macos/thin-runtime.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/thin-runtime.log"
           bash scripts/macos/normalize-runtime-rpaths.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/normalize-runtime.log"
           bash scripts/macos/verify-runtime.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/verify-runtime.log"
-          bash scripts/macos/audit-runtime-dependencies.sh src-tauri/resources/revo-root "$REVO_DIAGNOSTICS" staged-final 2>&1 | tee "$REVO_DIAGNOSTICS/logs/audit-staged-final.log"
+          bash scripts/macos/audit-runtime-dependencies.sh build/revo-root "$REVO_DIAGNOSTICS" staged-final 2>&1 | tee "$REVO_DIAGNOSTICS/logs/audit-staged-final.log"
       - name: Build GPUI application
         shell: bash
         run: |
@@ -292,14 +287,14 @@ jobs:
           bash scripts/macos/normalize-app-dylib-paths.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/normalize-app.log"
           bash scripts/macos/codesign-app.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/codesign-app.log"
           bash scripts/macos/verify-app.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/verify-app.log"
-          APP="$(find "src-tauri/target/$REVO_TARGET/release/bundle/macos" -maxdepth 1 -type d -name '*.app' -print -quit)"
+          APP="$(find "build/$REVO_TARGET/release/bundle/macos" -maxdepth 1 -type d -name '*.app' -print -quit)"
           bash scripts/macos/audit-runtime-dependencies.sh "$APP" "$REVO_DIAGNOSTICS" final-app 2>&1 | tee "$REVO_DIAGNOSTICS/logs/audit-final-app.log"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$REVO_DIAGNOSTICS/RevoStream-$REVO_TARGET.app.zip"
       - name: CI engine smoke test
         shell: bash
         run: |
           set -euo pipefail
-          APP="$(find "src-tauri/target/$REVO_TARGET/release/bundle/macos" -maxdepth 1 -type d -name '*.app' -print -quit)"
+          APP="$(find "build/$REVO_TARGET/release/bundle/macos" -maxdepth 1 -type d -name '*.app' -print -quit)"
           bash scripts/macos/smoke-test-gpui.sh "$APP" 2>&1 | tee "$REVO_DIAGNOSTICS/logs/smoke-test-gpui.log"
       - name: Build and verify DMG
         shell: bash
@@ -311,7 +306,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-${{ matrix.arch }}
-          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          path: build/${{ matrix.target }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
       - name: Write macOS diagnostic summary
         if: always()

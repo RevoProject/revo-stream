@@ -2,12 +2,12 @@
 set -euo pipefail
 
 TARGET="${REVO_TARGET}"
-APP_DIR="src-tauri/target/$TARGET/release/bundle/macos"
+APP_DIR="build/$TARGET/release/bundle/macos"
 APP="$(find "$APP_DIR" -maxdepth 1 -type d -name "*.app" -print -quit)"
 
 if [ -z "$APP" ]; then
   echo "ERROR: .app was not produced before final normalization"
-  find "src-tauri/target/$TARGET/release/bundle" -maxdepth 3 -print || true
+  find "build/$TARGET/release/bundle" -maxdepth 3 -print || true
   exit 1
 fi
 

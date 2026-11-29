@@ -51,9 +51,9 @@ test -x "$ENGINE_BIN" || {
 
 # Reuse an already-staged revo-root when OBS_INSTALL is not provided.
 if [ -z "$OBS_INSTALL" ]; then
-  if [ -f "src-tauri/resources/revo-root/core/lib/libobs.so" ]; then
-    echo "=== Reusing staged OBS runtime from src-tauri/resources/revo-root ==="
-    STAGE_SRC="src-tauri/resources/revo-root"
+  if [ -f "build/revo-root/core/lib/libobs.so" ]; then
+    echo "=== Reusing staged OBS runtime from build/revo-root ==="
+    STAGE_SRC="build/revo-root"
     STAGE_MODE="reuse"
   else
     echo "Usage: package-gpui.sh [OBS_INSTALL]" >&2
@@ -90,7 +90,7 @@ test -f "$PKG/revo-root/data/share/obs/libobs/default.effect"
 echo "=== Staging desktop entry and icons ==="
 mkdir -p "$PKG/share/applications" "$PKG/share/icons/hicolor"
 ICON_SIZES=()
-for source in "$PROJECT_DIR/src-tauri/icons"/*.png; do
+for source in "$PROJECT_DIR/packaging/icons"/*.png; do
   case "$(basename "$source")" in
     32x32.png) size=32x32 ;;
     64x64.png) size=64x64 ;;

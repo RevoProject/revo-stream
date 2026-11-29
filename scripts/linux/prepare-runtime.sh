@@ -2,7 +2,7 @@
 set -euo pipefail
 
 OBS_INSTALL="${1:?Usage: prepare-runtime.sh OBS_INSTALL [RESOURCE_ROOT]}"
-ROOT="${2:-src-tauri/resources/revo-root}"
+ROOT="${2:-build/revo-root}"
 
 test -f "$OBS_INSTALL/lib/libobs.so"
 test -f "$OBS_INSTALL/share/obs/libobs/default.effect"

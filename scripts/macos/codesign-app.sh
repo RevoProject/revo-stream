@@ -2,7 +2,7 @@
 set -euo pipefail
 
 TARGET="${REVO_TARGET:?REVO_TARGET is required}"
-APP_DIR="src-tauri/target/$TARGET/release/bundle/macos"
+APP_DIR="build/$TARGET/release/bundle/macos"
 APP="$(find "$APP_DIR" -maxdepth 1 -type d -name "*.app" -print -quit)"
 
 if [ -z "$APP" ]; then

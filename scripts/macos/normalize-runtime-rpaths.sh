@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="src-tauri/resources/revo-root"
+ROOT="build/revo-root"
 LIB="$ROOT/core/lib"
 framework_relative_path() {
   printf '%s\n' "$1" | sed -E 's#^.*/([^/]+\.framework/.*)$#\1#'

@@ -4,25 +4,25 @@
 # Inputs (release build, plus the runtime staged by populate-revo-root.sh):
 #   crates/revo-gpui/target/$REVO_TARGET/release/revo-gpui
 #   crates/revo-backend/target/$REVO_TARGET/release/revo-engine
-#   src-tauri/resources/revo-root
+#   build/revo-root
 #
 # Output:
-#   src-tauri/target/$REVO_TARGET/release/bundle/macos/RevoStream.app
+#   build/$REVO_TARGET/release/bundle/macos/RevoStream.app
 #
-# The bundle is written where the Tauri bundler used to put its app, so the
-# shared post-processing scripts (ensure-app-resources, normalize-app-dylib-paths,
-# codesign-app, verify-app, build-dmg) keep working unchanged.
+# The bundle is written where the shared post-processing scripts
+# (ensure-app-resources, normalize-app-dylib-paths, codesign-app, verify-app, build-dmg)
+# look for it.
 set -euo pipefail
 
 TARGET="${REVO_TARGET:?REVO_TARGET is required}"
 ARCH="${REVO_ARCH:?REVO_ARCH is required}"
-ROOT="${REVO_ROOT_STAGED:-src-tauri/resources/revo-root}"
+ROOT="${REVO_ROOT_STAGED:-build/revo-root}"
 BUNDLE_ID="com.klubuntuprojects.revo"
 APP_NAME="RevoStream"
 
 UI_BIN="crates/revo-gpui/target/$TARGET/release/revo-gpui"
 ENGINE_BIN="crates/revo-backend/target/$TARGET/release/revo-engine"
-MACOS_DIR="src-tauri/target/$TARGET/release/bundle/macos"
+MACOS_DIR="build/$TARGET/release/bundle/macos"
 APP="$MACOS_DIR/$APP_NAME.app"
 PLIST_TOOL="/usr/libexec/PlistBuddy"
 
@@ -50,8 +50,8 @@ install -m755 "$UI_BIN" "$APP/Contents/MacOS/revo-gpui"
 install -m755 "$ENGINE_BIN" "$APP/Contents/MacOS/revo-engine"
 
 echo "=== Staging icons ==="
-if [ -f "src-tauri/icons/icon.icns" ]; then
-  cp "src-tauri/icons/icon.icns" "$APP/Contents/Resources/icon.icns"
+if [ -f "packaging/icons/icon.icns" ]; then
+  cp "packaging/icons/icon.icns" "$APP/Contents/Resources/icon.icns"
 fi
 
 echo "=== Staging OBS runtime ==="
@@ -60,9 +60,9 @@ ditto "$ROOT" "$APP/Contents/Resources/resources/revo-root"
 echo "=== Writing Info.plist ==="
 camera_usage="RevoStream uses your camera as a video source for recording and streaming."
 microphone_usage="RevoStream uses your microphone as an audio source for recording and streaming."
-if [ -f "src-tauri/Info.plist" ] && [ -x "$PLIST_TOOL" ]; then
-  camera_usage="$("$PLIST_TOOL" -c "Print :NSCameraUsageDescription" src-tauri/Info.plist 2>/dev/null || echo "$camera_usage")"
-  microphone_usage="$("$PLIST_TOOL" -c "Print :NSMicrophoneUsageDescription" src-tauri/Info.plist 2>/dev/null || echo "$microphone_usage")"
+if [ -f "packaging/macos/Info.plist" ] && [ -x "$PLIST_TOOL" ]; then
+  camera_usage="$("$PLIST_TOOL" -c "Print :NSCameraUsageDescription" packaging/macos/Info.plist 2>/dev/null || echo "$camera_usage")"
+  microphone_usage="$("$PLIST_TOOL" -c "Print :NSMicrophoneUsageDescription" packaging/macos/Info.plist 2>/dev/null || echo "$microphone_usage")"
 fi
 
 cat > "$APP/Contents/Info.plist" << EOF

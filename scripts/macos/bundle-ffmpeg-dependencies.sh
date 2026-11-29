@@ -10,7 +10,7 @@ case "${REVO_CMAKE_ARCH}" in
 esac
 export REVO_CMAKE_ARCH
 : "${REVO_TARGET:?REVO_TARGET is required}"
-ROOT="src-tauri/resources/revo-root"
+ROOT="build/revo-root"
 LIB="$ROOT/core/lib"
 ROOT_REAL="$(cd "$ROOT" && pwd -P)"
 OBS_BUILD="${REVO_OBS_BUILD:-$RUNNER_TEMP/obs-build-$REVO_TARGET}"
