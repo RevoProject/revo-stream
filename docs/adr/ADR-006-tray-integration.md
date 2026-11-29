@@ -1,7 +1,8 @@
-# ADR-006: System tray integration (proposed)
+# ADR-006: System tray integration (accepted for Linux)
 
 ## Status
-Proposed
+Accepted for Linux (option 2, `ksni`). Windows and macOS have no tray yet, and the
+setting says so there.
 
 ## Context
 The Tauri adapter creates a `revo-main-tray` icon with Show and Quit actions and
@@ -39,7 +40,13 @@ a conditional dependency for exactly this case.
 - Pros: no new dependency, no misleading setting, unblocks final cutover.
 - Cons: user-visible feature gap compared with the Tauri product.
 
-## Recommendation
+## Decision
+Linux uses `ksni`: pure Rust over the session bus GPUI already talks to, without
+GTK or appindicator. Closing the window minimizes it while the icon is shown,
+since GPUI cannot hide windows. Without a tray the window closes as usual. Events
+enter the foreground executor through a channel it polls.
+
+## Original recommendation
 Choose option 1 only if a prototype proves the Linux appindicator dependency is
 acceptable for AppImage/DEB/RPM and the tray event bridge cannot deadlock the
 GPUI foreground executor. Otherwise use option 3 for cutover and track tray as

@@ -44,6 +44,18 @@ GPUI textures; only browser-interaction frames still travel as PNG data URIs.
 - Real engine vs mock.
 - GPU/driver (Vulkan loader on Linux).
 
+## UI: high CPU load
+**Symptoms:** the log says `[ui] rendering on the CPU`.
+**Cause:** GPUI needs a GPU driver with `VK_KHR_dynamic_rendering`. Drivers without
+it, such as NVIDIA 470 (the last one for Kepler cards), make it render in software.
+**What helps:** the preview is slowed down automatically; a lower preview quality
+and a smaller window reduce the load further. Only a newer GPU removes it.
+
+## Recording: encoder settings have no effect
+**Symptoms:** the log says `recording through FFmpeg`.
+**Cause:** `obs-ffmpeg-mux` is not beside `revo-engine` and could not be linked
+there, for example because the directory is read-only.
+
 ## Tests: `verify.sh` fails
 **Check:**
 - `git diff --check` (whitespace).

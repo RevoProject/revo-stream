@@ -118,6 +118,13 @@ in `crates/` need not be mirrored there (ADR-009). Do not remove frontend files,
 configuration, packaging code, or compatibility adapters merely because they
 are absent from the final architecture.
 
+- `crates/vendor/gpui` is GPUI 0.2.2 with two small changes (no extra presents on
+  software renderers, run-time UI scale); see its `REVOSTREAM.md` before touching
+  or updating it. Views scroll through `components::scroll_area::ScrollArea`, which
+  draws the bar GPUI lacks.
+- libobs starts `obs-ffmpeg-mux` from the directory of `revo-engine`. The engine
+  links it there when it is missing, and the Linux packages ship the link.
+
 ## Migration Requirements
 
 - Preserve the current component hierarchy and workflows: Header, preview and
