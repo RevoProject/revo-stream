@@ -299,28 +299,17 @@ pub fn fetch_source_settings(
     backend: &AnyBackend,
     id: &str,
 ) -> Option<revo_core::models::SourceSettingsData> {
-    #[cfg(feature = "obs-backend")]
-    if let AnyBackend::Obs(service) = backend {
-        return crate::services::obs::source_settings(service, id).ok();
+    match backend {
+        #[cfg(feature = "obs-backend")]
+        AnyBackend::Obs(service) => crate::services::obs::source_settings(service, id).ok(),
+        AnyBackend::Mock(service) => {
+            let id = id.to_owned();
+            service
+                .call(move |runtime| runtime.source_settings(&id))
+                .ok()
+                .flatten()
+        }
     }
-    #[cfg(feature = "obs-backend")]
-    if let AnyBackend::Mock(service) = backend {
-        let id = id.to_owned();
-        return service
-            .call(move |runtime| runtime.source_settings(&id))
-            .ok()
-            .flatten();
-    }
-    #[cfg(not(feature = "obs-backend"))]
-    {
-        let AnyBackend::Mock(service) = backend;
-        let id = id.to_owned();
-        return service
-            .call(move |runtime| runtime.source_settings(&id))
-            .ok()
-            .flatten();
-    }
-    None
 }
 
 /// Fetches one filter's full settings (typed property specs) on whichever

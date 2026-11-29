@@ -1,0 +1,6 @@
+# Dependencies that newer compilers will refuse: nix 0.29 (keyring, through
+# zbus 4) and proc-macro-error2 2 (GPUI, through stacksafe). Neither has a
+# compatible update. `cargo report future-incompatibilities` still lists them;
+# warnings about our own code are not affected.
+[future-incompat-report]
+frequency = "never"

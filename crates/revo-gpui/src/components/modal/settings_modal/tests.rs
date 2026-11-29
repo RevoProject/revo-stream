@@ -101,10 +101,7 @@ fn run_transfer_with_typed_path_emits_without_dialog(cx: &mut TestAppContext) {
         modal.run_transfer(TransferIntent::ExportRevo, cx);
     });
     cx.run_until_parked();
-    let first = events
-        .try_next()
-        .expect("event")
-        .expect("transfer event emitted");
+    let first = events.try_recv().expect("transfer event emitted");
     assert_eq!(
         first,
         SettingsEvent::ExportRevoSceneCollection {
@@ -123,7 +120,7 @@ fn dropdown_targets_write_profile_and_typed_fields(cx: &mut TestAppContext) {
             cx,
         )
     });
-    entity.update(cx, |modal, cx| {
+    entity.update(cx, |modal, _| {
         modal.write_target(
             DropdownTarget::Profile("record_video_encoder"),
             "h264_nvenc".into(),

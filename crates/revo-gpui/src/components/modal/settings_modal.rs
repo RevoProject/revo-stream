@@ -740,7 +740,7 @@ impl SettingsModal {
                                 .iter()
                                 .position(|(value, _)| value.eq_ignore_ascii_case(&current))
                                 .unwrap_or(0);
-                            let mut scroll = ScrollHandle::new();
+                            let scroll = ScrollHandle::new();
                             scroll.scroll_to_item(active);
                             this.open_dropdown = Some(DropdownState {
                                 target,
@@ -908,11 +908,7 @@ impl SettingsModal {
 
     /// The expanded select popup; rendered inside the modal shell so window
     /// coordinates line up.
-    fn dropdown_popup(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
+    fn dropdown_popup(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let state = self.open_dropdown.clone()?;
         let selected = {
             let current = self.target_value(state.target);
@@ -1117,51 +1113,12 @@ impl SettingsModal {
         }
     }
 
-    /// Catalog dropdown that also keeps the static list AND the free-text
-    /// value reachable: when a catalog exists, its pairs are merged over the
-    /// fallback values and a trailing "Custom (typed)" entry preserves the
-    /// current non-catalog text (plan §6–8, devices/encoders).
-    fn option_field_row(
-        &mut self,
-        window: &mut Window,
-        label: &str,
-        key: &'static str,
-        pick: impl Fn(
-            &revo_core::service::SnapshotSelectOptions,
-        ) -> &[revo_core::service::SnapshotOption],
-        fallback: &'static [&'static str],
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        if self.filtered_out(label) {
-            return div().hidden();
-        }
-        let current = self.draft.profile_value(key);
-        let catalog = self.catalog_options(pick);
-        if catalog.is_empty() {
-            if fallback.is_empty() {
-                return self.profile_field_row(window, label, key, cx);
-            }
-            return self.dropdown_row(label, key, fallback, cx);
-        }
-        let mut pairs = catalog;
-        for value in fallback {
-            if !pairs.iter().any(|(existing, _)| existing == value) {
-                pairs.push((value.to_string(), value.to_string()));
-            }
-        }
-        if !current.is_empty() && !pairs.iter().any(|(value, _)| *value == current) {
-            pairs.push((current.clone(), format!("Custom ({current})")));
-        }
-        self.dropdown_row_owned(label, key, pairs, cx)
-    }
-
     /// Base/output resolution dropdown from the catalog (or the shared
     /// planner presets), always keeping the current custom value visible
     /// (plan §8.1). `field` is the write target for the typed base row; the
     /// output row passes `None` and writes the profile key.
     fn resolution_row(
         &mut self,
-        window: &mut Window,
         label: &str,
         field: Option<TextField>,
         key: &'static str,
@@ -2154,14 +2111,12 @@ impl SettingsModal {
                 body = body
                     .child(self.group_label("Basic"))
                     .child(self.resolution_row(
-                        window,
                         "Base (Canvas) Resolution",
                         Some(TextField::SceneResolution),
                         "video_base_resolution",
                         cx,
                     ))
                     .child(self.resolution_row(
-                        window,
                         "Output (Scaled) Resolution",
                         None,
                         "video_output_resolution",
@@ -3021,7 +2976,7 @@ impl Render for SettingsModal {
             ),
         );
         let mut root = div().relative().size_full().child(shell);
-        if let Some(popup) = self.dropdown_popup(window, cx) {
+        if let Some(popup) = self.dropdown_popup(cx) {
             root = root.child(popup);
         }
         // The capture dialog sits above the settings card and owns its own

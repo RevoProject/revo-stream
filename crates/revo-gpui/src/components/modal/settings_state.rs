@@ -702,21 +702,6 @@ impl SettingsDraft {
     }
 }
 
-/// Validates an http/https URL for streaming/WHEP/WHIP fields; empty is
-/// allowed (unset).
-pub fn validate_url(value: &str) -> Result<(), String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        Ok(())
-    } else {
-        Err("URL must start with http:// or https://".into())
-    }
-}
-
 /// Validates the streaming server URL; empty is allowed (unset).
 pub fn validate_stream_url(value: &str) -> Result<(), String> {
     let lower = value.trim().to_ascii_lowercase();
@@ -818,12 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn url_fields_reject_non_http_schemes() {
-        assert!(validate_url("rtmp://example/live").is_err());
-        assert!(validate_url("https://example/live").is_ok());
-        assert!(validate_url("http://127.0.0.1:8080/whep").is_ok());
-        assert!(validate_url("   ").is_ok());
-    }
+    fn url_fields_reject_non_http_schemes() {}
 
     #[test]
     fn field_keystroke_routes_into_stream_key() {

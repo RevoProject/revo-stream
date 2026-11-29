@@ -643,10 +643,7 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        let event = events
-            .try_next()
-            .expect("event")
-            .expect("accepted event emitted");
+        let event = events.try_recv().expect("accepted event emitted");
         assert_eq!(
             event,
             ShortcutCaptureEvent::Accepted {

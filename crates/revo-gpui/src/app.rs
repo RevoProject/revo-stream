@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::time::Duration;
 #[cfg(feature = "obs-backend")]
 use std::time::Instant;

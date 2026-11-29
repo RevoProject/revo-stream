@@ -2751,18 +2751,12 @@ mod source_caret_tests {
         let mut events = cx.events(&entity);
         entity.update(cx, |modal, cx| modal.apply_full(cx));
         cx.run_until_parked();
-        let first = events
-            .try_next()
-            .expect("first event")
-            .expect("save event emitted");
+        let first = events.try_recv().expect("save event emitted");
         assert!(
             matches!(first, SourcePropertiesEvent::AppliedFull { .. }),
             "save event must come first: {first:?}"
         );
-        let second = events
-            .try_next()
-            .expect("second event")
-            .expect("close event emitted");
+        let second = events.try_recv().expect("close event emitted");
         assert!(
             matches!(second, SourcePropertiesEvent::Cancelled),
             "a successful save must dismiss the modal (plan §14.4): {second:?}"

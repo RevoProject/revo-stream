@@ -13,5 +13,7 @@ marked `RevoStream`:
 3. **`Window::set_square_corners`.** Themes can ask for square corners, which
    would otherwise have to be decided in every view.
 
+Two literals in `src/taffy.rs` are also typed, which newer compilers ask for.
+
 Drop the copy and the `[patch.crates-io]` entry in `crates/revo-gpui/Cargo.toml`
 when a GPUI release covers them.
