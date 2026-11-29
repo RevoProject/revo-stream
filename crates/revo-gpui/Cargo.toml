@@ -8,7 +8,7 @@ license = "AGPL-3.0-only"
 anyhow = "1"
 gpui = "=0.2.2"
 revo-core = { path = "../revo-core" }
-base64 = { version = "0.22", optional = true }
+base64 = { version = "0.23", optional = true }
 # Preview frames arrive as raw RGBA and are uploaded as `RenderImage` frames,
 # which are `image::Frame` buffers. Same `image` version gpui itself uses, so
 # this adds no new crate to the build.
