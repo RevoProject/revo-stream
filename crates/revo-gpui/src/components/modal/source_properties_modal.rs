@@ -20,7 +20,12 @@ use crate::{
     components::editable_text::{
         caret_index_at_x, render_caret_value, CaretSession, EditModifiers,
     },
-    components::modal_shell::{modal_shell_with_body, ModalConfig, ModalSize},
+    components::icon::icon,
+    components::modal_shell::{
+        action_button, close_x_button, modal_shell_with_body, switch, ButtonKind, ModalConfig,
+        ModalSize,
+    },
+    components::scroll_area::ScrollArea,
     theme::RevoTheme,
 };
 use std::cell::RefCell;
@@ -53,7 +58,8 @@ pub enum SourcePropertiesEvent {
         name: String,
         params: Vec<(String, String)>,
         previous_params: Vec<(String, String)>,
-        transform: [i32; 5],
+        /// Only when it was edited.
+        transform: Option<[i32; 5]>,
         previous_transform: Option<[i32; 5]>,
     },
     /// The edited filter list for `SetSourceFilters`, with the seeded list
@@ -223,6 +229,25 @@ pub const AUDIO_FILTER_KINDS: [&str; 6] = [
     "expander",
 ];
 
+/// What people call a kind of filter.
+fn filter_label(kind: &str) -> String {
+    let label = match kind {
+        "color_correction" => "Color correction",
+        "chroma_key" => "Chroma key",
+        "crop_pad" => "Crop / Pad",
+        "sharpness" => "Sharpen",
+        "scroll" => "Scroll",
+        "gain" => "Gain",
+        "noise_suppression" => "Noise suppression",
+        "noise_gate" => "Noise gate",
+        "compressor" => "Compressor",
+        "limiter" => "Limiter",
+        "expander" => "Expander",
+        other => other,
+    };
+    label.to_string()
+}
+
 pub struct SourcePropertiesModal {
     pub theme: RevoTheme,
     pub source_id: String,
@@ -255,8 +280,6 @@ pub struct SourcePropertiesModal {
     name_draft: String,
     /// Typed property drafts seeded from the engine settings, in spec order.
     params: Vec<(SourcePropertySpec, ParamDraft)>,
-    /// Values as loaded from the engine — the undo baseline.
-    seeded_params: Vec<(String, String)>,
     seeded_transform: Option<[i32; 5]>,
     /// Whether the engine settings payload arrived (mock builds keep the
     /// transform-only view).
@@ -274,6 +297,11 @@ pub struct SourcePropertiesModal {
     /// tabbing without clicking a field first.
     did_initial_focus: bool,
     main_focus: FocusHandle,
+    /// Param values the engine has.
+    loaded: HashMap<String, String>,
+    /// What the source looks like now (editor mode).
+    preview: Option<std::sync::Arc<gpui::RenderImage>>,
+    retirement: crate::components::frame_retirement::FrameRetirement,
     /// Caret/selection session per focused slot index (plan §14.0).
     sessions: HashMap<usize, CaretSession>,
     /// Per-slot bounds probes for click-to-caret mapping.
@@ -382,7 +410,6 @@ impl SourcePropertiesModal {
             rotation: NumberDraft { value: "0".into() },
             name_draft: source_name,
             params: Vec::new(),
-            seeded_params: Vec::new(),
             seeded_transform: transform
                 .as_ref()
                 .map(|t| [t.x, t.y, t.width, t.height, t.rotation]),
@@ -394,6 +421,9 @@ impl SourcePropertiesModal {
             field_order: Vec::new(),
             did_initial_focus: false,
             main_focus: cx.focus_handle(),
+            loaded: HashMap::new(),
+            preview: None,
+            retirement: Default::default(),
             sessions: HashMap::new(),
             field_bounds: HashMap::new(),
         };
@@ -410,15 +440,6 @@ impl SourcePropertiesModal {
     /// Seeds the typed property drafts from the engine settings payload
     /// (Svelte editParams parity: values normalized to strings).
     pub fn load_settings(&mut self, mut data: SourceSettingsData, cx: &mut Context<Self>) {
-        self.seeded_params = data
-            .source_properties
-            .iter()
-            .filter_map(|spec| {
-                data.params
-                    .get(&spec.key)
-                    .map(|value| (spec.key.clone(), value.clone()))
-            })
-            .collect();
         self.seeded_filters = self.filters.clone().unwrap_or_default();
         // Text sources get a synthetic Text/Text-file mode spec: only one
         // of the "text"/"text_file" fields is relevant at a time (Svelte
@@ -484,6 +505,11 @@ impl SourcePropertiesModal {
                 (spec.clone(), draft)
             })
             .collect();
+        self.loaded = self
+            .params
+            .iter()
+            .map(|(spec, draft)| (spec.key.clone(), draft.value()))
+            .collect();
         if self.name_draft.trim().is_empty() {
             self.name_draft = data.name.clone();
         }
@@ -529,40 +555,39 @@ impl SourcePropertiesModal {
         ])
     }
 
-    /// The edited params keyed by spec, or an error for invalid numeric
-    /// values.
+    /// The params that were edited, or an error for invalid numeric values.
+    /// What was not touched is left to the source: its value may be a default
+    /// that is not even stored, and an empty number is not a number.
     fn collected_params(&self) -> Result<Vec<(String, String)>, String> {
         let mut out = Vec::new();
         for (spec, draft) in &self.params {
-            if spec.key == "__mode" {
+            let value = draft.value();
+            if self.loaded.get(&spec.key) == Some(&value) {
                 continue;
             }
-            if let ParamDraft::Text(value) = draft {
-                // The synthetic font pair skips empty drafts so they never
-                // overwrite the source's current font object.
-                if spec.kind == "font" && value.trim().is_empty() {
+            if spec.key == "__mode" {
+                let file = value == "Text file (UTF-8)";
+                out.push(("from_file".to_string(), file.to_string()));
+                continue;
+            }
+            if let ParamDraft::Text(text) = draft {
+                if spec.kind == "font" && text.trim().is_empty() {
                     continue;
                 }
-                if spec.key == "font_size" && value.trim().is_empty() {
-                    continue;
-                }
-                match spec.kind.as_str() {
-                    "int" => {
-                        let _ = value
-                            .trim()
-                            .parse::<i64>()
-                            .map_err(|_| format!("{} must be a whole number", spec.label))?;
-                    }
-                    "float" => {
-                        let _ = value
-                            .trim()
-                            .parse::<f64>()
-                            .map_err(|_| format!("{} must be a number", spec.label))?;
-                    }
-                    _ => {}
+                let valid = match spec.kind.as_str() {
+                    "int" => text.trim().parse::<i64>().is_ok(),
+                    "float" => text.trim().parse::<f64>().is_ok(),
+                    _ => true,
+                };
+                if !valid {
+                    let what = match spec.kind.as_str() {
+                        "int" => "a whole number",
+                        _ => "a number",
+                    };
+                    return Err(format!("{} must be {what}", spec.label));
                 }
             }
-            out.push((spec.key.clone(), draft.value()));
+            out.push((spec.key.clone(), value));
         }
         Ok(out)
     }
@@ -592,13 +617,22 @@ impl SourcePropertiesModal {
     /// Full editor apply: name + typed params + transform, with the seeded
     /// values for undo.
     fn apply_full(&mut self, cx: &mut Context<Self>) {
+        // A successful save dismisses the modal (the workspace treats
+        // `Cancelled` as "close"); an invalid draft stays open.
+        if self.save(cx) {
+            cx.emit(SourcePropertiesEvent::Cancelled);
+        }
+    }
+
+    /// Emits the edits; `false` leaves an explanation in `error`.
+    fn save(&mut self, cx: &mut Context<Self>) -> bool {
         let transform = match self.parsed_transform() {
             Ok(transform) => transform,
             Err(error) => {
                 self.error = Some(error);
                 self.notice = None;
                 cx.notify();
-                return;
+                return false;
             }
         };
         let params = match self.collected_params() {
@@ -607,7 +641,7 @@ impl SourcePropertiesModal {
                 self.error = Some(error);
                 self.notice = None;
                 cx.notify();
-                return;
+                return false;
             }
         };
         let name = self.name_draft.trim().to_owned();
@@ -615,7 +649,7 @@ impl SourcePropertiesModal {
             self.error = Some("Source name is required".into());
             self.notice = None;
             cx.notify();
-            return;
+            return false;
         }
         // The open filter-settings accordion merges into the working list
         // before the save so its drafts travel through SetSourceFilters.
@@ -623,10 +657,10 @@ impl SourcePropertiesModal {
             self.error = Some(error);
             self.notice = None;
             cx.notify();
-            return;
+            return false;
         }
         self.error = None;
-        self.notice = Some("Source updated".into());
+        self.notice = Some("Applied".into());
         // Filters apply with the same save when the list was fetched.
         if let Some(filters) = self.filters.clone() {
             let previous = self.seeded_filters.clone();
@@ -638,19 +672,32 @@ impl SourcePropertiesModal {
                 });
             }
         }
+        // The size of an unedited source may have changed with its properties,
+        // so it must not be put back.
+        let before = self.seeded_transform.unwrap_or_default();
+        let previous_params = params
+            .iter()
+            .filter_map(|(key, _)| Some((key.clone(), self.loaded.get(key)?.clone())))
+            .collect();
+        self.loaded = self
+            .params
+            .iter()
+            .map(|(spec, draft)| (spec.key.clone(), draft.value()))
+            .collect();
+        let edited = (transform != before).then_some(transform);
         cx.emit(SourcePropertiesEvent::AppliedFull {
             id: self.source_id.clone(),
-            name,
+            name: name.clone(),
             params,
-            previous_params: self.seeded_params.clone(),
-            transform,
+            previous_params,
+            transform: edited,
             previous_transform: self.seeded_transform,
         });
-        // Plan §14.4: a successful editor save dismisses the modal (the
-        // workspace treats `Cancelled` as "close"); every validation error
-        // above returns earlier and keeps the draft open.
-        cx.emit(SourcePropertiesEvent::Cancelled);
+        self.seeded_transform = Some(transform);
+        self.seeded_filters = self.filters.clone().unwrap_or_default();
+        self.source_name = name;
         cx.notify();
+        true
     }
 
     /// Fits the current placed bounds into the scene canvas (uniform scale,
@@ -853,9 +900,7 @@ impl SourcePropertiesModal {
             )
             .children(if show_swatch && !display.is_empty() {
                 let hex = display.trim_start_matches('#').to_string();
-                let swatch = u32::from_str_radix(&hex, 8)
-                    .or_else(|_| u32::from_str_radix(&hex, 16))
-                    .unwrap_or(0xFFFFFF);
+                let swatch = u32::from_str_radix(&hex, 16).unwrap_or(0xFFFFFF) & 0xFFFFFF;
                 Some(
                     div()
                         .w(px(14.))
@@ -1065,12 +1110,171 @@ impl SourcePropertiesModal {
             .remove(&index)
             .unwrap_or_else(|| CaretSession::new(value.clone()));
         session.sync_value(value);
-        if session.apply_keystroke(&keystroke.key, keystroke.key_char.as_deref(), mods) {
+        let outcome = session.apply_keystroke_with_clipboard(
+            &keystroke.key,
+            keystroke.key_char.as_deref(),
+            mods,
+            || cx.read_from_clipboard().and_then(|item| item.text()),
+        );
+        if let Some(text) = outcome.clipboard {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        if outcome.changed {
             self.set_slot_text(index, session.value.clone());
             self.notice = None;
         }
         self.sessions.insert(index, session);
         cx.notify();
+    }
+
+    /// Follows the engine while the fields are not being edited: sizes of text
+    /// and media are only known some time after loading.
+    pub fn refresh_transform(&mut self, placed: &revo_core::service::PlacedSource) {
+        let now = [
+            placed.x,
+            placed.y,
+            placed.width,
+            placed.height,
+            placed.rotation,
+        ];
+        let before = self.seeded_transform.unwrap_or_default();
+        let untouched = self.parsed_transform() == Ok(before);
+        let typing = self
+            .focused_field
+            .is_some_and(|field| field < TRANSFORM_FIELD_COUNT);
+        if now == before || !untouched || typing {
+            return;
+        }
+        self.pos_x.set(now[0]);
+        self.pos_y.set(now[1]);
+        self.width.set(now[2]);
+        self.height.set(now[3]);
+        self.rotation.set(now[4]);
+        self.seeded_transform = Some(now);
+    }
+
+    pub fn set_preview(&mut self, image: std::sync::Arc<gpui::RenderImage>) {
+        self.preview = Some(image);
+    }
+
+    /// The picture whose texture has to be released when the modal closes.
+    pub fn take_preview(&mut self) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        self.preview.take()
+    }
+
+    /// The picture, the name and what the source is.
+    fn summary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        let icon_name = crate::components::home::sources_panel::source_type_icon(
+            &self.source_type,
+            self.offered_filter_kinds() == AUDIO_FILTER_KINDS,
+        );
+        let picture = match &self.preview {
+            Some(image) => gpui::img(image.clone())
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain)
+                .into_any_element(),
+            None => icon(theme.text_muted, icon_name, 40.).into_any_element(),
+        };
+        let caption = |text: &'static str| {
+            div()
+                .text_size(px(11.))
+                .text_color(theme.text_muted)
+                .child(text)
+        };
+        let name = self.name_row(window, cx);
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_2()
+            .w(px(300.))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h(px(169.))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .bg(gpui::black())
+                    .child(picture),
+            )
+            .child(caption("Name"))
+            .child(name)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(12.))
+                    .text_color(theme.text_secondary)
+                    .child(icon(theme.text_secondary, icon_name, 16.))
+                    .child(self.source_type.clone()),
+            );
+        if let Some(filters) = self.filters.as_ref().filter(|list| !list.is_empty()) {
+            let active = filters.iter().filter(|filter| filter.enabled).count();
+            column = column.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.text_muted)
+                    .child(format!("{active} of {} filters on", filters.len())),
+            );
+        }
+        column
+    }
+
+    /// Sections of the editor, side by side.
+    fn tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        let filters = self.filters.as_ref().map_or(0, Vec::len);
+        let filters = match filters {
+            0 => "Filters".to_string(),
+            count => format!("Filters ({count})"),
+        };
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border);
+        for (tab, icon_name, label) in [
+            (EditorTab::General, "sliders", "Properties".to_string()),
+            (EditorTab::Filters, "layers", filters),
+            (EditorTab::Other, "expand", "Position and size".to_string()),
+        ] {
+            let active = self.active_tab == tab;
+            let color = if active {
+                theme.text_strong
+            } else {
+                theme.text_muted
+            };
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("source-editor-tab-{icon_name}")))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .h(px(36.))
+                    .cursor_pointer()
+                    .border_b_2()
+                    .border_color(if active { theme.accent } else { theme.surface })
+                    .text_size(px(13.))
+                    .text_color(color)
+                    .hover(move |style| style.bg(theme.surface_elevated))
+                    .child(icon(color, icon_name, 14.))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.active_tab = tab;
+                        this.focused_field = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        row
     }
 
     /// Moves text-field focus one step forward (Tab) or backward (Shift+Tab)
@@ -1137,10 +1341,10 @@ impl SourcePropertiesModal {
     ) -> gpui::Div {
         let field_index = param_index + TRANSFORM_FIELD_COUNT;
         let label = div()
-            .w(px(150.))
+            .w(px(190.))
             .flex_none()
             .text_color(self.theme.text_secondary)
-            .text_size(px(11.))
+            .text_size(px(12.))
             .child(SharedString::from(spec.label.clone()));
         let kind = spec.kind.as_str();
         let mut row = div().flex().flex_row().items_center().gap_2().flex_1();
@@ -1150,19 +1354,7 @@ impl SourcePropertiesModal {
                     div()
                         .id(SharedString::from(format!("source-param-{field_index}")))
                         .cursor_pointer()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(if *enabled {
-                            self.theme.accent
-                        } else {
-                            self.theme.surface_active
-                        })
-                        .text_color(if *enabled {
-                            self.theme.text_strong
-                        } else {
-                            self.theme.text_muted
-                        })
+                        .child(switch(*enabled, self.theme))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some((_, ParamDraft::Bool(enabled))) =
                                 this.params.get_mut(param_index)
@@ -1170,8 +1362,7 @@ impl SourcePropertiesModal {
                                 *enabled = !*enabled;
                             }
                             cx.notify();
-                        }))
-                        .child(if *enabled { "On" } else { "Off" }),
+                        })),
                 );
             }
             ParamDraft::List { value, options } => {
@@ -1236,6 +1427,43 @@ impl SourcePropertiesModal {
                     window,
                     cx,
                 ));
+                if kind == "path" {
+                    row = row.child(
+                        action_button(
+                            SharedString::from(format!("source-param-browse-{field_index}")),
+                            "Browse…",
+                            ButtonKind::Plain,
+                            true,
+                            self.theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.browse(param_index, cx);
+                        })),
+                    );
+                }
+                if kind == "int" || kind == "float" {
+                    for (sign, step) in [("−", -1.), ("+", 1.)] {
+                        row = row.child(
+                            action_button(
+                                SharedString::from(format!("source-param{sign}{field_index}")),
+                                sign,
+                                ButtonKind::Plain,
+                                true,
+                                self.theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, event: &gpui::ClickEvent, _, cx| {
+                                    let factor = match event.modifiers().shift {
+                                        true => 10.,
+                                        false => 1.,
+                                    };
+                                    this.step_param(param_index, step * factor);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                }
                 if kind == "color" || kind == "font" {
                     // The picker button anchors the shared popup; the hex
                     // / family field stays directly editable either way.
@@ -1322,6 +1550,50 @@ impl SourcePropertiesModal {
         wrapper
     }
 
+    /// Picks the file, or the folder, of a path property.
+    fn browse(&mut self, param_index: usize, cx: &mut Context<Self>) {
+        let Some((spec, _)) = self.params.get(param_index) else {
+            return;
+        };
+        let folder = spec.key.contains("dir") || spec.key.contains("folder");
+        let key = spec.key.clone();
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: !folder,
+            directories: folder,
+            multiple: false,
+            prompt: Some(spec.label.clone().into()),
+        });
+        cx.spawn(async move |modal, cx| {
+            let picked = receiver.await.ok().and_then(|result| result.ok().flatten());
+            let Some(path) = picked.and_then(|paths| paths.into_iter().next()) else {
+                return;
+            };
+            let _ = modal.update(cx, |modal, cx| {
+                modal.focused_field = None;
+                modal.set_param_value(&key, &path.to_string_lossy(), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Changes a number by this many of its smallest steps shown.
+    fn step_param(&mut self, param_index: usize, by: f64) {
+        let Some((spec, ParamDraft::Text(value))) = self.params.get_mut(param_index) else {
+            return;
+        };
+        let Ok(number) = value.trim().parse::<f64>() else {
+            return;
+        };
+        *value = match spec.kind.as_str() {
+            "int" => format!("{}", (number + by).round() as i64),
+            _ => {
+                let next = format!("{:.2}", number + by / 10.);
+                next.trim_end_matches('0').trim_end_matches('.').to_string()
+            }
+        };
+        self.notice = None;
+    }
+
     fn number_field(
         &mut self,
         label: &str,
@@ -1385,7 +1657,7 @@ impl SourcePropertiesModal {
                     .text_color(self.theme.text_muted)
                     .text_size(px(11.))
                     .child(if self.editor {
-                        "Loading source settings… (mock builds keep the transform-only view)"
+                        "Loading properties…"
                     } else {
                         "Source properties load in the full editor."
                     }),
@@ -1394,6 +1666,10 @@ impl SourcePropertiesModal {
         }
         for index in 0..self.params.len() {
             let (spec, mut draft) = self.params[index].clone();
+            // The same choice as the mode.
+            if spec.key == "from_file" && self.loaded.contains_key("__mode") {
+                continue;
+            }
             // Text sources: only the field matching the selected mode shows.
             if spec.key == "text" || spec.key == "text_file" {
                 let mode = self
@@ -1604,9 +1880,17 @@ impl SourcePropertiesModal {
                 div()
                     .text_color(self.theme.text_muted)
                     .text_size(px(11.))
-                    .child("Loading filters… (mock builds have no filter list)"),
+                    .child("Loading filters…"),
             );
         };
+        if filters.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(self.theme.text_muted)
+                    .child("No filters yet. A filter changes how the source looks or sounds."),
+            );
+        }
         for index in 0..filters.len() {
             let item = filters[index].clone();
             let enabled = item.enabled;
@@ -1637,7 +1921,7 @@ impl SourcePropertiesModal {
                     div()
                         .text_color(self.theme.text_muted)
                         .text_size(px(10.))
-                        .child(SharedString::from(item.kind.clone())),
+                        .child(filter_label(&item.kind)),
                 )
                 .child(
                     div()
@@ -1676,21 +1960,7 @@ impl SourcePropertiesModal {
                     div()
                         .id(SharedString::from(format!("source-filter-toggle-{index}")))
                         .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(if enabled {
-                            self.theme.accent
-                        } else {
-                            self.theme.surface_active
-                        })
-                        .text_color(if enabled {
-                            self.theme.text_strong
-                        } else {
-                            self.theme.text_muted
-                        })
-                        .text_size(px(11.))
-                        .child(if enabled { "On" } else { "Off" })
+                        .child(switch(enabled, self.theme))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(filters) = this.filters.as_mut() {
                                 if let Some(item) = filters.get_mut(index) {
@@ -1764,7 +2034,7 @@ impl SourcePropertiesModal {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(SharedString::from(kind_display.clone()))
+                            .child(filter_label(&kind_display))
                             .child(crate::components::icon::icon(
                                 self.theme.text_muted,
                                 "chevron-down",
@@ -1777,7 +2047,7 @@ impl SourcePropertiesModal {
                                     let options = this
                                         .offered_filter_kinds()
                                         .iter()
-                                        .map(|kind| (kind.to_string(), kind.to_string()))
+                                        .map(|kind| (kind.to_string(), filter_label(kind)))
                                         .collect::<Vec<_>>();
                                     cx.emit(ComponentEvent::OpenDropdown {
                                         field: DropdownField::AddFilterKind {
@@ -1846,7 +2116,7 @@ impl SourcePropertiesModal {
                                 let name = if this.new_filter_name.trim().is_empty() {
                                     format!(
                                         "{} {}",
-                                        this.new_filter_kind,
+                                        filter_label(&this.new_filter_kind),
                                         this.filters
                                             .as_ref()
                                             .map_or(1, |filters| filters.len() + 1)
@@ -1899,7 +2169,7 @@ impl SourcePropertiesModal {
                     .text_color(self.theme.text_muted)
                     .text_size(px(11.))
                     .child(SharedString::from(format!(
-                        "Loading filter settings for '{}'… (mock builds have no filter list)",
+                        "Loading the settings of '{}'…",
                         item.name
                     ))),
             );
@@ -1932,7 +2202,7 @@ impl SourcePropertiesModal {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(150.))
+                            .w(px(190.))
                             .flex_none()
                             .text_color(self.theme.text_secondary)
                             .text_size(px(11.))
@@ -1975,19 +2245,7 @@ impl SourcePropertiesModal {
             ParamDraft::Bool(enabled) => div()
                 .id(SharedString::from(format!("filter-param-{field_index}")))
                 .cursor_pointer()
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .bg(if enabled {
-                    self.theme.accent
-                } else {
-                    self.theme.surface_active
-                })
-                .text_color(if enabled {
-                    self.theme.text_strong
-                } else {
-                    self.theme.text_muted
-                })
+                .child(switch(enabled, self.theme))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some((_, ParamDraft::Bool(enabled))) = this
                         .filter_settings
@@ -1998,7 +2256,6 @@ impl SourcePropertiesModal {
                     }
                     cx.notify();
                 }))
-                .child(if enabled { "On" } else { "Off" })
                 .into_any_element(),
             ParamDraft::List { value, options } => {
                 let label_text = options
@@ -2171,235 +2428,149 @@ impl Render for SourcePropertiesModal {
             self.did_initial_focus = true;
             self.main_focus.focus(window);
         }
-        let error_note = self.error.clone().unwrap_or_default();
-        let notice = self.notice.clone().unwrap_or_default();
-
-        let config = ModalConfig::standard(
-            if self.editor {
-                format!("Edit Source - {}", self.source_name)
-            } else {
-                format!("Properties - {}", self.source_name)
-            },
-            ModalSize::Medium,
-        );
+        self.retirement.rendered(&self.preview, window);
         let theme = self.theme;
+        let button = |id: &'static str, label: &'static str, kind| {
+            action_button(id, label, kind, true, theme)
+        };
+        let fit = div()
+            .flex()
+            .flex_none()
+            .gap_2()
+            .child(
+                button("source-properties-fit", "Fit to canvas", ButtonKind::Plain)
+                    .on_click(cx.listener(|this, _, _, cx| this.fit_to_canvas(cx))),
+            )
+            .child(
+                button(
+                    "source-properties-stretch",
+                    "Stretch to canvas",
+                    ButtonKind::Plain,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.stretch_to_canvas(cx))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted)
+                    .child(format!("The canvas is {}", self.canvas)),
+            );
 
-        let fit_button = div()
-            .id("source-properties-fit")
-            .cursor_pointer()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .bg(theme.surface_active)
-            .text_color(theme.text)
-            .on_click(cx.listener(|this, _, _, cx| this.fit_to_canvas(cx)))
-            .child("Fit to canvas");
-        let stretch_button = div()
-            .id("source-properties-stretch")
-            .cursor_pointer()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .bg(theme.surface_active)
-            .text_color(theme.text)
-            .on_click(cx.listener(|this, _, _, cx| this.stretch_to_canvas(cx)))
-            .child("Stretch to canvas");
-
+        let (note, note_color) = match (&self.error, &self.notice) {
+            (Some(error), _) => (error.clone(), theme.danger),
+            (None, Some(notice)) => (notice.clone(), theme.success),
+            (None, None) => (String::new(), theme.text_muted),
+        };
+        let mut actions = div().flex().flex_none().gap_2();
+        if !self.editor {
+            actions = actions.child(
+                button(
+                    "source-properties-editor",
+                    "All properties…",
+                    ButtonKind::Plain,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_editor(cx))),
+            );
+        }
+        actions = actions.child(
+            button("source-properties-cancel", "Close", ButtonKind::Plain)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SourcePropertiesEvent::Cancelled))),
+        );
+        actions = match self.editor {
+            true => actions
+                .child(
+                    button("source-properties-apply", "Apply", ButtonKind::Plain).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.save(cx);
+                        }),
+                    ),
+                )
+                .child(
+                    button("source-properties-save", "Save", ButtonKind::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| this.apply_full(cx))),
+                ),
+            false => actions.child(
+                button("source-properties-apply", "Apply", ButtonKind::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+            ),
+        };
         let footer = div()
             .flex()
-            .flex_col()
-            .gap_2()
+            .flex_none()
+            .justify_between()
+            .items_center()
+            .gap_3()
             .p_3()
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(fit_button)
-                    .child(stretch_button)
-                    .when(!self.editor, |row| {
-                        // Working hand-off to the full editor (Svelte parity:
-                        // "Open the full source editor").
-                        row.child(
-                            div()
-                                .id("source-properties-editor")
-                                .cursor_pointer()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(theme.surface_active)
-                                .text_color(theme.text)
-                                .on_click(cx.listener(|this, _, _, cx| this.open_editor(cx)))
-                                .child("Open the full source editor"),
-                        )
-                    }),
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .text_color(note_color)
+                    .child(note),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_color(if error_note.is_empty() {
-                                theme.success
-                            } else {
-                                theme.danger
-                            })
-                            .text_size(px(11.))
-                            .child(SharedString::from(if error_note.is_empty() {
-                                notice
-                            } else {
-                                error_note
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("source-properties-cancel")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(theme.surface_active)
-                                    .text_color(theme.text)
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(SourcePropertiesEvent::Cancelled);
-                                    }))
-                                    .child("Close"),
-                            )
-                            .child(if self.editor {
-                                div()
-                                    .id("source-properties-apply-full")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(theme.accent)
-                                    .text_color(theme.text_strong)
-                                    .on_click(cx.listener(|this, _, _, cx| this.apply_full(cx)))
-                                    .child("Apply")
-                            } else {
-                                div()
-                                    .id("source-properties-apply")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(theme.accent)
-                                    .text_color(theme.text_strong)
-                                    .on_click(cx.listener(|this, _, _, cx| this.apply(cx)))
-                                    .child("Apply")
-                            }),
-                    ),
-            )
+            .child(actions)
             .into_any_element();
 
-        let on_key = cx.listener(|this, event: &KeyDownEvent, _, cx| {
-            this.on_field_key(event, cx);
-        });
-
-        let mut header = div()
-            .flex()
-            .flex_row()
-            .justify_between()
-            .child(
-                div()
-                    .text_color(theme.text_secondary)
-                    .text_size(px(11.))
-                    .child(SharedString::from(self.source_type.clone())),
-            )
-            .child(
-                div()
-                    .text_color(theme.text_muted)
-                    .text_size(px(11.))
-                    .child(SharedString::from(format!("Canvas {}", self.canvas))),
-            );
-
-        // Editor mode mirrors the Svelte tab strip: General carries the
-        // transform editor and the full property list; Filters/Other stay
-        // documented placeholders.
-        if self.editor {
-            for (tab, label) in [
-                (EditorTab::General, "General"),
-                (EditorTab::Filters, "Filters"),
-                (EditorTab::Other, "Other"),
-            ] {
-                let active = self.active_tab == tab;
-                header = header.child(
+        let on_key = cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_field_key(event, cx));
+        let body = if self.editor {
+            let summary = self.summary(window, cx);
+            let content = match self.active_tab {
+                EditorTab::General => self.property_rows(window, cx),
+                EditorTab::Filters => self.filters_body(window, cx),
+                EditorTab::Other => div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.transform_rows(window, cx))
+                    .child(fit),
+            };
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap_4()
+                .child(summary)
+                .child(
                     div()
-                        .id(SharedString::from(format!("source-editor-tab-{label}")))
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(if active {
-                            theme.surface_active
-                        } else {
-                            theme.surface
-                        })
-                        .border_1()
-                        .border_color(if active { theme.accent } else { theme.border })
-                        .text_color(if active {
-                            theme.text_strong
-                        } else {
-                            theme.text_muted
-                        })
-                        .text_size(px(11.))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.active_tab = tab;
-                            cx.notify();
-                        })),
-                );
-            }
-        }
-
-        header = div().flex().flex_col().gap_1().child(header);
-
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .size_full()
-            .track_focus(&self.main_focus)
-            .child(header);
-        if self.editor {
-            body = body.child(self.name_row(window, cx));
-            match self.active_tab {
-                EditorTab::General => {
-                    body = body
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .gap_3()
+                        .child(self.tabs(cx))
                         .child(
-                            div()
-                                .text_color(theme.text_secondary)
-                                .text_size(px(11.))
-                                .child("Source properties"),
-                        )
-                        .child(self.property_rows(window, cx));
-                }
-                EditorTab::Filters => body = body.child(self.filters_body(window, cx)),
-                EditorTab::Other => {
-                    body = body.child(self.transform_rows(window, cx));
-                }
-            }
+                            ScrollArea::new(
+                                ("source-editor", self.active_tab as usize),
+                                theme,
+                                content.w_full(),
+                            )
+                            .outer(|area| area.flex_1()),
+                        ),
+                )
         } else {
-            body = body.child(self.transform_rows(window, cx));
-        }
-        body = body.on_key_down(on_key);
-
-        let close =
-            crate::components::modal_shell::close_x_button("source-properties-close", self.theme)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(SourcePropertiesEvent::Cancelled)))
-                .into_any_element();
-
-        modal_shell_with_body(&config, self.theme, body, Some(footer), Some(close))
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(self.transform_rows(window, cx))
+                .child(fit)
+        };
+        let body = body.track_focus(&self.main_focus).on_key_down(on_key);
+        let config = match self.editor {
+            true => ModalConfig::standard(self.source_name.clone(), ModalSize::Workspace).filling(),
+            false => ModalConfig::standard(
+                format!("Position and size: {}", self.source_name),
+                ModalSize::Medium,
+            ),
+        };
+        let close = close_x_button("source-properties-close", theme)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SourcePropertiesEvent::Cancelled)))
+            .into_any_element();
+        modal_shell_with_body(&config, theme, body, Some(footer), Some(close))
     }
 }
 
@@ -2664,6 +2835,58 @@ mod source_caret_tests {
         cx.run_until_parked();
         entity.update(cx, |modal, _| {
             assert_eq!(modal.focused_field, Some(4));
+        });
+    }
+
+    #[gpui::test]
+    fn only_edited_properties_are_saved(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|_, cx| {
+            SourcePropertiesModal::new_editor(
+                "src-1".into(),
+                "Text".into(),
+                "text_ft2_source_v2".into(),
+                Some(placed()),
+                None,
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        entity.update(cx, |modal, cx| {
+            let spec = |(key, kind): (&str, &str)| SourcePropertySpec {
+                key: key.into(),
+                label: key.into(),
+                kind: kind.into(),
+                hint: String::new(),
+                options: Vec::new(),
+            };
+            let specs = [
+                ("text", "text"),
+                ("custom_width", "int"),
+                ("outline", "bool"),
+            ];
+            let data = SourceSettingsData {
+                source_properties: specs.map(spec).to_vec(),
+                params: [("text".to_string(), "Hi".to_string())].into(),
+                ..Default::default()
+            };
+            modal.load_settings(data, cx);
+            assert_eq!(
+                modal.collected_params(),
+                Ok(vec![]),
+                "an unset number is fine"
+            );
+            modal.set_param_value("text", "Hello", cx);
+            let edited = vec![("text".to_string(), "Hello".to_string())];
+            assert_eq!(modal.collected_params(), Ok(edited));
+            modal.set_param_value("custom_width", "wide", cx);
+            assert!(modal.collected_params().is_err());
+            modal.set_param_value("custom_width", "40", cx);
+            assert!(modal.save(cx));
+            assert_eq!(
+                modal.collected_params(),
+                Ok(vec![]),
+                "saved is the new baseline"
+            );
         });
     }
 

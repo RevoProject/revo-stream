@@ -638,6 +638,8 @@ impl WorkspaceState {
                 self.last_command = commands.last().cloned();
                 commands
             }
+            PlannerEvent::ToggleVisible(id) => vec![BackendCommand::ToggleSourceVisibility(id)],
+            PlannerEvent::ToggleLock(id) => vec![BackendCommand::ToggleSourceLock(id)],
             PlannerEvent::Preview { items } => transform_commands(items),
             PlannerEvent::Select(id) => {
                 self.status = format!("Planner selected {id}");
@@ -1371,6 +1373,19 @@ impl Workspace {
         self.apply_theme_style(&snapshot, cx);
         self.apply_tray(&snapshot, cx);
         self.apply_shortcuts(&snapshot, cx);
+        if let Some(modal) = &self.source_properties_modal {
+            modal.update(cx, |modal, cx| {
+                let id = &modal.source_id;
+                let placed = snapshot
+                    .source_transforms
+                    .iter()
+                    .find(|item| item.id == *id);
+                if let Some(placed) = placed {
+                    modal.refresh_transform(placed);
+                    cx.notify();
+                }
+            });
+        }
         self.last_snapshot = snapshot;
         cx.notify();
     }
@@ -3232,6 +3247,8 @@ impl Workspace {
     ) {
         self.open_source_properties_modal_inner(source_id, editor, cx);
         if editor {
+            self.spawn_source_preview(source_id, cx);
+            self.refresh_snapshot(cx);
             // A warmed cache (fetched at startup) fills the editor instantly;
             // the background fetch below revalidates it.
             if let Some(cached) = self.source_settings_cache.get(source_id).cloned() {
@@ -3284,6 +3301,46 @@ impl Workspace {
             })
             .detach();
         }
+    }
+
+    /// Keeps the picture in the source editor current while it is open.
+    fn spawn_source_preview(&mut self, source_id: &str, cx: &mut Context<'_, Self>) {
+        #[cfg(feature = "obs-backend")]
+        if let Some(modal) = self.source_properties_modal.as_ref().map(Entity::downgrade) {
+            let backend = self.backend.clone();
+            let id = source_id.to_owned();
+            // A software renderer draws the whole window for each picture.
+            let pause = match self.software_rendering {
+                true => Duration::from_millis(1000),
+                false => Duration::from_millis(300),
+            };
+            cx.spawn(async move |_, cx| loop {
+                let image = cx
+                    .background_executor()
+                    .spawn({
+                        let (backend, id) = (backend.clone(), id.clone());
+                        async move {
+                            capture_preview_frame(&backend, Some(&id), (600, 338))
+                                .ok()
+                                .and_then(preview_frame_image)
+                        }
+                    })
+                    .await;
+                let open = modal.update(cx, |modal, cx| {
+                    if let Some(image) = image {
+                        modal.set_preview(image);
+                        cx.notify();
+                    }
+                });
+                if open.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(pause).await;
+            })
+            .detach();
+        }
+        #[cfg(not(feature = "obs-backend"))]
+        let _ = (source_id, cx);
     }
 
     fn open_source_properties_modal_inner(
@@ -3399,7 +3456,7 @@ impl Workspace {
                     transform,
                     previous_transform,
                 } => {
-                    if let Some(previous) = previous_transform {
+                    if let Some((previous, transform)) = previous_transform.zip(transform) {
                         this.state.history.record(crate::history::HistoryEntry {
                             label: format!("Transform '{id}'"),
                             undo: vec![BackendCommand::SetSourceTransform {
@@ -3420,7 +3477,7 @@ impl Workspace {
                             }],
                         });
                     }
-                    if !previous_params.is_empty() {
+                    if !previous_params.is_empty() && previous_params != params {
                         let to_map = |entries: &[(String, String)]| {
                             entries
                                 .iter()
@@ -3449,27 +3506,25 @@ impl Workspace {
                     }
                     this.state.status = format!("Source '{name}' updated");
                     this.source_settings_cache.remove(&id);
-                    this.dispatch(
-                        [
-                            BackendCommand::UpdateSource {
-                                update: revo_core::models::SourceUpdate {
-                                    id: id.clone(),
-                                    name,
-                                    source_type: String::new(),
-                                    params: params.iter().cloned().collect(),
-                                },
-                            },
-                            BackendCommand::SetSourceTransform {
-                                id,
-                                x: transform[0],
-                                y: transform[1],
-                                width: transform[2],
-                                height: transform[3],
-                                rotation: transform[4],
-                            },
-                        ],
-                        cx,
-                    );
+                    let mut commands = vec![BackendCommand::UpdateSource {
+                        update: revo_core::models::SourceUpdate {
+                            id: id.clone(),
+                            name,
+                            source_type: String::new(),
+                            params: params.iter().cloned().collect(),
+                        },
+                    }];
+                    if let Some([x, y, width, height, rotation]) = transform {
+                        commands.push(BackendCommand::SetSourceTransform {
+                            id,
+                            x,
+                            y,
+                            width,
+                            height,
+                            rotation,
+                        });
+                    }
+                    this.dispatch(commands, cx);
                 }
                 SourcePropertiesEvent::AppliedFilters {
                     id,
@@ -3555,7 +3610,11 @@ impl Workspace {
 
     /// Drops the source properties entity and closes the modal when active.
     fn close_source_properties_modal(&mut self, cx: &mut Context<'_, Self>) {
-        self.source_properties_modal = None;
+        if let Some(modal) = self.source_properties_modal.take() {
+            if let Some(image) = modal.update(cx, |modal, _| modal.take_preview()) {
+                cx.drop_image(image, None);
+            }
+        }
         if matches!(
             self.state.active_modal,
             ActiveModal::SourceProperties(_) | ActiveModal::SourceEditor(_)

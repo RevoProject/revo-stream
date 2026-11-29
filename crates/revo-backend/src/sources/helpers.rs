@@ -375,7 +375,7 @@ pub fn collect_source_property_specs(
                         } else if format == revo_lib::obs::obs_combo_format_OBS_COMBO_FORMAT_FLOAT {
                             revo_lib::obs::obs_property_list_item_float(prop, i).to_string()
                         } else if format == revo_lib::obs::obs_combo_format_OBS_COMBO_FORMAT_BOOL {
-                            if revo_lib::obs::obs_property_list_item_int(prop, i) != 0 {
+                            if revo_lib::obs::obs_property_list_item_bool(prop, i) {
                                 "true".to_string()
                             } else {
                                 "false".to_string()
@@ -870,6 +870,13 @@ pub fn apply_source_params(
                                 key_c.as_ptr(),
                                 normalized == "true",
                             );
+                        } else if is_text(settings, &key_c) {
+                            let val_c = crate::utils::cstr::lossy(value);
+                            revo_lib::obs::obs_data_set_string(
+                                settings,
+                                key_c.as_ptr(),
+                                val_c.as_ptr(),
+                            );
                         } else if let Ok(int_val) = value.parse::<i64>() {
                             revo_lib::obs::obs_data_set_int(settings, key_c.as_ptr(), int_val);
                         } else if let Ok(float_val) = value.parse::<f64>() {
@@ -943,6 +950,13 @@ pub fn apply_source_params(
                                 settings,
                                 key_c.as_ptr(),
                                 normalized == "true",
+                            );
+                        } else if is_text(settings, &key_c) {
+                            let val_c = crate::utils::cstr::lossy(value);
+                            revo_lib::obs::obs_data_set_string(
+                                settings,
+                                key_c.as_ptr(),
+                                val_c.as_ptr(),
                             );
                         } else if let Ok(int_val) = value.parse::<i64>() {
                             revo_lib::obs::obs_data_set_int(settings, key_c.as_ptr(), int_val);
@@ -1068,6 +1082,13 @@ pub fn apply_source_params(
                                 key_c.as_ptr(),
                                 normalized == "true",
                             );
+                        } else if is_text(settings, &key_c) {
+                            let val_c = crate::utils::cstr::lossy(value);
+                            revo_lib::obs::obs_data_set_string(
+                                settings,
+                                key_c.as_ptr(),
+                                val_c.as_ptr(),
+                            );
                         } else if let Ok(int_val) = value.parse::<i64>() {
                             revo_lib::obs::obs_data_set_int(settings, key_c.as_ptr(), int_val);
                         } else if let Ok(float_val) = value.parse::<f64>() {
@@ -1083,7 +1104,87 @@ pub fn apply_source_params(
                 }
             }
         }
+        apply_remaining_params(settings, source_type, params, editable_list_keys);
     }
+}
+
+/// Settings of the types above that need no special care.
+unsafe fn apply_remaining_params(
+    settings: *mut revo_lib::obs::obs_data,
+    source_type: &str,
+    params: &std::collections::HashMap<String, String>,
+    editable_list_keys: Option<&std::collections::HashSet<String>>,
+) {
+    let handled: &[&str] = match source_type {
+        "image_source" => &["file"],
+        "window_capture" | "xcomposite_input" => &["window", "capture_window"],
+        "slideshow" => &["files", "file"],
+        "pulse_input_capture"
+        | "pulse_output_capture"
+        | "pipewire_input_capture"
+        | "pipewire_output_capture"
+        | "alsa_input_capture" => &["device"],
+        _ => return,
+    };
+    for (key, value) in params {
+        // Placement and audio travel in the same map.
+        let elsewhere = [
+            "pos_x",
+            "pos_y",
+            "scale_x",
+            "scale_y",
+            "rot",
+            "item_width",
+            "item_height",
+            "dims_ready",
+            "volume",
+            "muted",
+        ];
+        if handled.contains(&key.as_str())
+            || elsewhere.contains(&key.as_str())
+            || key.starts_with("crop_")
+        {
+            continue;
+        }
+        let Ok(key_c) = std::ffi::CString::new(key.as_str()) else {
+            continue;
+        };
+        let text = crate::utils::cstr::lossy(value);
+        if editable_list_keys.is_some_and(|keys| keys.contains(key)) {
+            let items = build_obs_string_array(&parse_list_entries(value));
+            if !items.is_null() {
+                revo_lib::obs::obs_data_set_array(settings, key_c.as_ptr(), items);
+                revo_lib::obs::obs_data_array_release(items);
+            }
+        } else if is_text(settings, &key_c) || key.ends_with("device_id") {
+            revo_lib::obs::obs_data_set_string(settings, key_c.as_ptr(), text.as_ptr());
+        } else if let Some(flag) = match value.trim() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        } {
+            revo_lib::obs::obs_data_set_bool(settings, key_c.as_ptr(), flag);
+        } else if let Some(color) = parse_color_abgr(value).filter(|_| value.starts_with('#')) {
+            revo_lib::obs::obs_data_set_int(settings, key_c.as_ptr(), color.into());
+        } else if let Ok(number) = value.parse::<i64>() {
+            revo_lib::obs::obs_data_set_int(settings, key_c.as_ptr(), number);
+        } else if let Ok(number) = value.parse::<f64>() {
+            revo_lib::obs::obs_data_set_double(settings, key_c.as_ptr(), number);
+        } else {
+            revo_lib::obs::obs_data_set_string(settings, key_c.as_ptr(), text.as_ptr());
+        }
+    }
+}
+
+/// Whether a setting is text, which may look like a number.
+unsafe fn is_text(settings: *mut revo_lib::obs::obs_data, key: &std::ffi::CStr) -> bool {
+    let mut item = revo_lib::obs::obs_data_item_byname(settings, key.as_ptr());
+    if item.is_null() {
+        return false;
+    }
+    let kind = revo_lib::obs::obs_data_item_gettype(item);
+    revo_lib::obs::obs_data_item_release(&mut item);
+    kind == revo_lib::obs::obs_data_type_OBS_DATA_STRING
 }
 
 #[cfg(test)]

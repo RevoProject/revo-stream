@@ -20,6 +20,7 @@ use revo_core::planner::{
 };
 use revo_core::service::BackendSnapshot;
 
+use crate::components::icon::icon;
 use crate::components::modal_shell::{
     action_button, close_x_button, modal_shell_with_body, prompt_layer, switch, ButtonKind,
     ModalConfig, ModalSize,
@@ -39,6 +40,8 @@ const DEFAULT_UNDO_LIMIT: usize = 25;
 pub struct PlannerSource {
     pub id: String,
     pub name: String,
+    pub source_type: String,
+    pub audio_capable: bool,
     pub visible: bool,
     pub locked: bool,
     /// What can be seen of the source, i.e. without the cropped part.
@@ -94,6 +97,8 @@ pub struct PlannerApplyItem {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlannerEvent {
     Select(String),
+    ToggleVisible(String),
+    ToggleLock(String),
     /// Show these transforms now; they may still be reverted.
     Preview {
         items: Vec<PlannerApplyItem>,
@@ -1067,20 +1072,63 @@ impl GraphicPlannerPanel {
             })
     }
 
+    fn toggle_visible(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(source) = self.sources.iter_mut().find(|source| source.id == id) {
+            source.visible = !source.visible;
+            cx.emit(PlannerEvent::ToggleVisible(id.to_owned()));
+            cx.notify();
+        }
+    }
+
+    fn toggle_lock(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(source) = self.sources.iter_mut().find(|source| source.id == id) {
+            source.locked = !source.locked;
+            cx.emit(PlannerEvent::ToggleLock(id.to_owned()));
+            cx.notify();
+        }
+    }
+
     fn source_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let mut list = div().flex().flex_col().gap_1();
         for source in self.sources.iter().rev() {
             let selected = Some(&source.id) == self.selected_id.as_ref();
-            let note = if !source.placed() {
-                "no size"
-            } else if source.locked {
-                "locked"
-            } else if !source.visible {
-                "hidden"
-            } else {
-                ""
+            let toggle = |name: &'static str, icon_name, on: bool| {
+                div()
+                    .id(SharedString::from(format!("planner-{name}-{}", source.id)))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(theme.surface_elevated))
+                    .child(icon(
+                        if on { theme.text } else { theme.text_disabled },
+                        icon_name,
+                        14.,
+                    ))
             };
+            let eye = if source.visible { "eye" } else { "eye-off" };
+            let lock = if source.locked { "lock" } else { "unlock" };
+            let (eye_id, lock_id) = (source.id.clone(), source.id.clone());
+            let eye =
+                toggle("eye", eye, source.visible).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_visible(&eye_id, cx);
+                }));
+            let lock =
+                toggle("lock", lock, source.locked).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_lock(&lock_id, cx);
+                }));
+            let note = if source.placed() { "" } else { "no size" };
+            let dim = !source.visible || !source.placed();
+            let kind = crate::components::home::sources_panel::source_type_icon(
+                &source.source_type,
+                source.audio_capable,
+            );
             let id = source.id.clone();
             list = list.child(
                 div()
@@ -1091,7 +1139,7 @@ impl GraphicPlannerPanel {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .h(px(28.))
+                    .h(px(32.))
                     .rounded_md()
                     .text_size(px(13.))
                     .border_1()
@@ -1102,11 +1150,16 @@ impl GraphicPlannerPanel {
                     })
                     .when(selected, |row| row.bg(theme.surface_selected))
                     .hover(|row| row.bg(theme.surface_active))
-                    .text_color(if note.is_empty() {
-                        theme.text
-                    } else {
-                        theme.text_muted
-                    })
+                    .text_color(if dim { theme.text_muted } else { theme.text })
+                    .child(icon(
+                        if selected {
+                            theme.accent
+                        } else {
+                            theme.text_secondary
+                        },
+                        kind,
+                        15.,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1123,6 +1176,8 @@ impl GraphicPlannerPanel {
                     .when(source.changed(), |row| {
                         row.child(div().text_color(theme.warning).child("•"))
                     })
+                    .child(eye)
+                    .child(lock)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.focus.focus(window);
                         if let Some(event) = this.select(&id) {
@@ -1382,6 +1437,8 @@ fn read_sources(snapshot: &BackendSnapshot) -> Vec<PlannerSource> {
             PlannerSource {
                 id: item.id.clone(),
                 name: item.name.clone(),
+                source_type: item.source_type.clone(),
+                audio_capable: item.audio_capable,
                 visible: item.visible,
                 locked: snapshot.locked_sources.contains(&item.id),
                 rect,
@@ -1473,9 +1530,11 @@ impl Render for GraphicPlannerPanel {
             .gap_3()
             .child(
                 div()
+                    .w_full()
                     .text_color(theme.text_strong)
                     .text_size(px(13.))
-                    .truncate()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .child(name),
             )
             .child(self.fields(cx))
