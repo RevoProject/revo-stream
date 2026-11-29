@@ -10,11 +10,8 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vscode
 
-# Tauri Cache
-/src-tauri/resources/revo-root/data/conf/obs-browser/
-/src-tauri/resources/revo-root/
-# Duplicate of components for testing
-/src/lib/components_copy
+# Left over from the Tauri adapter, which is removed
+/src-tauri/
 
 # My Dev scripts
 countlines.sh
