@@ -94,6 +94,25 @@ cat > "$APP/Contents/Info.plist" << EOF
     <string>${MACOSX_DEPLOYMENT_TARGET:-12.0}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>RevoStream template</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>revotemplate</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>RevoStream theme</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>revotheme</string></array>
+        </dict>
+    </array>
     <key>NSCameraUsageDescription</key>
     <string>$camera_usage</string>
     <key>NSMicrophoneUsageDescription</key>

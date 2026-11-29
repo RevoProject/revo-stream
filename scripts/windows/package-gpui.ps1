@@ -166,6 +166,13 @@ Section "RevoStream"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\RevoStream" "DisplayName" "RevoStream"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\RevoStream" "DisplayVersion" "`${PRODUCT_VERSION}"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\RevoStream" "UninstallString" "`$INSTDIR\uninstall.exe"
+    ; Templates and themes open in RevoStream.
+    WriteRegStr HKCU "Software\Classes\.revotemplate" "" "RevoStream.Template"
+    WriteRegStr HKCU "Software\Classes\RevoStream.Template" "" "RevoStream template"
+    WriteRegStr HKCU "Software\Classes\RevoStream.Template\shell\open\command" "" '"`$INSTDIR\launch.cmd" "%1"'
+    WriteRegStr HKCU "Software\Classes\.revotheme" "" "RevoStream.Theme"
+    WriteRegStr HKCU "Software\Classes\RevoStream.Theme" "" "RevoStream theme"
+    WriteRegStr HKCU "Software\Classes\RevoStream.Theme\shell\open\command" "" '"`$INSTDIR\launch.cmd" "%1"'
 SectionEnd
 
 Section "Uninstall"
@@ -174,6 +181,10 @@ Section "Uninstall"
     Delete "`$SMPROGRAMS\RevoStream.lnk"
     Delete "`$DESKTOP\RevoStream.lnk"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\RevoStream"
+    DeleteRegKey HKCU "Software\Classes\RevoStream.Template"
+    DeleteRegKey HKCU "Software\Classes\RevoStream.Theme"
+    DeleteRegKey HKCU "Software\Classes\.revotemplate"
+    DeleteRegKey HKCU "Software\Classes\.revotheme"
 SectionEnd
 "@ | Set-Content -Encoding utf8 $Nsi
     $NsisOut = Join-Path $BundleDir "$Prefix.exe"

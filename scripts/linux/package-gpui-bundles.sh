@@ -211,9 +211,11 @@ EOF
   chmod 0755 "$root/usr/bin/revo-gpui"
   install -Dm644 "$STAGED/share/applications/$APP_ID.desktop" \
     "$root/usr/share/applications/$APP_ID.desktop"
+  install -Dm644 "$STAGED/share/mime/packages/$APP_ID.xml" \
+    "$root/usr/share/mime/packages/$APP_ID.xml"
   write_metainfo "$root/usr/share/metainfo/$APP_ID.appdata.xml"
   if [ -n "$2" ]; then
-    sed -i "s|^Exec=.*|Exec=$2|" "$root/usr/share/applications/$APP_ID.desktop"
+    sed -i "s|^Exec=.*|Exec=$2 %F|" "$root/usr/share/applications/$APP_ID.desktop"
   fi
   for icon in "$STAGED"/share/icons/hicolor/*/apps/revo-gpui.png; do
     size="$(basename "$(dirname "$(dirname "$icon")")")"
@@ -292,6 +294,7 @@ cp -a payload/. %{buildroot}/
 $EXEC_PREFIX
 /usr/bin/revo-gpui
 /usr/share/applications/$APP_ID.desktop
+/usr/share/mime/packages/$APP_ID.xml
 /usr/share/metainfo
 /usr/share/icons
 /usr/share/revo-gpui-version

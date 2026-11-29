@@ -108,12 +108,32 @@ cat > "$PKG/share/applications/$APP_ID.desktop" << EOF
 [Desktop Entry]
 Name=RevoStream
 Comment=Native GPUI streaming and recording studio
-Exec=launch.sh
+Exec=launch.sh %F
+MimeType=application/x-revotemplate;application/x-revotheme;
 Icon=revo-gpui
 Terminal=false
 Type=Application
 Categories=AudioVideo;Network;
 StartupWMClass=RevoStream
+EOF
+
+mkdir -p "$PKG/share/mime/packages"
+cat > "$PKG/share/mime/packages/$APP_ID.xml" << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-revotemplate">
+    <comment>RevoStream template</comment>
+    <magic priority="60">
+      <match type="string" offset="0" value="REVOTPL1"/>
+    </magic>
+    <glob pattern="*.revotemplate"/>
+  </mime-type>
+  <mime-type type="application/x-revotheme">
+    <comment>RevoStream theme</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.revotheme"/>
+  </mime-type>
+</mime-info>
 EOF
 
 echo "=== Writing launcher ==="

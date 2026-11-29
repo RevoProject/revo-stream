@@ -570,7 +570,7 @@ impl TemplatesModal {
             .flex_col()
             .flex_none()
             .gap_1()
-            .w_full()
+            .w(px(350.))
             .child(
                 div()
                     .text_size(px(11.5))
@@ -616,6 +616,7 @@ impl TemplatesModal {
                 .flex()
                 .flex_col()
                 .flex_1()
+                .min_w_0()
                 .gap_2()
                 .p_4()
                 .cursor_pointer()

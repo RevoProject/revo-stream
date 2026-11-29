@@ -38,7 +38,7 @@ STAGED_DIR="$BUNDLE/${PREFIX}"
 echo "=== Checking the staged tree is complete ==="
 for required in revo-gpui revo-engine launch.sh README.txt \
   revo-root/core/lib/libobs.so revo-root/data/share/obs/libobs/default.effect \
-  share/applications/$APP_ID.desktop; do
+  share/applications/$APP_ID.desktop share/mime/packages/$APP_ID.xml; do
   test -e "$STAGED_DIR/$required" || {
     echo "ERROR: staged tree is missing $required"
     exit 1
