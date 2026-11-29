@@ -471,7 +471,7 @@ impl Render for ColorPickerPopup {
                     .py_1()
                     .rounded_md()
                     .bg(theme.accent)
-                    .text_color(theme.text_strong)
+                    .text_color(theme.on_accent)
                     .text_size(px(11.2))
                     .child("Apply")
                     .on_click(cx.listener(|this, _, _, cx| {

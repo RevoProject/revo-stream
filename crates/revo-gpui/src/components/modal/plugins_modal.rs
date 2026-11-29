@@ -129,7 +129,7 @@ impl PluginsModal {
                         self.theme.surface_active
                     })
                     .text_color(if enabled {
-                        self.theme.text_strong
+                        self.theme.on_accent
                     } else {
                         self.theme.text_muted
                     })
@@ -393,7 +393,7 @@ impl Render for PluginsModal {
                             .py_2()
                             .rounded_md()
                             .bg(theme.accent)
-                            .text_color(theme.text_strong)
+                            .text_color(theme.on_accent)
                             .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
                             .child("Save"),
                     ),

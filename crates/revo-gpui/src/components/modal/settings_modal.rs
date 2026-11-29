@@ -203,6 +203,7 @@ pub struct SettingsModal {
     sessions: HashMap<String, CaretSession>,
     /// Per-field bounds probes used for click-to-caret mapping.
     field_bounds: HashMap<String, Rc<RefCell<Option<Bounds<Pixels>>>>>,
+    pub themes: Vec<revo_core::models::ThemePackage>,
     /// Nested shortcut-capture dialog (plan §9); rendered above this card.
     shortcut_modal: Option<Entity<ShortcutCaptureModal>>,
     shortcut_subscription: Option<Subscription>,
@@ -262,6 +263,7 @@ impl SettingsModal {
             select_options: None,
             sessions: HashMap::new(),
             field_bounds: HashMap::new(),
+            themes: Vec::new(),
             shortcut_modal: None,
             shortcut_subscription: None,
             reset_confirm: false,
@@ -1348,6 +1350,140 @@ impl SettingsModal {
             )
     }
 
+    /// Every style there is, with its colors, and the way to install more.
+    fn theme_gallery(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::themes::{look, BUILT_IN, STYLE_PREFIX};
+        let mut styles = vec![
+            ("future".to_string(), "RevoFuture".to_string(), None),
+            ("classic".to_string(), "RevoClassic".to_string(), None),
+        ];
+        for (id, name, _) in BUILT_IN {
+            if !self.themes.iter().any(|theme| theme.id == id) {
+                styles.push((format!("{STYLE_PREFIX}{id}"), name.to_string(), None));
+            }
+        }
+        for theme in &self.themes {
+            styles.push((
+                format!("{STYLE_PREFIX}{}", theme.id),
+                theme.name.clone(),
+                Some(theme.id.clone()),
+            ));
+        }
+        let chosen = self.draft.profile_value("interface_style");
+        let known = styles.iter().any(|(style, _, _)| *style == chosen);
+        let chosen = if known { chosen.as_str() } else { "future" };
+        let mut gallery = div().flex().flex_wrap().gap_2();
+        for (style, name, installed) in styles {
+            let active = style == chosen;
+            let colors = look(&style, &self.themes);
+            let palette = colors.theme;
+            let swatch = |color| div().h_full().flex_1().bg(color);
+            let mut card = div()
+                .id(SharedString::from(format!("look-style-{style}")))
+                .relative()
+                .flex()
+                .flex_col()
+                .w(px(146.))
+                .cursor_pointer()
+                .rounded_md()
+                .overflow_hidden()
+                .border_2()
+                .border_color(if active {
+                    self.theme.accent
+                } else {
+                    self.theme.border
+                })
+                .child(
+                    div()
+                        .flex()
+                        .h(px(40.))
+                        .bg(palette.background)
+                        .child(swatch(palette.background))
+                        .child(swatch(palette.surface_elevated))
+                        .child(swatch(palette.accent))
+                        .child(swatch(palette.success))
+                        .child(swatch(palette.danger)),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .bg(palette.surface)
+                        .text_color(palette.text)
+                        .text_size(px(11.5))
+                        .truncate()
+                        .child(name),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.draft
+                        .set_profile_value("interface_style", style.clone());
+                    this.draft.notice = Some("Style applies when the settings are saved".into());
+                    cx.notify();
+                }));
+            if let Some(id) = installed {
+                let danger = palette.danger;
+                card = card.child(
+                    div()
+                        .id(SharedString::from(format!("look-remove-{id}")))
+                        .absolute()
+                        .top_1()
+                        .right_1()
+                        .px_1()
+                        .rounded_sm()
+                        .bg(palette.surface)
+                        .text_color(palette.text_muted)
+                        .text_size(px(11.))
+                        .hover(move |style| style.text_color(danger))
+                        .child("✕")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.themes.retain(|theme| theme.id != id);
+                            cx.emit(SettingsEvent::RemoveTheme(id.clone()));
+                            cx.notify();
+                        })),
+                );
+            }
+            gallery = gallery.child(card);
+        }
+        div().flex().flex_col().gap_2().child(gallery).child(
+            div().flex().child(
+                action_button(
+                    "look-import-theme",
+                    "Install .revotheme…",
+                    ButtonKind::Plain,
+                    true,
+                    self.theme,
+                )
+                .on_click(cx.listener(|_, _, _, cx| {
+                    let receiver = cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Theme file (.revotheme)".into()),
+                    });
+                    cx.spawn(async move |modal, cx| {
+                        let picked = receiver.await.ok().and_then(|result| result.ok().flatten());
+                        let Some(path) = picked.and_then(|paths| paths.into_iter().next()) else {
+                            return;
+                        };
+                        let path = path.to_string_lossy().into_owned();
+                        let _ = modal.update(cx, |_, cx| {
+                            cx.emit(SettingsEvent::ImportTheme { path });
+                        });
+                    })
+                    .detach();
+                })),
+            ),
+        )
+    }
+
+    /// A theme was installed while this is open.
+    pub fn theme_installed(&mut self, id: &str) {
+        let style = format!("{}{id}", crate::themes::STYLE_PREFIX);
+        self.draft.set_profile_value("interface_style", style);
+        self.draft.notice = Some("Theme installed; it applies when the settings are saved".into());
+    }
+
     /// Section heading inside the content area.
     fn group_label(&self, label: &str) -> gpui::Div {
         // Results are listed by section; a group may have none.
@@ -2092,58 +2228,10 @@ impl SettingsModal {
             SettingsSection::Look => {
                 body = body
                     .child(self.group_label("Interface style"))
-                    .child(
-                        self.extra(
-                            "style theme revoclassic revofuture look",
-                            div().flex().flex_row().gap_2().children(
-                                [("RevoClassic", "classic"), ("RevoFuture", "future")]
-                                    .iter()
-                                    .map(|(label, value)| {
-                                        let value = (*value).to_string();
-                                        let active = self
-                                            .draft
-                                            .profile_value("interface_style")
-                                            .eq_ignore_ascii_case(&value);
-                                        div()
-                                            .id(SharedString::from(format!("look-style-{label}")))
-                                            .cursor_pointer()
-                                            .px_3()
-                                            .py_2()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(if active {
-                                                self.theme.accent
-                                            } else {
-                                                self.theme.border
-                                            })
-                                            .bg(if active {
-                                                self.theme.surface_active
-                                            } else {
-                                                self.theme.surface
-                                            })
-                                            .text_color(if active {
-                                                self.theme.text_strong
-                                            } else {
-                                                self.theme.text_muted
-                                            })
-                                            .text_size(px(11.))
-                                            .child(*label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.draft.set_profile_value(
-                                                    "interface_style",
-                                                    value.clone(),
-                                                );
-                                                this.draft.notice = Some(
-                                                    "Style applies when the settings are saved"
-                                                        .into(),
-                                                );
-                                                cx.notify();
-                                            }))
-                                    })
-                                    .collect::<Vec<_>>(),
-                            ),
-                        ),
-                    )
+                    .child(self.extra(
+                        "style theme revoclassic revofuture look revotheme color palette",
+                        self.theme_gallery(cx),
+                    ))
                     .child(self.group_label("Theme extraction"))
                     .child(
                         self.extra(
@@ -2682,7 +2770,7 @@ impl Render for SettingsModal {
                             self.theme.surface_active
                         })
                         .text_color(if active {
-                            self.theme.text_strong
+                            self.theme.on_accent
                         } else {
                             self.theme.text_muted
                         })

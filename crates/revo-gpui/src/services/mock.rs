@@ -411,6 +411,9 @@ impl BackendRuntime for MockBackendRuntime {
             BackendCommand::ExportObsSceneCollection { .. } => {}
             BackendCommand::ImportObsSceneCollection { .. } => {}
             BackendCommand::ExtractDefaultTheme { .. } => {}
+            BackendCommand::ImportTheme { .. } | BackendCommand::RemoveTheme(_) => {
+                return Err(BackendError::Runtime("themes need the engine".into()));
+            }
             BackendCommand::ExportProfile { .. } => {}
             BackendCommand::ImportProfile { .. } => {}
         }

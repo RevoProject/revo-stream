@@ -271,7 +271,7 @@ impl Render for ShortcutCaptureModal {
                             .py_2()
                             .rounded_md()
                             .bg(theme.accent)
-                            .text_color(theme.text_strong)
+                            .text_color(theme.on_accent)
                             // Invalid captures stay visible instead of silently
                             // accepting the previous value; Clear recovers.
                             .opacity(if error.is_some() { 0.5 } else { 1. })

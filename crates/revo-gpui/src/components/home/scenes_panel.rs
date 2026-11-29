@@ -308,7 +308,7 @@ impl ScenesPanel {
                     this.theme.surface_active
                 })
                 .text_color(if primary {
-                    this.theme.text_strong
+                    this.theme.on_accent
                 } else {
                     this.theme.text
                 })
@@ -548,10 +548,11 @@ impl Render for ScenesPanel {
                             .rounded_md()
                             .bg(self.theme.accent)
                             .child(crate::components::icon::icon(
-                                self.theme.text_strong,
+                                self.theme.on_accent,
                                 "plus",
                                 12.,
                             ))
+                            .text_color(self.theme.text_on(self.theme.accent))
                             .child("Add scene")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::AddScene))),
                     ),

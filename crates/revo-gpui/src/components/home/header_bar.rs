@@ -1,4 +1,6 @@
-use gpui::{div, prelude::*, px, svg, Context, Div, IntoElement, Render, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, svg, Context, Div, IntoElement, Render, Rgba, SharedString, Window,
+};
 
 use crate::{
     actions::ComponentEvent,
@@ -57,9 +59,10 @@ fn button(
     label: &'static str,
     enabled: bool,
     icon_name: Option<&'static str>,
+    filled: Option<Rgba>,
 ) -> Div {
     let color = if enabled {
-        theme.text
+        filled.map_or(theme.text, |background| theme.text_on(background))
     } else {
         theme.text_disabled
     };
@@ -72,7 +75,7 @@ fn button(
         .py_2()
         .rounded_md()
         .bg(if enabled {
-            theme.surface_active
+            filled.unwrap_or(theme.surface_active)
         } else {
             theme.surface_elevated
         })
@@ -91,12 +94,12 @@ impl Render for HeaderBar {
         let can_redo = self.state.can_redo && !busy;
         let recording = self.state.recording;
         let streaming = self.state.streaming;
-        let undo = button(self.theme, "Undo", can_undo, Some("undo"))
+        let undo = button(self.theme, "Undo", can_undo, Some("undo"), None)
             .id("header-undo")
             .when(can_undo, |button| {
                 button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::Undo)))
             });
-        let redo = button(self.theme, "Redo", can_redo, Some("redo"))
+        let redo = button(self.theme, "Redo", can_redo, Some("redo"), None)
             .id("header-redo")
             .when(can_redo, |button| {
                 button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::Redo)))
@@ -109,31 +112,34 @@ impl Render for HeaderBar {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::OpenSettings)));
         // The resolution button opens the floating preview window (the
         // resolution label describes what the window shows).
-        let preview = button(self.theme, "1920x1080 Preview", !busy, Some("monitor"))
-            .id("header-open-preview")
-            .when(!busy, |button| {
-                button.on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(ComponentEvent::OpenPreviewInWindow { target_id: None })
-                }))
-            });
-        let studio = button(self.theme, "Studio", !busy, Some("layers"))
-            .id("header-studio-toggle")
-            // Studio mode active: darker blue so the toggled state reads
-            // clearly instead of blending with the default button.
-            .bg(if busy {
-                self.theme.surface_elevated
-            } else if self.state.studio_mode {
-                self.theme.accent_pressed
-            } else {
-                self.theme.surface_active
-            })
-            .when(!busy, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| {
-                    this.state.studio_mode = !this.state.studio_mode;
-                    cx.emit(ComponentEvent::SetStudioMode(this.state.studio_mode));
-                    cx.notify();
-                }))
-            });
+        let preview = button(
+            self.theme,
+            "1920x1080 Preview",
+            !busy,
+            Some("monitor"),
+            None,
+        )
+        .id("header-open-preview")
+        .when(!busy, |button| {
+            button.on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(ComponentEvent::OpenPreviewInWindow { target_id: None })
+            }))
+        });
+        let studio = button(
+            self.theme,
+            "Studio",
+            !busy,
+            Some("layers"),
+            self.state.studio_mode.then_some(self.theme.accent_pressed),
+        )
+        .id("header-studio-toggle")
+        .when(!busy, |button| {
+            button.on_click(cx.listener(|this, _, _, cx| {
+                this.state.studio_mode = !this.state.studio_mode;
+                cx.emit(ComponentEvent::SetStudioMode(this.state.studio_mode));
+                cx.notify();
+            }))
+        });
         let record = button(
             self.theme,
             if recording {
@@ -143,15 +149,9 @@ impl Render for HeaderBar {
             },
             !busy,
             Some("record"),
+            recording.then_some(self.theme.danger),
         )
         .id("header-record-toggle")
-        .bg(if busy {
-            self.theme.surface_elevated
-        } else if recording {
-            self.theme.danger
-        } else {
-            self.theme.surface_active
-        })
         .when(!busy, |button| {
             button.on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(if recording {
@@ -170,17 +170,14 @@ impl Render for HeaderBar {
             },
             !busy,
             Some("video"),
-        )
-        .id("header-stream-toggle")
-        .bg(if busy {
-            self.theme.surface_elevated
-        } else if streaming {
             // While live the button drops to a calmer, darker green instead
             // of the bright success accent.
-            self.theme.success_active
-        } else {
-            self.theme.accent
-        })
+            Some(match streaming {
+                true => self.theme.success_active,
+                false => self.theme.accent,
+            }),
+        )
+        .id("header-stream-toggle")
         .when(!busy, |button| {
             button.on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(if streaming {

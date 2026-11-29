@@ -538,6 +538,51 @@ pub fn themes_import_archive(
     )
 }
 
+/// Themes with their style sheets. What cannot be read is left out.
+pub fn installed_themes() -> Vec<revo_core::models::ThemePackage> {
+    let themes = themes_list(None).unwrap_or_default();
+    themes
+        .into_iter()
+        .filter_map(|theme| {
+            let css = themes_get_css(theme.id.clone(), None).ok()?;
+            (css.len() as u64 <= MAX_THEME_FILE_BYTES).then_some(revo_core::models::ThemePackage {
+                id: theme.id,
+                name: theme.name,
+                author: theme.author,
+                version: theme.version,
+                css,
+            })
+        })
+        .collect()
+}
+
+/// Installs a `.revotheme` file and returns its id.
+pub fn import_theme_file(path: &std::path::Path) -> Result<String, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let size = std::fs::metadata(path)
+        .map_err(|error| format!("{name} cannot be read: {error}"))?
+        .len();
+    if size > MAX_THEME_FILE_BYTES {
+        return Err(format!("{name} is too large for a theme"));
+    }
+    let data = std::fs::read(path).map_err(|error| format!("{name} cannot be read: {error}"))?;
+    themes_import_archive(None, name.into_owned(), data).map(|theme| theme.id)
+}
+
+pub fn remove_theme(id: &str) -> Result<String, String> {
+    let dir = themes_dir_for_root(None)?.join(sanitize_theme_id(id));
+    if sanitize_theme_id(id).is_empty() || !dir.join("theme.css").is_file() {
+        return Err("there is no such theme".into());
+    }
+    // Only what a theme consists of, whatever else is in the folder.
+    for file in ["theme.css", "config.revo"] {
+        std::fs::remove_file(dir.join(file))
+            .map_err(|error| format!("the theme cannot be removed: {error}"))?;
+    }
+    let _ = std::fs::remove_dir(&dir);
+    Ok(format!("theme removed: {id}"))
+}
+
 #[cfg(test)]
 #[test]
 fn a_theme_that_expands_without_end_is_refused() {

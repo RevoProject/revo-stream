@@ -1,0 +1,28 @@
+:root {
+  color-scheme: light;
+
+  /* Obsidian-like light base */
+  --bg: #f7f5f2;
+  --surface: #ffffff;
+  --surface-2: #f1efec;
+  --surface-3: #e8e5e2;
+
+  --border: #d5d0ca;
+  --border-strong: #bdb6ae;
+
+  --text: #2f2a24;
+  --text-muted: #6f675e;
+
+  /* Obsidian-like accent in light mode */
+  --accent: #7c6ee6;
+  --accent-strong: #5e52c7;
+
+  --success: #2f8f63;
+  --danger: #c44f4f;
+  --warning: #b9832f;
+
+  /* Revo extensions */
+  --icon-color: #2f2a24;
+  --scene-active-text: #1f1b16;
+  --preview-bg: #000000;
+}

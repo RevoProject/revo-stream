@@ -1,0 +1,19 @@
+:root {
+  color-scheme: light;
+  --bg: #bfbfbf;
+  --surface: #d4d0c8;
+  --surface-2: #c6c1b8;
+  --surface-3: #e3e0d7;
+  --border: #7f7f7f;
+  --border-strong: #4f4f4f;
+  --text: #111111;
+  --text-muted: #3c3c3c;
+  --accent: #0a246a;
+  --accent-strong: #001b52;
+  --success: #1f7a1f;
+  --danger: #9f1f1f;
+  --warning: #b26a00;
+  --scene-active-text: #101010;
+  --preview-bg: #000000;
+  --revo-disable-rounded: 1;
+}

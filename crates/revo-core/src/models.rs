@@ -51,6 +51,16 @@ pub struct SceneInfo {
     pub locked: bool,
 }
 
+/// An installed theme.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemePackage {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub css: String,
+}
+
 #[derive(Serialize)]
 pub struct ThemeInfo {
     pub id: String,

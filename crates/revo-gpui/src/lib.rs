@@ -5,6 +5,7 @@ pub mod components;
 pub mod history;
 pub mod services;
 pub mod theme;
+pub mod themes;
 pub mod windows;
 
 pub use actions::{AuxiliaryWindowKind, ComponentEvent, ModalEvent};

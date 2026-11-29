@@ -153,6 +153,11 @@ pub enum BackendCommand {
     ImportObsSceneCollection {
         path: String,
     },
+    /// Installs a `.revotheme` file.
+    ImportTheme {
+        path: String,
+    },
+    RemoveTheme(String),
     /// Extract the default theme under `<root_dir>/themes/default_local`
     /// (revo-backend `settings::themes::themes_extract_default`, plan §4.2).
     ExtractDefaultTheme {
@@ -365,6 +370,11 @@ pub struct BackendSnapshot {
     pub muted_sources: Vec<String>,
     pub volume_locked_sources: Vec<String>,
     pub transition_kind: Option<String>,
+    #[serde(default)]
+    pub themes: Vec<crate::models::ThemePackage>,
+    /// How many themes were imported, and the id of the last one.
+    #[serde(default)]
+    pub imported_theme: (u32, String),
     pub transition_duration_ms: u32,
     #[serde(default)]
     pub transition_params: std::collections::BTreeMap<String, String>,
@@ -421,6 +431,8 @@ impl Default for BackendSnapshot {
             muted_sources: Vec::new(),
             volume_locked_sources: Vec::new(),
             transition_kind: Some("fade".into()),
+            themes: Vec::new(),
+            imported_theme: Default::default(),
             transition_duration_ms: 300,
             transition_params: Default::default(),
             source_transforms: Vec::new(),

@@ -80,6 +80,11 @@ pub enum SettingsEvent {
     ExtractDefaultTheme {
         root_dir: String,
     },
+    /// Install the `.revotheme` file at this path.
+    ImportTheme {
+        path: String,
+    },
+    RemoveTheme(String),
     /// Export the active OBS profile to the given file path (plan §11.2).
     ExportProfile {
         path: String,

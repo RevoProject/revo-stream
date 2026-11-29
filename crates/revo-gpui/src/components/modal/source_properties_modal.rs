@@ -2109,7 +2109,7 @@ impl SourcePropertiesModal {
                             .py_1()
                             .rounded_md()
                             .bg(self.theme.accent)
-                            .text_color(self.theme.text_strong)
+                            .text_color(self.theme.on_accent)
                             .text_size(px(11.2))
                             .child("Add")
                             .on_click(cx.listener(|this, _, _, cx| {

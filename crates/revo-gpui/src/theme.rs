@@ -41,6 +41,8 @@ pub struct RevoTheme {
     /// Keyboard focus indicator (plan §10): accent normally, white when
     /// "stronger keyboard focus indicators" is enabled.
     pub focus_ring: Rgba,
+    /// Text on accent, danger, and success backgrounds.
+    pub on_accent: Rgba,
 }
 
 /// Settings > Accessibility options (plan §10). Stored as strings in the
@@ -268,6 +270,15 @@ impl RevoTheme {
         }
     }
 
+    /// Text on a colored background: the ordinary one where it can be read.
+    pub fn text_on(&self, background: Rgba) -> Rgba {
+        let contrast = |text| contrast_ratio(text, background).unwrap_or(0.);
+        match contrast(self.on_accent) > contrast(self.text) + 1. {
+            true => self.on_accent,
+            false => self.text,
+        }
+    }
+
     pub fn classic() -> Self {
         Self {
             background: rgb(0x0f1115),
@@ -298,6 +309,7 @@ impl RevoTheme {
             warning: rgb(0xf59e0b),
             overlay: rgba(0x000000cc),
             focus_ring: rgb(0x5b7cfa),
+            on_accent: rgb(0xffffff),
         }
     }
 
@@ -338,6 +350,7 @@ impl RevoTheme {
             warning: rgb(0xffcf6b),
             overlay: rgba(0x000000d0),
             focus_ring: rgb(0xffffff),
+            on_accent: rgb(0xffffff),
         }
     }
 
@@ -405,6 +418,7 @@ impl RevoTheme {
             warning: rgb(0xf0ac50),
             overlay: rgba(0x000000cc),
             focus_ring: rgb(0x285cfc),
+            on_accent: rgb(0xf4f7fc),
         }
     }
 }

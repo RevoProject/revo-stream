@@ -50,7 +50,7 @@ use crate::{
         quick_modal::{QuickActionEvent, QuickActionModal},
         scroll_area::ScrollArea,
     },
-    theme::{RevoTheme, ThemeKind},
+    theme::RevoTheme,
     windows::{
         debug_console::DebugConsoleWindow, interact::InteractWindow, preview::PreviewWindow,
     },
@@ -686,10 +686,12 @@ struct PreviewContainerSizes {
 /// (plan §24).
 pub const OFFICIAL_WEBSITE_URL: &str = "https://github.com/revoproject/revo-stream";
 
-/// Why a stream or recording is not running.
+/// Something that went wrong and cannot be missed.
 #[derive(Clone, Debug, PartialEq)]
 struct OutputError {
-    stream: bool,
+    title: &'static str,
+    /// The output whose settings are to blame, `true` for the stream.
+    stream: Option<bool>,
     reason: String,
 }
 
@@ -780,6 +782,8 @@ pub struct Workspace {
     tray: Option<crate::services::tray::Tray>,
     /// Whether the tray was asked for, also when there is none.
     tray_wanted: bool,
+    /// Whether the theme has no rounded corners.
+    square_corners: bool,
     /// Shown in a dialog until it is closed.
     output_errors: Vec<OutputError>,
     shortcuts: Vec<crate::services::hotkeys::Binding>,
@@ -1216,6 +1220,7 @@ impl Workspace {
             settings_place: None,
             tray: None,
             tray_wanted: false,
+            square_corners: false,
             output_errors: Vec::new(),
             shortcuts: Vec::new(),
             hotkeys_watch: 0,
@@ -1401,7 +1406,14 @@ impl Workspace {
                     cx.notify();
                 }
                 modal.set_select_options(snapshot.select_options.clone(), cx);
+                if modal.themes != snapshot.themes {
+                    modal.themes = snapshot.themes.clone();
+                    cx.notify();
+                }
             });
+        }
+        if !first && snapshot.imported_theme.0 > self.last_snapshot.imported_theme.0 {
+            self.theme_installed(&snapshot.imported_theme.1, &snapshot, cx);
         }
         self.warm_source_settings(&snapshot, cx);
         self.resolve_pending_source(&snapshot, cx);
@@ -1783,7 +1795,7 @@ impl Workspace {
             .get("interface_style")
             .and_then(|v| v.as_str())
             .unwrap_or("future");
-        let wants_classic = style.eq_ignore_ascii_case("classic");
+        let look = crate::themes::look(style, &snapshot.themes);
         // Plan §10: accessibility flags live in the same profile document and
         // must re-apply when only they change, so the cache key includes them.
         let a11y = crate::theme::Accessibility {
@@ -1803,20 +1815,15 @@ impl Workspace {
                 profile.get("a11y_ui_scale").and_then(|v| v.as_str()),
             ),
         };
-        let key = format!("{style}|{a11y:?}");
+        let key = format!("{style}|{look:?}|{a11y:?}");
         if self.applied_theme_style.as_deref() == Some(key.as_str()) {
             return;
         }
         self.applied_theme_style = Some(key);
         self.state.accessibility = a11y;
         self.ui_font = a11y.font_family.resolve(&cx.text_system().all_font_names());
-        let kind = if wants_classic {
-            ThemeKind::RevoClassic
-        } else {
-            ThemeKind::RevoFuture
-        };
-        let base = RevoTheme::for_kind(kind);
-        self.apply_theme_to_views(base.with_accessibility(kind, a11y), cx);
+        self.square_corners = look.square;
+        self.apply_theme_to_views(look.theme.with_accessibility(look.kind, a11y), cx);
     }
 
     /// Re-seeds the shared palette on every view that renders with it
@@ -2032,6 +2039,34 @@ impl Workspace {
         }
     }
 
+    /// Selects a theme that was just installed: in Settings where they are
+    /// open, otherwise at once.
+    fn theme_installed(
+        &mut self,
+        id: &str,
+        snapshot: &BackendSnapshot,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |modal, cx| {
+                modal.theme_installed(id);
+                cx.notify();
+            });
+            return;
+        }
+        let Some(mut settings) = snapshot.settings.clone() else {
+            return;
+        };
+        let mut profile = settings
+            .ui_profile
+            .take()
+            .filter(|profile| profile.is_object())
+            .unwrap_or_else(|| serde_json::json!({}));
+        profile["interface_style"] = format!("{}{id}", crate::themes::STYLE_PREFIX).into();
+        settings.ui_profile = Some(profile);
+        self.dispatch([BackendCommand::SaveSettings { settings }], cx);
+    }
+
     /// Shows why a recording or stream did not start. The button that was
     /// pressed is the reason to look at it, so the status line is not enough.
     fn report_output_error(
@@ -2040,20 +2075,32 @@ impl Workspace {
         error: &BackendError,
         cx: &mut Context<'_, Self>,
     ) {
-        let stream = match command {
-            BackendCommand::StartStreaming => true,
-            BackendCommand::StartRecording => false,
+        let title = match command {
+            BackendCommand::StartStreaming => "Streaming failed",
+            BackendCommand::StartRecording => "Recording failed",
+            BackendCommand::ImportTheme { .. } => "The theme was not installed",
+            BackendCommand::RemoveTheme(_) => "The theme was not removed",
             _ => return,
         };
         let reason = match error {
             BackendError::Runtime(message) => message.clone(),
             other => other.to_string(),
         };
-        self.output_errors.push(OutputError { stream, reason });
+        let stream = match command {
+            BackendCommand::StartStreaming => Some(true),
+            BackendCommand::StartRecording => Some(false),
+            _ => None,
+        };
+        self.output_errors.push(OutputError {
+            title,
+            stream,
+            reason,
+        });
         self.header.update(cx, |header, cx| {
             match stream {
-                true => header.state.streaming = false,
-                false => header.state.recording = false,
+                Some(true) => header.state.streaming = false,
+                Some(false) => header.state.recording = false,
+                None => {}
             }
             cx.notify();
         });
@@ -2080,7 +2127,14 @@ impl Workspace {
         for (stream, failed, state) in outputs {
             if let (true, OutputState::Failed(reason)) = (failed, state) {
                 let reason = reason.clone();
-                self.output_errors.push(OutputError { stream, reason });
+                self.output_errors.push(OutputError {
+                    title: match stream {
+                        true => "Streaming failed",
+                        false => "Recording failed",
+                    },
+                    stream: Some(stream),
+                    reason,
+                });
             }
         }
     }
@@ -2103,10 +2157,7 @@ impl Workspace {
         let stream = last.stream;
         let mut body = div().flex().flex_col().gap_3();
         for error in &self.output_errors {
-            let title = match error.stream {
-                true => "Streaming failed",
-                false => "Recording failed",
-            };
+            let title = error.title;
             body = body.child(
                 div()
                     .flex()
@@ -2130,7 +2181,7 @@ impl Workspace {
             );
         }
         // Another dialog may hold unsaved work.
-        let settings = self.state.active_modal == ActiveModal::None;
+        let settings = stream.filter(|_| self.state.active_modal == ActiveModal::None);
         let close = action_button(
             "output-error-close",
             "Close",
@@ -2148,7 +2199,7 @@ impl Workspace {
             .justify_end()
             .gap_2()
             .p_3()
-            .children(settings.then(|| {
+            .children(settings.map(|stream| {
                 action_button(
                     "output-error-settings",
                     "Open settings",
@@ -3138,6 +3189,13 @@ impl Workspace {
                     this.state.status = format!("Backend error: {error}");
                 }
             }
+            SettingsEvent::ImportTheme { path } => {
+                let path = path.clone();
+                this.dispatch([BackendCommand::ImportTheme { path }], cx);
+            }
+            SettingsEvent::RemoveTheme(id) => {
+                this.dispatch([BackendCommand::RemoveTheme(id.clone())], cx);
+            }
             SettingsEvent::ExtractDefaultTheme { root_dir } => {
                 if let Err(error) = this
                     .backend
@@ -3175,6 +3233,8 @@ impl Workspace {
             }
         });
         self._subscriptions.push(subscription);
+        let themes = self.last_snapshot.themes.clone();
+        entity.update(cx, |modal, _| modal.themes = themes);
         self.settings_modal = Some(entity);
     }
 
@@ -4856,7 +4916,7 @@ impl Workspace {
                             .py_2()
                             .rounded_md()
                             .bg(self.theme.accent)
-                            .text_color(self.theme.text_strong)
+                            .text_color(self.theme.on_accent)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.close_active_modal(cx);
                             }))
@@ -4933,7 +4993,7 @@ impl Workspace {
             self.theme.surface_active
         };
         let text = if primary {
-            self.theme.text_strong
+            self.theme.on_accent
         } else {
             self.theme.text
         };
@@ -5304,11 +5364,15 @@ const PREVIEW_COLUMN_LABEL_RESERVE_PX: f32 = 20.;
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let ui_scale = self.state.accessibility.ui_scale;
-        if window.ui_scale() != ui_scale {
+        let square = self.square_corners;
+        if window.ui_scale() != ui_scale || window.square_corners() != square {
             // Not while drawing; also for the other windows.
             cx.defer(move |cx| {
                 for handle in cx.windows() {
-                    let _ = handle.update(cx, |_, window, cx| window.set_ui_scale(ui_scale, cx));
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.set_square_corners(square);
+                        window.set_ui_scale(ui_scale, cx);
+                    });
                 }
             });
         }
@@ -5719,7 +5783,7 @@ impl Render for Workspace {
                                 .py_2()
                                 .rounded_md()
                                 .bg(theme.accent)
-                                .text_color(theme.text_strong)
+                                .text_color(theme.on_accent)
                                 .hover(|style| style.bg(theme.accent_hover))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.accept_pending_confirm(cx);

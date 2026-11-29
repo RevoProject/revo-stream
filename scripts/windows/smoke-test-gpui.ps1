@@ -116,7 +116,7 @@ try {
     $stream = $client.GetStream()
     $stream.ReadTimeout = 20000
 
-    Write-Frame $stream ('{"version":7,"token":"' + $env:REVO_ENGINE_TOKEN + '"}')
+    Write-Frame $stream ('{"version":8,"token":"' + $env:REVO_ENGINE_TOKEN + '"}')
     $welcome = Read-Frame $stream
     if ($welcome -notmatch '"Accepted"') { throw "engine refused the handshake: $welcome" }
     Write-Host "  handshake accepted"

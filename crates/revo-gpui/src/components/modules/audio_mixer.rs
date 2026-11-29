@@ -497,7 +497,7 @@ impl Render for AudioMixerPanel {
                                             self.theme.surface_active
                                         })
                                         .text_color(if percent_active {
-                                            self.theme.text_strong
+                                            self.theme.on_accent
                                         } else {
                                             self.theme.text
                                         })
@@ -529,7 +529,7 @@ impl Render for AudioMixerPanel {
                                         .text_color(if percent_active {
                                             self.theme.text
                                         } else {
-                                            self.theme.text_strong
+                                            self.theme.on_accent
                                         })
                                         .child("dB")
                                         .on_click(cx.listener({

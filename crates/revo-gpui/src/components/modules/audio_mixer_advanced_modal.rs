@@ -312,11 +312,7 @@ impl Render for AudioMixerAdvancedModal {
                     } else {
                         theme.surface_active
                     })
-                    .text_color(if active {
-                        theme.text_strong
-                    } else {
-                        theme.text
-                    })
+                    .text_color(if active { theme.on_accent } else { theme.text })
                     .child(format!("Track {track}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_track(track);
@@ -378,7 +374,7 @@ impl Render for AudioMixerAdvancedModal {
                     .py_2()
                     .rounded_md()
                     .bg(theme.accent)
-                    .text_color(theme.text_strong)
+                    .text_color(theme.on_accent)
                     .child(if self.is_dirty() { "Confirm" } else { "Close" })
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(event) = this.confirm() {

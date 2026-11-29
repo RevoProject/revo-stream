@@ -89,8 +89,8 @@ pub fn action_button(
 ) -> gpui::Stateful<gpui::Div> {
     let (background, hover, text) = match kind {
         ButtonKind::Plain => (theme.surface_active, theme.surface_selected, theme.text),
-        ButtonKind::Primary => (theme.accent, theme.accent_hover, theme.text_strong),
-        ButtonKind::Danger => (theme.danger, theme.danger_hover, theme.text_strong),
+        ButtonKind::Primary => (theme.accent, theme.accent_hover, theme.on_accent),
+        ButtonKind::Danger => (theme.danger, theme.danger_hover, theme.on_accent),
     };
     div()
         .id(id)
@@ -142,7 +142,7 @@ pub fn switch(on: bool, theme: RevoTheme) -> gpui::Div {
         })
         .when(on, |track| track.justify_end())
         .child(div().w(px(12.)).h(px(12.)).rounded_full().bg(if on {
-            theme.text_strong
+            theme.on_accent
         } else {
             theme.text_muted
         }))

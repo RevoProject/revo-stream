@@ -841,6 +841,6 @@ fn outputs_that_do_not_start_show_an_error(cx: &mut TestAppContext) {
         w.report_output_error(&BackendCommand::StartStreaming, &refused, cx);
         assert_eq!(text(w), ["No streaming service is configured."]);
         assert!(!w.header.read(cx).state.streaming);
-        assert!(w.output_errors[0].stream);
+        assert_eq!(w.output_errors[0].stream, Some(true));
     });
 }

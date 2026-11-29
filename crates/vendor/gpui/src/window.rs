@@ -858,6 +858,8 @@ pub struct Window {
     scale_factor: f32,
     // RevoStream: see `set_ui_scale`.
     ui_scale: f32,
+    // RevoStream: see `set_square_corners`.
+    square_corners: bool,
     pub(crate) bounds_observers: SubscriberSet<(), AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SubscriberSet<(), AnyObserver>,
@@ -1247,6 +1249,7 @@ impl Window {
             capslock,
             scale_factor,
             ui_scale: 1.0,
+            square_corners: false,
             bounds_observers: SubscriberSet::new(),
             appearance,
             appearance_observers: SubscriberSet::new(),
@@ -1686,6 +1689,28 @@ impl Window {
         if ui_scale.is_finite() && ui_scale > 0.1 && ui_scale != self.ui_scale {
             self.ui_scale = ui_scale;
             self.bounds_changed(cx);
+        }
+    }
+
+    /// RevoStream: draws every rounded corner square.
+    pub fn set_square_corners(&mut self, square: bool) {
+        if square != self.square_corners {
+            self.square_corners = square;
+            self.refresh();
+        }
+    }
+
+    /// RevoStream: see [`Self::set_square_corners`].
+    pub fn square_corners(&self) -> bool {
+        self.square_corners
+    }
+
+    /// RevoStream: see [`Self::set_square_corners`].
+    fn corner_radii(&self, radii: Corners<Pixels>) -> Corners<Pixels> {
+        if self.square_corners {
+            Corners::default()
+        } else {
+            radii
         }
     }
 
@@ -2866,7 +2891,7 @@ impl Window {
                 blur_radius: shadow.blur_radius.scale(scale_factor),
                 bounds: shadow_bounds.scale(scale_factor),
                 content_mask: content_mask.scale(scale_factor),
-                corner_radii: corner_radii.scale(scale_factor),
+                corner_radii: self.corner_radii(corner_radii).scale(scale_factor),
                 color: shadow.color.opacity(opacity),
             });
         }
@@ -2893,7 +2918,7 @@ impl Window {
             content_mask: content_mask.scale(scale_factor),
             background: quad.background.opacity(opacity),
             border_color: quad.border_color.opacity(opacity),
-            corner_radii: quad.corner_radii.scale(scale_factor),
+            corner_radii: self.corner_radii(quad.corner_radii).scale(scale_factor),
             border_widths: quad.border_widths.scale(scale_factor),
             border_style: quad.border_style,
         });
@@ -3201,7 +3226,7 @@ impl Window {
             })?
             .expect("Callback above only returns Some");
         let content_mask = self.content_mask().scale(scale_factor);
-        let corner_radii = corner_radii.scale(scale_factor);
+        let corner_radii = self.corner_radii(corner_radii).scale(scale_factor);
         let opacity = self.element_opacity();
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {

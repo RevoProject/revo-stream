@@ -1,0 +1,16 @@
+:root {
+  color-scheme: dark;
+  --bg: #131417;
+  --surface: #1b1d23;
+  --surface-2: #23262e;
+  --surface-3: #2a2e38;
+  --border: #313543;
+  --border-strong: #4a4f61;
+  --text: #edf1f7;
+  --text-muted: #a6afc0;
+  --accent: #64d2ff;
+  --accent-strong: #0a84ff;
+  --success: #32d74b;
+  --danger: #ff6961;
+  --warning: #ffd60a;
+}

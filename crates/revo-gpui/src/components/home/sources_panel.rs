@@ -402,7 +402,7 @@ impl Render for SourcesPanel {
                             .justify_center()
                             .bg(self.theme.accent)
                             .child(crate::components::icon::icon(
-                                self.theme.text_strong,
+                                self.theme.on_accent,
                                 "pencil",
                                 13.,
                             ))
@@ -453,10 +453,11 @@ impl Render for SourcesPanel {
                             .rounded_md()
                             .bg(self.theme.accent)
                             .child(crate::components::icon::icon(
-                                self.theme.text_strong,
+                                self.theme.on_accent,
                                 "plus",
                                 12.,
                             ))
+                            .text_color(self.theme.text_on(self.theme.accent))
                             .child("Add source")
                             .on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::AddSource)),

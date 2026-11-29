@@ -128,6 +128,9 @@ pub struct ObsBackendRuntime {
     active_plugin_profile: Option<String>,
     /// What snapshots report from disk and from the module list.
     catalog: RefCell<Option<(Instant, Catalog)>>,
+    /// Installed themes, once read.
+    themes: RefCell<Option<Vec<revo_core::models::ThemePackage>>>,
+    imported_theme: (u32, String),
     obs_was_stopped: bool,
     /// Whether the recording was started by the stream and ends with it.
     recording_follows_stream: bool,
@@ -297,6 +300,8 @@ impl ObsBackendRuntime {
                 crate::settings::plugins_profiles::plugin_profile_active_name_internal().ok(),
             select_options: None,
             catalog: RefCell::new(None),
+            themes: RefCell::new(None),
+            imported_theme: Default::default(),
             obs_was_stopped: false,
             recording_follows_stream: false,
             started: Instant::now(),
@@ -545,6 +550,12 @@ impl BackendRuntime for ObsBackendRuntime {
             muted_sources: having(|flags| flags.muted),
             volume_locked_sources: having(|flags| flags.volume_locked),
             transition_kind: Some(runtime.program_transition_kind.clone()),
+            themes: self
+                .themes
+                .borrow_mut()
+                .get_or_insert_with(crate::settings::themes::installed_themes)
+                .clone(),
+            imported_theme: self.imported_theme.clone(),
             transition_duration_ms: runtime.program_transition_duration_ms,
             transition_params: runtime.program_transition_params.clone(),
             source_transforms,
@@ -889,6 +900,16 @@ impl ObsBackendRuntime {
                 let json = crate::utils::fs::read_limited(std::path::Path::new(&path))
                     .map_err(|e| format!("failed to read '{path}': {e}"))?;
                 crate::scenes::collection_io::import_scene_collection(&mut self.runtime, json)
+            }
+            BackendCommand::ImportTheme { path } => {
+                let id = crate::settings::themes::import_theme_file(std::path::Path::new(&path))?;
+                *self.themes.borrow_mut() = None;
+                self.imported_theme = (self.imported_theme.0.wrapping_add(1), id.clone());
+                Ok(format!("theme installed: {id}"))
+            }
+            BackendCommand::RemoveTheme(id) => {
+                *self.themes.borrow_mut() = None;
+                crate::settings::themes::remove_theme(&id)
             }
             BackendCommand::ExtractDefaultTheme { root_dir } => {
                 let root = if root_dir.trim().is_empty() {

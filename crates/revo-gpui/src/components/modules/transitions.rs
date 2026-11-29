@@ -440,7 +440,7 @@ impl TransitionsPanel {
                                     .rounded_sm()
                                     .bg(theme.success_active)
                                     .text_size(px(10.))
-                                    .text_color(theme.text_strong)
+                                    .text_color(theme.on_accent)
                                     .child("In use")
                             })),
                     )
