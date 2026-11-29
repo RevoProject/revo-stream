@@ -465,10 +465,12 @@ pub fn render_caret_value(
                 .absolute()
                 // The box around it has padded both already.
                 .left(px(caret_x))
-                .top(px(0.))
-                .w(px(1.))
-                .h(px(font_size_px + 2.))
-                .bg(accent),
+                // In the middle of the line, which is taller than its letters.
+                .top_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .child(gpui::div().w(px(1.)).h(px(font_size_px + 2.)).bg(accent)),
         )
         .into_any_element()
 }
