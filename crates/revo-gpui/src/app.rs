@@ -752,6 +752,9 @@ pub struct Workspace {
     refresh_queued: bool,
     #[cfg(feature = "obs-backend")]
     frame_retirement: crate::components::frame_retirement::FrameRetirement,
+    /// Whether GPUI found no usable GPU.
+    #[cfg(feature = "obs-backend")]
+    software_rendering: bool,
     /// Display scale measured on the last render.
     #[cfg(feature = "obs-backend")]
     preview_scale: f32,
@@ -1172,6 +1175,8 @@ impl Workspace {
             refresh_queued: false,
             #[cfg(feature = "obs-backend")]
             frame_retirement: Default::default(),
+            #[cfg(feature = "obs-backend")]
+            software_rendering: false,
             #[cfg(feature = "obs-backend")]
             preview_scale: 1.0,
             #[cfg(feature = "obs-backend")]
@@ -1752,6 +1757,20 @@ impl Workspace {
     }
 
     #[cfg(feature = "obs-backend")]
+    fn preview_interval_ms(&self) -> u32 {
+        // The planner shows the picture itself.
+        let covered = !matches!(
+            self.state.active_modal,
+            ActiveModal::None | ActiveModal::GraphicPlanner
+        );
+        crate::services::preview_interval_ms(
+            self.preview_quality(),
+            self.software_rendering,
+            covered,
+        )
+    }
+
+    #[cfg(feature = "obs-backend")]
     fn preview_quality(&self) -> Option<&str> {
         self.state
             .settings
@@ -1766,7 +1785,7 @@ impl Workspace {
     /// Terminates by failing `weak.update` once the Workspace entity drops.
     fn spawn_preview_loop(&mut self, cx: &mut Context<'_, Self>) {
         let _backend = self.backend.clone();
-        let mut interval_ms = crate::services::preview_interval_ms(None);
+        let mut interval_ms = crate::services::preview_interval_ms(None, false, false);
         let (mut next_thumbnail, mut next_filters) = (Instant::now(), Instant::now());
         cx.spawn(async move |workspace, cx| loop {
             cx.background_executor()
@@ -1784,7 +1803,7 @@ impl Workspace {
                         workspace.backend.clone(),
                         if studio { scene } else { None },
                         workspace.preview_request_size(studio),
-                        crate::services::preview_interval_ms(workspace.preview_quality()),
+                        workspace.preview_interval_ms(),
                     )
                 }) {
                     Ok(value) => value,
@@ -4602,6 +4621,16 @@ impl Render for Workspace {
         #[cfg(feature = "obs-backend")]
         {
             self.preview_scale = window.scale_factor();
+            if !self.software_rendering {
+                let specs = window.gpu_specs();
+                if let Some(specs) = specs.filter(|specs| specs.is_software_emulated) {
+                    eprintln!(
+                        "[ui] rendering on the CPU ({}): no GPU with VK_KHR_dynamic_rendering",
+                        specs.device_name
+                    );
+                    self.software_rendering = true;
+                }
+            }
             let shown = self.preview_frame.iter().chain(&self.studio_preview_frame);
             self.frame_retirement.rendered(shown, window);
         }

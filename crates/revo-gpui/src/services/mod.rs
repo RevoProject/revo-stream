@@ -31,14 +31,31 @@ pub fn preview_frame_image(
     ])))
 }
 
-/// Time between preview frames for a quality setting, in milliseconds.
-pub fn preview_interval_ms(quality: Option<&str>) -> u32 {
-    match quality {
+/// Time between preview frames, in milliseconds. `software` means there is no
+/// usable GPU: every redraw then costs the CPU the whole window, so the picture
+/// is shown less often, and hardly at all behind a dialog that covers it.
+pub fn preview_interval_ms(quality: Option<&str>, software: bool, covered: bool) -> u32 {
+    let interval = match quality {
         Some("very_low") => 150,
         Some("low") => 100,
         Some("high") => 33,
         _ => 66,
+    };
+    match (software, covered) {
+        (true, true) => 1000,
+        (true, false) => interval.max(200),
+        (false, true) => interval.max(100),
+        (false, false) => interval,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rendering_on_the_cpu_shows_fewer_frames() {
+    assert_eq!(preview_interval_ms(Some("high"), false, false), 33);
+    assert_eq!(preview_interval_ms(Some("high"), true, false), 200);
+    assert_eq!(preview_interval_ms(Some("high"), true, true), 1000);
+    assert_eq!(preview_interval_ms(None, false, true), 100);
 }
 
 /// Pixels to request for a preview shown in a `width` x `height` box (logical
