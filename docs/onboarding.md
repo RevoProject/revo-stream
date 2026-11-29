@@ -4,7 +4,7 @@ This document helps a new contributor go from "clone the repo" to "run and under
 
 ## 1. What this is
 RevoStream is a desktop streaming/recording application (scenes, sources, preview, audio, outputs).  
-The current branch (`feature/gpui-rewrite`) is a **migration** from Tauri/Svelte to native Rust + GPUI.
+RevoStream is native Rust + GPUI. It moved there from Tauri/Svelte, whose code is removed.
 
 ## 2. Two processes (most important)
 - `revo-gpui` — the UI (GPUI, no webview)
@@ -33,13 +33,13 @@ REVO_GPUI_OBS=1 bash scripts/nix/dev.sh
 ```bash
 bash scripts/core/verify.sh
 ```
-Runs: `git diff --check`, `cargo fmt --check`, tests for `revo-core`/`revo-gpui`, `cargo check`, and `src-tauri` metadata.
+Runs: `git diff --check`, `cargo fmt --check`, tests for `revo-core`/`revo-gpui`, and `cargo check`.
 
 ## 6. Where things live
 - `crates/revo-core/` — domain models, settings, IPC, transport, `BackendService`
 - `crates/revo-backend/` — libobs runtime, operations, IPC server, `revo-engine`
 - `crates/revo-gpui/` — UI (views, modals, windows, client services)
-- `src/`, `src-tauri/`, `static/` — legacy (frozen reference, not compiled; do not remove)
+- `packaging/` — icons and `Info.plist` for the packages
 
 ## 7. Mental model (basic flow)
 1. The GPUI view triggers an action.
@@ -50,7 +50,6 @@ Runs: `git diff --check`, `cargo fmt --check`, tests for `revo-core`/`revo-gpui`
 ## 8. Common pitfalls
 - Missing host packages (libobs) — see `docs/building.md`.
 - Wrong manifest path — each crate is built separately with `--manifest-path`.
-- Treating Tauri as the primary UI — it is legacy, not the main target.
 
 ## 9. How to start contributing
 - Read `CONTRIBUTING.md` and `AGENTS.md`.

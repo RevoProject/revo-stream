@@ -15,13 +15,12 @@ It can also connect to an already running engine through
 processes then need the same `REVO_ENGINE_TOKEN` (at least 32 characters).
 
 There is no root Cargo workspace. Build each crate by manifest path. Node.js,
-`pnpm`, WebKitGTK, and Tauri are **not** required for the GPUI application.
+`pnpm`, and WebKitGTK are **not** required.
 
 - [Linux (supported)](#linux-supported)
 - [NixOS](#nixos)
 - [Windows](#windows)
 - [macOS (beta)](#macos-beta)
-- [Legacy Tauri/Svelte path](#legacy-taurisvelte-path)
 - [OBS bootstrapper (if needed)](#obs-bootstrapper-if-needed)
 
 ## Linux (supported)
@@ -69,8 +68,7 @@ bash scripts/core/verify.sh
 ```
 
 This runs the whitespace check, `cargo fmt --check`, `revo-core` and
-`revo-gpui` tests, the GPUI `cargo check`, and the Tauri compatibility metadata
-check. It needs no GTK/WebKit/libobs host packages.
+`revo-gpui` tests, and the GPUI `cargo check`. It needs no GTK/WebKit/libobs host packages.
 
 ### Release artifacts
 
@@ -163,10 +161,9 @@ it a one-time token through stdin.
 
 - Rust toolchain (stable) with the MSVC target
 - Visual Studio 2022 Build Tools (MSVC C++ toolchain)
-- OBS runtime DLLs staged into `src-tauri/resources/revo-root`
+- OBS runtime DLLs staged into `build/revo-root`
 
-WebView2 and Node.js are **not** needed for the GPUI application; they belong to
-the legacy Tauri path.
+WebView2 and Node.js are **not** needed.
 
 ### Build and run
 
@@ -211,7 +208,7 @@ start the packaged engine, wait for its endpoint, and verify the boot snapshot.
 
 - Rust toolchain (stable) with the required Apple target
 - Xcode and Command Line Tools
-- OBS runtime staged into `src-tauri/resources/revo-root` (see
+- OBS runtime staged into `build/revo-root` (see
   `scripts/macos/populate-revo-root.sh`)
 
 ### Build and bundle
@@ -242,13 +239,6 @@ bash scripts/macos/smoke-test-gpui.sh /path/to/RevoStream.app
 The smoke test validates the bundle layout, `Info.plist`, and signature, then
 starts the bundled engine and checks its endpoint handshake. The UI itself is
 not started because CI runners have no GPU-backed window session.
-
-## Legacy Tauri/Svelte path
-
-The Tauri 2 + Svelte adapter is frozen. It stays in the repository as a readable
-behavior reference until the final cutover, is not compiled in CI, and may stop
-compiling. This is an intentional migration step that reduces the complexity of
-the code; see [ADR-009](adr/ADR-009-tauri-out-of-ci.md).
 
 ## OBS bootstrapper (if needed)
 

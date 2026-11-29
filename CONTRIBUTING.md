@@ -59,9 +59,8 @@ AI tools are allowed, but they do not lower the review bar.
 
 ## Development workflow
 
-The native GPUI application is the primary target. The legacy Tauri/Svelte path
-is a frozen reference that is not compiled any more; changes need not be mirrored
-there (see `docs/adr/ADR-009-tauri-out-of-ci.md`).
+The native GPUI application is the primary target. The old Tauri and
+Svelte code is removed (see `docs/adr/ADR-011-tauri-removed.md`).
 
 - `bash scripts/core/verify.sh` — standard gate for `revo-core` and `revo-gpui`.
 - `cargo test --manifest-path crates/revo-core/Cargo.toml`

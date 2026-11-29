@@ -1,7 +1,7 @@
 # ADR-009: The Tauri adapter is no longer compiled in CI
 
 ## Status
-Accepted. Step of the migration plan before the final cutover (Phase 8).
+Accepted, completed by ADR-011. Step of the migration plan before the final cutover (Phase 8).
 
 ## Context
 `src-tauri/` was kept compiling as the parity reference while features moved to

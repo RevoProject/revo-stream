@@ -1,14 +1,12 @@
 # Scripts
 
 The GPUI application (`revo-gpui` + `revo-engine`) is the primary build target.
-The legacy Tauri adapter has no scripts any more and is not compiled in CI
-([ADR-009](adr/ADR-009-tauri-out-of-ci.md)).
 
 ## Core validation (`scripts/core/`)
 
 - `verify.sh` — standard validation gate for the framework-neutral crates
   (`revo-core`, `revo-gpui`): whitespace check, `cargo fmt --check`, core and
-  GPUI tests, GPUI `cargo check`, and Tauri compatibility metadata. Requires no
+  GPUI tests, and GPUI `cargo check`. Requires no
   GTK/WebKit/libobs host packages. Run after every core slice:
   `bash scripts/core/verify.sh`
 
@@ -72,7 +70,7 @@ revo-gpui-<version>-linux-x64/
   (Debian/Ubuntu).
 - `build-obs.sh` — build the matching OBS runtime.
 - `prepare-runtime.sh [OBS_INSTALL]` — stage OBS libraries, plugins, and helper
-  dependencies into `src-tauri/resources/revo-root`.
+  dependencies into `build/revo-root`.
 - `package-gpui.sh [OBS_INSTALL]` — build the portable tree and emit
   `revo-gpui-<version>-linux-x64-portable.tar.gz` plus a self-extracting
   `.run` (when makeself is available).
@@ -98,7 +96,7 @@ cargo build --release --bin revo-engine --manifest-path crates/revo-backend/Carg
   feature for the CI build.
 - `verify-obs-runtime.ps1` — verify the bootstrapped OBS runtime.
 - `prepare-runtime.ps1` — stage OBS DLLs, plugins, and data into
-  `src-tauri/resources/revo-root`.
+  `build/revo-root`.
 - `verify-runtime.ps1` — verify the staged Windows runtime.
 - `package-gpui.ps1 [-SkipMsi]` — package the UI + engine + runtime into:
   - `revo-gpui-<version>-windows-x64.zip`
@@ -113,13 +111,12 @@ cargo build --release --bin revo-engine --manifest-path crates/revo-backend/Carg
 ## macOS packaging (`scripts/macos/`)
 
 - `populate-revo-root.sh` — stage the OBS runtime and RevoStream data into
-  `src-tauri/resources/revo-root` (requires `REVO_TARGET`, plus optional
+  `build/revo-root` (requires `REVO_TARGET`, plus optional
   `REVO_OBS_BUILD` / `REVO_OBS_INSTALL`).
 - `package-gpui-app.sh` — assemble `RevoStream.app` from the UI binary,
   `revo-engine`, and `Contents/Resources/resources/revo-root` (requires
   `REVO_TARGET` and `REVO_ARCH`; optional `REVO_ROOT_STAGED`). It writes to the
-  location the Tauri bundler used, so the shared post-processing scripts keep
-  working.
+  location the shared post-processing scripts look in.
 - `ensure-app-resources.sh`, `normalize-app-dylib-paths.sh`,
   `codesign-app.sh`, `verify-app.sh` — post-process the `.app`:
   bundle resources, rewrite dylib paths, sign, and verify it.

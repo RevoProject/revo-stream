@@ -20,3 +20,4 @@ Short notes about architectural decisions.
 - [ADR-008: Authenticated, correlated engine protocol (accepted)](ADR-008-engine-protocol-v2.md)
 - [ADR-009: The Tauri adapter is no longer compiled in CI (accepted)](ADR-009-tauri-out-of-ci.md)
 - [ADR-010: Template files (accepted)](ADR-010-templates.md)
+- [ADR-011: The Tauri adapter and the Svelte frontend are removed (accepted)](ADR-011-tauri-removed.md)

@@ -46,12 +46,8 @@ Dedicated engine process (revo-engine, libobs)
 - External engine: `--socket`/`--endpoint-file` + `REVO_ENGINE_TOKEN`
 - Every connection starts with a versioned handshake; see ADR-008.
 
-## Legacy (parity reference)
-`src-tauri/`, `src/`, `static/` remain until the final cutover.  
-They are a frozen reference that CI does not compile; see ADR-009.
-
 ## Key rules (from AGENTS.md)
-- Backend is independent of Tauri/GPUI.
+- Backend is independent of GPUI.
 - libobs only in `revo-engine`.
 - Preview/audio: bounded newest-wins, never block the UI.
 - One logical change per commit.

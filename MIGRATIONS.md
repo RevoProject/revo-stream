@@ -1,5 +1,8 @@
 # Tauri/Svelte to GPUI Migration Guide
 
+> The migration is complete: the Tauri adapter and the Svelte frontend are removed
+> ([ADR-011](docs/adr/ADR-011-tauri-removed.md)). This document is kept as history.
+
 ## Overview
 
 RevoStream is moving from a Tauri 2 application with a Svelte 5/SvelteKit

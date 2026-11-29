@@ -2,12 +2,12 @@
 
 ## Current State
 
-- Application version: `0.5.0-pre3` (`package.json`, `src-tauri/tauri.conf.json`,
-  and the four Rust manifests are in sync).
+- Application version: `0.5.0-pre3` (the three Rust
+  manifests are in sync).
 - Migration branch: `feature/gpui-rewrite`.
 - `revo-lib` is pinned to the revision
-  `66325a65d1e0a0db9a0f3eedc585af554f2440e3` in both `crates/revo-backend` and
-  `src-tauri`; keep the manifests and lockfiles in sync when bumping it.
+  `66325a65d1e0a0db9a0f3eedc585af554f2440e3` in `crates/revo-backend`; keep the
+  lockfiles in sync when bumping it.
   `libobs-rs` remains a transitive dependency whose commit is pinned by the
   lockfiles.
 - Primary application: `crates/revo-gpui/` — the native GPUI shell. It runs on
@@ -20,20 +20,16 @@
   browser interaction, logs, source/filter settings, fonts, and devices travel
   over `revo_core::ipc` using the platform transport in
   `revo_core::transport`.
-- Legacy compatibility target: `src-tauri/` is a frozen parity reference (Tauri
-  commands, `TauriObsPlatform`, webview auxiliary windows) without interactive
-  UI; `src/routes/+page.svelte` is a placeholder notice. Neither CI nor any
-  script compiles it (ADR-009).
+- The Tauri adapter and the Svelte frontend are removed (ADR-011). Read them in the
+  Git history when a question of old behavior comes up; do not bring them back.
 - Extracted backend: `crates/revo-backend/` owns `ObsRuntime`, `SceneState`,
   `ObsState`, preview stats, and the runtime/scenes/sources/settings/devices/
   logging/permissions/utils modules with zero Tauri dependencies. It also hosts
   the IPC server (`engine.rs`), the typed `ObsBackendRuntime` adapter
-  (`obs_service.rs`), and the standalone `revo-engine` binary. `src-tauri/`
-  is now a thin compatibility adapter: Tauri commands, `TauriObsPlatform`, and
-  the webview auxiliary-window UI. The real backend is already wired behind
-  `BackendService` for GPUI through `EngineClient`; remaining cutover blockers
-  are final Tauri/Svelte removal, macOS on-hardware verification,
-  installed-artifact validation, and the open browser and Windows/macOS tray decisions.
+  (`obs_service.rs`), and the standalone `revo-engine` binary. The real backend
+  is wired behind `BackendService` for GPUI through `EngineClient`; what is left is
+  macOS on-hardware verification, installed-artifact validation, and the open
+  browser and Windows/macOS tray decisions.
 - Extracted core slices: framework-neutral source, planner, media-option,
   settings, scene, theme, and plugin models and pure helpers in
   `crates/revo-core/`, consumed through path dependencies.
@@ -89,18 +85,11 @@
   the engine or UI side. The retained-frame freeze/stale fallback stores the raw
   frame behind an `Arc`, and the engine now publishes frames on that path too.
   Browser-interaction frames remain PNG data URIs (they come from a CDP
-  screencast, not libobs). The Tauri parity adapter keeps returning data URIs
-  and reuses the same capture/validation/publish phases.
-- Remaining cutover blockers: remove the Tauri/Svelte compatibility path,
-  verify the macOS libobs hooks on hardware, validate installed artifacts,
-  implement the accepted embedded browser-dock strategy (ADR-004), and decide
-  the tray strategy. The WebRTC/native video surface is retired at cutover
-  (ADR-005: libobs preview only). CI does not compile the Tauri adapter (ADR-009).
-- The migrated Svelte component families (`Home`, `Modal`, `QuickModal`,
-  `Modules`) and all auxiliary routes are removed. `src/routes/+page.svelte`
-  is a placeholder notice; the legacy Tauri adapter has no interactive UI.
-  The Tauri Rust backend remains as the behavioral parity reference for the
-  remaining cutover.
+  screencast, not libobs).
+- Remaining work: verify the macOS libobs hooks on hardware, validate installed
+  artifacts, implement the accepted embedded browser-dock strategy (ADR-004), and
+  decide the tray strategy on Windows and macOS. The WebRTC/native video surface is
+  retired (ADR-005: libobs preview only).
 - Target application: a native Rust GPUI UI process plus the dedicated
   `revo-engine` libobs process, with no webview and no JavaScript/Rust IPC
   boundary. The engine boundary is typed Rust IPC by design.
@@ -110,12 +99,6 @@
 - Supported production platforms are Linux and Windows (working as of
   `0.5.0-pre3`). macOS is in beta. All three have active
   release/runtime tooling.
-
-The GPUI application has not replaced the Tauri application yet. The Tauri/Svelte
-path is frozen: it is read as the parity reference, need not compile, and changes
-in `crates/` need not be mirrored there (ADR-009). Do not remove frontend files, Tauri
-configuration, packaging code, or compatibility adapters merely because they
-are absent from the final architecture.
 
 - `crates/vendor/gpui` is GPUI 0.2.2 with three small changes (no extra presents
   on software renderers, run-time UI scale, square corners); see its `REVOSTREAM.md` before touching
@@ -162,20 +145,13 @@ are absent from the final architecture.
 
 ## Repository Layout
 
-- `src/`: legacy Svelte entry points and remaining parity components.
-- `static/`: legacy semantic theme and component CSS retained as the visual
-  source of truth during migration.
 - `crates/revo-core/`: framework-neutral Rust domain models, settings, planner,
   plugins, typed IPC/transport, and the bounded `BackendService` worker.
 - `crates/revo-backend/`: framework-neutral libobs backend, IPC server,
   `ObsBackendRuntime`, and the `revo-engine` binary.
 - `crates/revo-gpui/`: primary native GPUI application and engine client.
-- `src-tauri/src/`: legacy Tauri compatibility adapter — commands,
-  `TauriObsPlatform`, and webview auxiliary windows.
-- `src-tauri/Cargo.toml`: legacy compatibility manifest; not the primary
-  application manifest. Tauri dependencies remain until final cutover.
-- `src-tauri/resources/revo-root/`: generated/staged OBS runtime resources;
-  ignored by Git.
+- `packaging/`: icons and `Info.plist` for the packages.
+- `build/`: generated/staged OBS runtime and macOS bundle; ignored by Git.
 - There is no root Cargo workspace manifest yet: each crate has its own
   manifest and lockfile, and commands build/test them by manifest path.
 - `scripts/linux/`, `scripts/macos/`, `scripts/windows/`: platform runtime,
@@ -183,11 +159,9 @@ are absent from the final architecture.
 - `scripts/nix/`: Nix development, build, run, repair, and packaging scripts.
 - `MIGRATIONS.md`: authoritative migration architecture, dependency mapping,
   phases, visual targets, risks, and test strategy.
-- `docs/building.md`: GPUI-first platform build instructions, with the legacy
-  Tauri/Svelte path documented separately at the end.
+- `docs/building.md`: GPUI-first platform build instructions.
 - `docs/scripts.md`: GPUI-first script reference (core gate, NixOS, Linux,
-  Windows, macOS, release workflow) plus a separate legacy Tauri script list;
-  verify entries against the filesystem before relying on them because
+  Windows, macOS, release workflow); verify entries against the filesystem before relying on them because
   migration cleanup may make it stale.
 - `CONTRIBUTING.md`: contributor policy for licensing, closed-source code,
   AI-assisted contributions, validation, and pull requests.
@@ -195,9 +169,6 @@ are absent from the final architecture.
   the release/diagnostic workflows.
 
 ## Development Commands
-
-The native GPUI application is the primary target. The legacy Tauri/Svelte
-path has no commands any more.
 
 ### Native GPUI
 
@@ -224,10 +195,6 @@ path has no commands any more.
 - `REVO_ENGINE_SOCK=<endpoint>`: connect to an externally started engine
   (`unix:<path>` or `tcp:127.0.0.1:<port>`) instead of spawning one; both
   processes need the same `REVO_ENGINE_TOKEN` (32+ characters).
-
-### Legacy Tauri/Svelte compatibility
-
-Frozen and not compiled; there are no commands for it (ADR-009).
 
 ### NixOS
 
@@ -273,12 +240,10 @@ Frozen and not compiled; there are no commands for it (ADR-009).
   ZIP, and smoke-test Windows packages.
 - `.github/workflows/release.yml`: current cross-platform release pipeline.
 
-Do not assume Tauri bundle paths or WebKit dependencies apply to the GPUI
-packages: the GPUI pipeline stages the runtime itself (`revo-root` next to the
+The GPUI pipeline stages the runtime itself (`revo-root` next to the
 binary on Linux, `Contents/Resources/resources/revo-root` inside the macOS
 `.app`) and resolves it through `revo_backend::settings::core::resolve_root_dir`
-plus `revo_backend::utils::fs::init_standalone_app_paths`, not through the Tauri
-resource directory.
+plus `revo_backend::utils::fs::init_standalone_app_paths`.
 
 ## Validation Rules
 
@@ -295,7 +260,7 @@ resource directory.
   transitions. Semantic colors must match exactly; major layout metrics should
   remain within the documented `2px` tolerance.
 - Validate installed release artifacts, not only development builds, before
-  removing any Tauri packaging or runtime dependency.
+  removing a packaging or runtime dependency.
 - Keep the `README.md` migration checklist and this guide's Current State
   section synchronized when a migration checkpoint lands or the application
   version changes.
