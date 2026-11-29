@@ -4261,14 +4261,15 @@ impl Workspace {
                         .child(interaction_button),
                 ),
             )
-            .child(
+            // Which command ran is for developers.
+            .children(cfg!(debug_assertions).then(|| {
                 div()
                     .flex_none()
                     .truncate()
                     .text_size(px(12.))
                     .text_color(self.theme.text_muted)
-                    .child(self.state.status.clone()),
-            )
+                    .child(self.state.status.clone())
+            }))
     }
 
     /// One `.tool-list` button: icon, two-line label with description, and a
