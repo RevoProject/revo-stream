@@ -255,7 +255,7 @@ pub fn start_with_platform(
     let saved_settings = crate::settings::core::settings_get()
         .unwrap_or_else(|_| revo_core::settings::default_settings());
     let video_config = crate::settings::output_config::VideoConfig::from_settings(&saved_settings);
-    let sample_rate = crate::settings::output_config::sample_rate(&saved_settings);
+    let audio_config = crate::settings::output_config::AudioConfig::from_settings(&saved_settings);
     let mut obs_vst_enabled = false;
     let mut built_in_browser_enabled = false;
     if let Ok(settings) = crate::settings::core::settings_get() {
@@ -543,7 +543,7 @@ pub fn start_with_platform(
                 .map(|c| c.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         );
-        if !reset_video_audio(&video_config, sample_rate) {
+        if !reset_video_audio(&video_config, &audio_config) {
             // obs_startup already created the core, so retrying without a
             // teardown would hit "Tried to call obs_startup more than once".
             eprintln!("[init] reset_video_audio failed, releasing obs core");
@@ -785,6 +785,7 @@ pub fn shutdown_with_platform(
     cleanup_scene(runtime);
     crate::sources::browser::shutdown_all();
     crate::devices::levels::cleanup_audio_volmeters();
+    super::global_audio::release(runtime);
     unsafe {
         if !runtime.transition_source.is_null() {
             revo_lib::obs::obs_source_release(runtime.transition_source);
@@ -914,7 +915,7 @@ pub fn cleanup_scene(runtime: &mut crate::ObsRuntime) {
 
 pub fn reset_video_audio(
     config: &crate::settings::output_config::VideoConfig,
-    sample_rate: u32,
+    audio: &crate::settings::output_config::AudioConfig,
 ) -> bool {
     unsafe {
         let mut ovi = super::helpers::video_info(config);
@@ -940,10 +941,15 @@ pub fn reset_video_audio(
             return false;
         }
 
-        let mut oai: revo_lib::obs::obs_audio_info = std::mem::zeroed();
-        oai.samples_per_sec = sample_rate;
-        oai.speakers = revo_lib::obs::speaker_layout_SPEAKERS_STEREO;
-        revo_lib::obs::obs_reset_audio(&oai as *const _)
+        let mut oai: revo_lib::obs::obs_audio_info2 = std::mem::zeroed();
+        oai.samples_per_sec = audio.sample_rate;
+        oai.speakers = audio.speakers;
+        if audio.low_latency {
+            // As OBS' own low latency mode.
+            oai.max_buffering_ms = 20;
+            oai.fixed_buffering = true;
+        }
+        revo_lib::obs::obs_reset_audio2(&oai)
     }
 }
 

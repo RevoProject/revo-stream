@@ -36,6 +36,8 @@ pub struct ObsRuntime {
     pub output_record: *mut obs::obs_output,
     pub record_video_encoder: *mut obs::obs_encoder,
     pub record_audio_encoder: *mut obs::obs_encoder,
+    /// Captured device by output channel, see `runtime::global_audio`.
+    pub global_audio: std::collections::HashMap<u32, String>,
     pub output_stream: *mut obs::obs_output,
     pub record_monitor: Option<runtime::output_monitor::OutputMonitor>,
     pub stream_monitor: Option<runtime::output_monitor::OutputMonitor>,
@@ -90,6 +92,7 @@ impl Default for ObsRuntime {
             output_record: std::ptr::null_mut(),
             record_video_encoder: std::ptr::null_mut(),
             record_audio_encoder: std::ptr::null_mut(),
+            global_audio: Default::default(),
             output_stream: std::ptr::null_mut(),
             record_monitor: None,
             stream_monitor: None,

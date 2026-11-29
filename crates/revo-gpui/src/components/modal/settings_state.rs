@@ -127,12 +127,7 @@ const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 7] = [
 
 /// Options that are stored but that neither the engine nor the interface acts on
 /// yet. Rows say so, instead of looking broken.
-const INACTIVE: [&str; 28] = [
-    "audio_channels",
-    "audio_desktop_device",
-    "audio_low_latency",
-    "audio_mic_device",
-    "audio_monitor_device",
+const INACTIVE: [&str; 23] = [
     "auto_record_on_stream",
     "language",
     "record_audio_encoder",
@@ -169,6 +164,8 @@ pub fn default_choice(key: &str) -> &'static str {
         "planner_undo_limit" => "25",
         "audio_sample_rate" => "48000",
         "audio_channels" => "Stereo",
+        "audio_desktop_device" | "audio_mic_device" => "disabled",
+        "audio_monitor_device" => "default",
         "video_fps_type" => "Common",
         "video_fps_common" => "30",
         "video_downscale_filter" => "Bicubic",

@@ -1065,6 +1065,33 @@ impl SettingsModal {
             .collect()
     }
 
+    /// List of devices with a first entry for "none" or "default". A stored
+    /// device that is not plugged in stays selectable.
+    fn device_row(
+        &self,
+        label: &str,
+        key: &'static str,
+        pick: impl Fn(
+            &revo_core::service::SnapshotSelectOptions,
+        ) -> &[revo_core::service::SnapshotOption],
+        first: (&str, &str),
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        if self.filtered_out(label) {
+            return div().hidden();
+        }
+        let mut pairs = vec![(first.0.to_string(), first.1.to_string())];
+        pairs.extend(self.catalog_options(pick));
+        let current = self.target_value(DropdownTarget::Profile(key));
+        if !pairs
+            .iter()
+            .any(|(value, _)| value.eq_ignore_ascii_case(&current))
+        {
+            pairs.push((current.clone(), format!("{current} (not found)")));
+        }
+        self.dropdown_row_owned(label, key, pairs, cx)
+    }
+
     /// Catalog dropdown; falls back to the static list when the engine has
     /// not published this catalog yet.
     fn option_row(
@@ -1951,47 +1978,27 @@ impl SettingsModal {
                 body = body
                     .child(self.group_label("Basic"))
                     .child(self.option_row(
-                        "Sample Rate",
+                        "Sample Rate (after restart)",
                         "audio_sample_rate",
                         |options| &options.audio_sample_rates,
                         &SAMPLE_RATES,
                         cx,
                     ))
                     .child(self.option_row(
-                        "Channels",
+                        "Channels (after restart)",
                         "audio_channels",
                         |options| &options.audio_channels,
                         &CHANNEL_LAYOUTS,
                         cx,
                     ))
                     .child(self.group_label("Global Audio Devices"))
-                    .child(self.option_field_row(
-                        window,
-                        "Desktop Audio",
-                        "audio_desktop_device",
-                        |options| &options.audio_output_devices,
-                        &[],
-                        cx,
-                    ))
-                    .child(self.option_field_row(
-                        window,
-                        "Mic Audio",
-                        "audio_mic_device",
-                        |options| &options.audio_input_devices,
-                        &[],
-                        cx,
-                    ))
+.child(self.extra("", div().text_color(self.theme.text_muted).text_size(px(11.)).child("Recorded and streamed in every scene. Nothing is captured while a device is disabled.")))
+                    .child(self.device_row("Desktop Audio", "audio_desktop_device", |options| &options.audio_output_devices, ("disabled", "Disabled"), cx))
+                    .child(self.device_row("Mic Audio", "audio_mic_device", |options| &options.audio_input_devices, ("disabled", "Disabled"), cx))
                     .child(self.group_label("Monitoring device"))
-                    .child(self.option_field_row(
-                        window,
-                        "Monitor device",
-                        "audio_monitor_device",
-                        |options| &options.audio_output_devices,
-                        &[],
-                        cx,
-                    ))
+                    .child(self.device_row("Monitor device", "audio_monitor_device", |options| &options.audio_output_devices, ("default", "Default"), cx))
                     .child(self.profile_toggle_row(
-                        "Low latency mode (for NDI outputs)",
+                        "Low latency mode, for NDI outputs (after restart)",
                         "audio_low_latency",
                         cx,
                     ));

@@ -35,7 +35,7 @@ pub struct EncoderConfig {
 const DEFAULT_SIZE: (u32, u32) = (1920, 1080);
 const MAX_SIDE: u32 = 8192;
 
-fn text<'a>(settings: &'a AppSettings, key: &str) -> Option<&'a str> {
+pub fn text<'a>(settings: &'a AppSettings, key: &str) -> Option<&'a str> {
     settings
         .ui_profile
         .as_ref()?
@@ -171,11 +171,45 @@ impl EncoderConfig {
     }
 }
 
-/// Audio sample rate; takes effect when OBS starts.
-pub fn sample_rate(settings: &AppSettings) -> u32 {
-    match text(settings, "audio_sample_rate") {
-        Some("44100") => 44_100,
-        _ => 48_000,
+/// Audio format of the session; takes effect when OBS starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioConfig {
+    pub sample_rate: u32,
+    pub speakers: revo_lib::obs::speaker_layout,
+    /// Small, fixed buffering, for NDI and other network outputs.
+    pub low_latency: bool,
+}
+
+impl AudioConfig {
+    pub fn from_settings(settings: &AppSettings) -> Self {
+        use revo_lib::obs::*;
+        let layout = text(settings, "audio_channels").unwrap_or_default();
+        Self {
+            sample_rate: match text(settings, "audio_sample_rate") {
+                Some("44100") => 44_100,
+                _ => 48_000,
+            },
+            speakers: match layout.to_ascii_lowercase().as_str() {
+                "mono" => speaker_layout_SPEAKERS_MONO,
+                "2.1" => speaker_layout_SPEAKERS_2POINT1,
+                "4.0" => speaker_layout_SPEAKERS_4POINT0,
+                "4.1" => speaker_layout_SPEAKERS_4POINT1,
+                "5.1" => speaker_layout_SPEAKERS_5POINT1,
+                "7.1" => speaker_layout_SPEAKERS_7POINT1,
+                _ => speaker_layout_SPEAKERS_STEREO,
+            },
+            low_latency: enabled(settings, "audio_low_latency"),
+        }
+    }
+}
+
+/// Whether a profile switch is on.
+pub fn enabled(settings: &AppSettings, key: &str) -> bool {
+    let value = settings.ui_profile.as_ref().and_then(|map| map.get(key));
+    match value {
+        Some(serde_json::Value::Bool(on)) => *on,
+        Some(serde_json::Value::String(text)) => text.trim().eq_ignore_ascii_case("true"),
+        _ => false,
     }
 }
 
@@ -231,7 +265,13 @@ mod tests {
         assert_eq!(config.fps, (30, 1));
         let encoder = EncoderConfig::streaming(&broken);
         assert_eq!((encoder.video_kbps, encoder.keyframe_seconds), (2500, 2));
-        assert_eq!(sample_rate(&broken), 48_000);
+        let audio = AudioConfig::from_settings(&broken);
+        assert_eq!(audio.sample_rate, 48_000);
+        assert_eq!(
+            audio.speakers,
+            revo_lib::obs::speaker_layout_SPEAKERS_STEREO
+        );
+        assert!(!audio.low_latency);
         broken.ui_profile = None;
         assert_eq!(VideoConfig::from_settings(&broken).fps, (30, 1));
     }

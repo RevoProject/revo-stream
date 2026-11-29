@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod encoders;
+pub mod global_audio;
 pub mod helpers;
 pub mod init;
 pub mod lifecycle;

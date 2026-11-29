@@ -580,6 +580,7 @@ impl ObsBackendRuntime {
             BackendCommand::SaveSettings { settings } => {
                 let message = crate::settings::core::settings_save(settings)?;
                 self.settings = crate::settings::core::settings_get().ok();
+                self.apply_audio_devices();
                 self.apply_video_settings()?;
                 Ok(message)
             }
@@ -615,6 +616,7 @@ impl ObsBackendRuntime {
                     // the audio catalog from pulse/alsa.
                     self.refresh_select_options();
                     self.restore_collection();
+                    self.apply_audio_devices();
                 }
                 started
             }
@@ -893,6 +895,7 @@ impl ObsBackendRuntime {
                     .map_err(|e| format!("failed to read '{path}': {e}"))?;
                 let message = crate::settings::profile_obs::import_profile_obs(json)?;
                 self.settings = crate::settings::core::settings_get().ok();
+                self.apply_audio_devices();
                 self.apply_video_settings()?;
                 Ok(message)
             }
@@ -900,6 +903,12 @@ impl ObsBackendRuntime {
     }
 
     /// Brings a running libobs in line with the saved video settings.
+    fn apply_audio_devices(&mut self) {
+        if let Some(settings) = self.settings.as_ref() {
+            crate::runtime::global_audio::apply(&mut self.runtime, settings);
+        }
+    }
+
     fn apply_video_settings(&mut self) -> Result<(), String> {
         let Some(settings) = self.settings.as_ref().filter(|_| self.runtime.initialized) else {
             return Ok(());
