@@ -74,7 +74,7 @@ fn changes_collection(command: &BackendCommand) -> bool {
 /// Platform hooks without a GUI framework: libobs startup/shutdown run
 /// directly on the calling thread. Used by the native engine process; on
 /// macOS the engine wires its own main-thread dispatch before enabling the
-/// release path (macOS stays experimental).
+/// release path (macOS is in beta).
 #[derive(Default)]
 pub struct NativeObsPlatform;
 
