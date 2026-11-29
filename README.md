@@ -39,7 +39,7 @@ GPUI migration completes.
 
 ## Migration checklist
 
-Status for `0.5.0-pre1` on `feature/gpui-rewrite`.
+Status for `0.5.0-pre2` on `feature/gpui-rewrite`.
 
 The project is migrating from Tauri 2 + Svelte 5/SvelteKit to native GPUI.
 `MIGRATIONS.md` contains the full architecture, phase plan, parity contract,
@@ -84,9 +84,11 @@ risks, and test strategy.
       [ADR-005](docs/adr/ADR-005-webrtc-video-surface-scope.md))
 - [x] Add native clipboard coverage: single-line fields support copy/cut/paste
       and the Debug Console copies a row or all visible rows
-- [ ] Add platform tray integration (settings already expose minimize-to-tray,
-      but GPUI has no tray surface yet; see
+- [x] Add the tray icon on Linux (see
       [ADR-006](docs/adr/ADR-006-tray-integration.md))
+- [ ] Add the tray icon on Windows and macOS
+- [x] Carry out the keyboard shortcuts, on X11 also in the background
+- [ ] Global shortcuts on Wayland, Windows, and macOS
 - [x] Move the macOS privacy helpers into `revo-core` and add the GPUI
       first-run permission onboarding (Request access, Check again, Skip;
       dismissal persisted through `ui_profile`)

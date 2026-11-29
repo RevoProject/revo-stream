@@ -3914,7 +3914,7 @@ dependencies = [
 
 [[package]]
 name = "revo-backend"
-version = "0.5.0-pre1"
+version = "0.5.0-pre2"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -3937,7 +3937,7 @@ version = "0.1.0"
 
 [[package]]
 name = "revo-core"
-version = "0.5.0-pre1"
+version = "0.5.0-pre2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3955,7 +3955,7 @@ dependencies = [
 
 [[package]]
 name = "revo-ui"
-version = "0.5.0-pre1"
+version = "0.5.0-pre2"
 dependencies = [
  "base64 0.22.1",
  "image",

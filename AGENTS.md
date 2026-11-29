@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Application version: `0.5.0-pre1` (`package.json`, `src-tauri/tauri.conf.json`,
+- Application version: `0.5.0-pre2` (`package.json`, `src-tauri/tauri.conf.json`,
   and the four Rust manifests are in sync).
 - Migration branch: `feature/gpui-rewrite`.
 - `revo-lib` is pinned to the revision
@@ -33,7 +33,7 @@
   the webview auxiliary-window UI. The real backend is already wired behind
   `BackendService` for GPUI through `EngineClient`; remaining cutover blockers
   are final Tauri/Svelte removal, macOS on-hardware verification,
-  installed-artifact validation, and the open browser/video/tray decisions.
+  installed-artifact validation, and the open browser and Windows/macOS tray decisions.
 - Extracted core slices: framework-neutral source, planner, media-option,
   settings, scene, theme, and plugin models and pure helpers in
   `crates/revo-core/`, consumed through path dependencies.
@@ -122,6 +122,10 @@ are absent from the final architecture.
   software renderers, run-time UI scale); see its `REVOSTREAM.md` before touching
   or updating it. Views scroll through `components::scroll_area::ScrollArea`, which
   draws the bar GPUI lacks.
+- Shortcuts run through `Workspace::run_shortcut`; `services::hotkeys` polls the
+  keyboard on X11 for those outside the window. Transitions are one
+  `SetTransition` command and live in the scene collection. A source used in
+  several places is one libobs source (`AddExistingSource`).
 - libobs starts `obs-ffmpeg-mux` from the directory of `revo-engine`. The engine
   links it there when it is missing, and the Linux packages ship the link.
 
