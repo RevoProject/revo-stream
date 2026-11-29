@@ -192,18 +192,8 @@ pkgs.mkShell {
 
     OBS_STORE="${pkgs.obs-studio}"
 
-    if [ -d "$OBS_STORE" ] && [ ! -f "$REVO_ROOT/share/obs/libobs/default.effect" ]; then
-      mkdir -p "$REVO_ROOT/share/obs/libobs"
-
-      for f in "$OBS_STORE/share/obs/libobs/"*; do
-        [ -e "$f" ] && ln -sf "$f" "$REVO_ROOT/share/obs/libobs/"
-      done
-
-      mkdir -p "$REVO_ROOT/core/lib"
-      ln -sfT "$OBS_STORE/lib/obs-plugins" "$REVO_ROOT/core/lib/obs-plugins"
-
-      mkdir -p "$REVO_ROOT/core/share"
-      ln -sfT "$OBS_STORE/share/obs" "$REVO_ROOT/core/share/obs"
+    if [ -d "$OBS_STORE" ]; then
+      bash "${toString ./.}/scripts/nix/stage-obs-root.sh" "$OBS_STORE" >/dev/null
     fi
   '';
 }

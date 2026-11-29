@@ -35,8 +35,8 @@ test -n "$LIB_PATHS"
 # OBS runtime: stage the shared revo-root layout and export REVO_ROOT so
 # StartObs resolves the libobs data/plugin paths; the store's lib dir also
 # carries libobs-opengl.so, which obs_startup dlopens as the graphics module.
-OBS_STORE="$(bash "$SCRIPT_DIR/stage-obs-root.sh")"
 export REVO_ROOT="$PROJECT_DIR/.local/revo-root"
+OBS_STORE="$(bash "$SCRIPT_DIR/stage-obs-root.sh")"
 LIB_PATHS="$LIB_PATHS${OBS_STORE:+:$OBS_STORE/lib}"
 
 if [ -z "${DISPLAY:-}" ]; then

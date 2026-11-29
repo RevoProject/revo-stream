@@ -19,6 +19,13 @@
 - Whether both binaries come from the same build (the protocol version must match).
 - UI and engine logs.
 
+## Run: no sources, no encoders, black preview (NixOS)
+**Symptoms:** the log says `registered source types: none` or
+`Source ID 'color_source' not found`.
+**Cause:** `REVO_ROOT` points at an OBS that was removed or that keeps its plugins
+elsewhere.
+**Fix:** run `bash scripts/nix/stage-obs-root.sh`, or just enter `shell.nix` again.
+
 ## Windows: obs.dll not found
 **Known:** Windows is partially supported.
 **Check:**
@@ -34,7 +41,7 @@
 - Diagnostics workflow: `macos-diagnostics.yml`.
 
 ## UI: slow preview / low quality
-**Known:** preview frames are raw RGBA binary IPC frames uploaded as native
+**Known:** preview frames are raw BGRA binary IPC frames uploaded as native
 GPUI textures; only browser-interaction frames still travel as PNG data URIs.
 **Check:**
 - Preview quality setting.
