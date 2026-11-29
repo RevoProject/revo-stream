@@ -33,3 +33,16 @@ libc = "=0.2.186"
 
 [dev-dependencies]
 gpui = { version = "=0.2.2", features = ["test-support"] }
+
+# An unoptimized GPUI is too slow to judge the interface by, especially where it
+# has to render on the CPU.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# See crates/vendor/gpui/REVOSTREAM.md.
+[patch.crates-io]
+gpui = { path = "../vendor/gpui" }
