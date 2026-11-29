@@ -101,6 +101,11 @@ def main():
     options = parser.parse_args()
     workdir = Path(options.workdir or tempfile.mkdtemp(prefix="revo-soak-"))
     engine = Engine(os.path.abspath(options.engine), os.path.abspath(options.root), workdir)
+    # Recordings belong here too, not in the user's video folder.
+    state = engine.request(lambda i: {"RequestSnapshot": {"request_id": i}})
+    settings = state["snapshot"]["settings"]
+    settings["record_path"] = str(workdir / "soak.mkv")
+    engine.command({"SaveSettings": {"settings": settings}})
     engine.command("StartObs")
     engine.slowest = 0.0
     engine.send({"SetPreviewSize": {"width": 1280, "height": 720, "interval_ms": 66}})
