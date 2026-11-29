@@ -165,7 +165,7 @@ impl AnyBackend {
     }
 
     /// Failures of dispatched commands since the last call.
-    pub fn take_dispatch_errors(&self) -> Vec<BackendError> {
+    pub fn take_dispatch_errors(&self) -> Vec<revo_core::service::DispatchError> {
         match self {
             Self::Mock(service) => service.take_dispatch_errors(),
             #[cfg(feature = "obs-backend")]

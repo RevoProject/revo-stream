@@ -807,3 +807,40 @@ fn shortcuts_run_what_they_are_bound_to(cx: &mut TestAppContext) {
         assert!(!w.shortcut_key(&keystroke("ctrl-shift-f9"), cx));
     });
 }
+
+#[gpui::test]
+fn outputs_that_do_not_start_show_an_error(cx: &mut TestAppContext) {
+    use revo_core::service::OutputState;
+    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));
+    let text = |w: &Workspace| -> Vec<String> {
+        w.output_errors.iter().map(|error| error.text()).collect()
+    };
+    let failed = |count: u32| BackendSnapshot {
+        record_failures: count,
+        record_state: OutputState::Failed("recording stopped: no codec".into()),
+        ..BackendSnapshot::default()
+    };
+    workspace.update(cx, |w, cx| {
+        w.state.booted = false;
+        w.apply_snapshot(failed(1), cx);
+        assert!(text(w).is_empty(), "failed before this window opened");
+        w.apply_snapshot(failed(1), cx);
+        assert!(text(w).is_empty());
+        w.apply_snapshot(failed(2), cx);
+        assert_eq!(text(w), ["No codec."], "the same failure again is news");
+
+        let escape = gpui::Keystroke::parse("escape").unwrap();
+        assert!(w.shortcut_key(&escape, cx));
+        assert!(text(w).is_empty());
+
+        let refused = BackendError::Runtime("no streaming service is configured".into());
+        w.header
+            .update(cx, |header, _| header.state.streaming = true);
+        w.report_output_error(&BackendCommand::StopStreaming, &refused, cx);
+        assert!(text(w).is_empty());
+        w.report_output_error(&BackendCommand::StartStreaming, &refused, cx);
+        assert_eq!(text(w), ["No streaming service is configured."]);
+        assert!(!w.header.read(cx).state.streaming);
+        assert!(w.output_errors[0].stream);
+    });
+}

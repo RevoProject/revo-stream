@@ -523,6 +523,8 @@ impl BackendRuntime for ObsBackendRuntime {
             recording: record_state.is_running(),
             streaming: stream_state.is_running(),
             record_state,
+            record_failures: runtime.record_failures,
+            stream_failures: runtime.stream_failures,
             recording_paused: recording::is_paused(runtime),
             stream_state,
             studio_mode: self.studio_mode,
@@ -584,6 +586,11 @@ impl ObsBackendRuntime {
     /// revo-backend call; undo/redo history (not yet migrated off the Tauri
     /// command journal) is recorded as a no-op.
     pub(crate) fn apply(&mut self, command: BackendCommand) -> Result<String, String> {
+        use BackendCommand::{StartRecording, StartStreaming};
+        // Without libobs there is nothing to create an output with; it crashes.
+        if matches!(command, StartRecording | StartStreaming) && !self.runtime.initialized {
+            return Err("OBS is not running. Start it first.".into());
+        }
         match command {
             // Undo/redo history has no libobs backing yet; the Tauri adapter
             // treats both commands the same way (recorded + no-op pending the
@@ -674,9 +681,11 @@ impl ObsBackendRuntime {
                         self.recording_follows_stream = true;
                         Ok(format!("{started}; {message}"))
                     }
-                    Err(error) => Err(format!(
-                        "streaming, but the automatic recording did not start: {error}"
-                    )),
+                    Err(error) => {
+                        let message = format!("the automatic recording did not start: {error}");
+                        crate::runtime::output_monitor::record_failed(&mut self.runtime, message);
+                        Ok(started)
+                    }
                 }
             }
             BackendCommand::StopStreaming => {

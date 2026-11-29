@@ -31,12 +31,15 @@ use crate::{
         home::{
             DemoMode, HeaderBar, HeaderBarState, SceneItem, ScenesPanel, SourceItem, SourcesPanel,
         },
+        icon::icon,
         modal::{
             AddSceneEvent, AddSceneModal, AddSourceEvent, AddSourceModal, PluginsEvent,
             PluginsModal, SettingsEvent, SettingsModal, SourcePropertiesEvent,
             SourcePropertiesModal,
         },
-        modal_shell::{modal_card, ModalConfig, ModalSize},
+        modal_shell::{
+            action_button, modal_card, modal_shell_with_body, ButtonKind, ModalConfig, ModalSize,
+        },
         modules::{
             audio_mixer::{AudioChannel, AudioMixerPanel, MixerEvent},
             audio_mixer_advanced_modal::{AdvancedDraft, AudioMixerAdvancedModal},
@@ -683,6 +686,32 @@ struct PreviewContainerSizes {
 /// (plan §24).
 pub const OFFICIAL_WEBSITE_URL: &str = "https://github.com/revoproject/revo-stream";
 
+/// Why a stream or recording is not running.
+#[derive(Clone, Debug, PartialEq)]
+struct OutputError {
+    stream: bool,
+    reason: String,
+}
+
+impl OutputError {
+    /// The reason as a sentence; the title says which output it is about.
+    fn text(&self) -> String {
+        let reason = ["streaming stopped: ", "recording stopped: "]
+            .iter()
+            .find_map(|prefix| self.reason.strip_prefix(prefix))
+            .unwrap_or(&self.reason);
+        let mut letters = reason.chars();
+        let mut text = match letters.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + letters.as_str(),
+            None => "There is no further information.".to_string(),
+        };
+        if !text.ends_with(['.', '!', '?']) {
+            text.push('.');
+        }
+        text
+    }
+}
+
 /// See [`Workspace::add_source`].
 struct PendingSource {
     /// Ids there were before.
@@ -751,6 +780,8 @@ pub struct Workspace {
     tray: Option<crate::services::tray::Tray>,
     /// Whether the tray was asked for, also when there is none.
     tray_wanted: bool,
+    /// Shown in a dialog until it is closed.
+    output_errors: Vec<OutputError>,
     shortcuts: Vec<crate::services::hotkeys::Binding>,
     /// Counts changes of `shortcuts`; an older watcher ends.
     hotkeys_watch: u64,
@@ -1185,6 +1216,7 @@ impl Workspace {
             settings_place: None,
             tray: None,
             tray_wanted: false,
+            output_errors: Vec::new(),
             shortcuts: Vec::new(),
             hotkeys_watch: 0,
             #[cfg(feature = "obs-backend")]
@@ -1299,8 +1331,9 @@ impl Workspace {
                 }
                 // The worker is FIFO, so commands dispatched before this
                 // snapshot have settled; a later success must not hide them.
-                if let Some(error) = workspace.backend.take_dispatch_errors().pop() {
-                    workspace.handle_snapshot_error(error, cx);
+                for failed in workspace.backend.take_dispatch_errors() {
+                    workspace.report_output_error(&failed.command, &failed.error, cx);
+                    workspace.handle_snapshot_error(failed.error, cx);
                 }
             });
         })
@@ -1331,9 +1364,7 @@ impl Workspace {
             panel.selected_id = snapshot.selected_source.clone();
             cx.notify();
         });
-        if !self.state.booted {
-            self.state.booted = true;
-        }
+        let first = !std::mem::replace(&mut self.state.booted, true);
         self.tools_mixer.update(cx, |mixer, cx| {
             mixer.sync_from_snapshot(
                 &snapshot.source_items,
@@ -1351,6 +1382,10 @@ impl Workspace {
             cx.notify();
         });
         self.state.apply_snapshot(&snapshot);
+        // What failed before this window opened is not news.
+        if !first {
+            self.notice_output_failures(&snapshot);
+        }
         if self.state.active_modal == ActiveModal::GraphicPlanner {
             self.planner.update(cx, |planner, cx| {
                 planner.sync(&snapshot);
@@ -1541,6 +1576,14 @@ impl Workspace {
 
     /// A key pressed in one of our windows. Returns whether it was a shortcut.
     fn shortcut_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<'_, Self>) -> bool {
+        if !self.output_errors.is_empty() {
+            if matches!(keystroke.key.as_str(), "escape" | "enter") {
+                self.output_errors.clear();
+                cx.notify();
+            }
+            // Nothing below the dialog may take the key.
+            return true;
+        }
         // Settings is where combinations are typed to be captured.
         if self.shortcuts.is_empty() || self.state.active_modal == ActiveModal::Settings {
             return false;
@@ -1989,6 +2032,144 @@ impl Workspace {
         }
     }
 
+    /// Shows why a recording or stream did not start. The button that was
+    /// pressed is the reason to look at it, so the status line is not enough.
+    fn report_output_error(
+        &mut self,
+        command: &BackendCommand,
+        error: &BackendError,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let stream = match command {
+            BackendCommand::StartStreaming => true,
+            BackendCommand::StartRecording => false,
+            _ => return,
+        };
+        let reason = match error {
+            BackendError::Runtime(message) => message.clone(),
+            other => other.to_string(),
+        };
+        self.output_errors.push(OutputError { stream, reason });
+        self.header.update(cx, |header, cx| {
+            match stream {
+                true => header.state.streaming = false,
+                false => header.state.recording = false,
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Outputs fail on their own as well: some settings only turn out wrong
+    /// once the output runs.
+    fn notice_output_failures(&mut self, snapshot: &BackendSnapshot) {
+        use revo_core::service::OutputState;
+        let before = &self.last_snapshot;
+        let outputs = [
+            (
+                true,
+                snapshot.stream_failures > before.stream_failures,
+                &snapshot.stream_state,
+            ),
+            (
+                false,
+                snapshot.record_failures > before.record_failures,
+                &snapshot.record_state,
+            ),
+        ];
+        for (stream, failed, state) in outputs {
+            if let (true, OutputState::Failed(reason)) = (failed, state) {
+                let reason = reason.clone();
+                self.output_errors.push(OutputError { stream, reason });
+            }
+        }
+    }
+
+    /// Opens Settings where the failed output is set up.
+    fn open_output_settings(&mut self, stream: bool, cx: &mut Context<'_, Self>) {
+        use crate::components::modal::{OutputTab, SettingsSection};
+        self.output_errors.clear();
+        self.settings_place = Some(match stream {
+            true => (SettingsSection::Broadcast, OutputTab::Streaming),
+            false => (SettingsSection::Output, OutputTab::Recording),
+        });
+        self.route_event(ComponentEvent::OpenSettings, cx);
+    }
+
+    /// The error dialog, above everything else that is open.
+    fn output_error_layer(&self, cx: &mut Context<'_, Self>) -> Option<gpui::AnyElement> {
+        let theme = self.theme;
+        let last = self.output_errors.last()?;
+        let stream = last.stream;
+        let mut body = div().flex().flex_col().gap_3();
+        for error in &self.output_errors {
+            let title = match error.stream {
+                true => "Streaming failed",
+                false => "Recording failed",
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(icon(theme.danger, "error", 24.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().text_color(theme.text_strong).child(title))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(theme.text_secondary)
+                                    .child(error.text()),
+                            ),
+                    ),
+            );
+        }
+        // Another dialog may hold unsaved work.
+        let settings = self.state.active_modal == ActiveModal::None;
+        let close = action_button(
+            "output-error-close",
+            "Close",
+            ButtonKind::Primary,
+            true,
+            theme,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.output_errors.clear();
+            cx.notify();
+        }));
+        let footer = div()
+            .flex()
+            .flex_none()
+            .justify_end()
+            .gap_2()
+            .p_3()
+            .children(settings.then(|| {
+                action_button(
+                    "output-error-settings",
+                    "Open settings",
+                    ButtonKind::Plain,
+                    true,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_output_settings(stream, cx);
+                }))
+            }))
+            .child(close)
+            .into_any_element();
+        let config = ModalConfig {
+            show_close: false,
+            ..ModalConfig::standard("Error", ModalSize::Medium)
+        };
+        let shell = modal_shell_with_body(&config, theme, body, Some(footer), None);
+        Some(div().absolute().inset_0().child(shell).into_any_element())
+    }
+
     fn handle_snapshot_error(&mut self, error: BackendError, cx: &mut Context<'_, Self>) {
         self.state.status = format!("Backend error: {error}");
         cx.notify();
@@ -2287,6 +2468,12 @@ impl Workspace {
     ) {
         for command in commands {
             self.state.last_command = Some(command.clone());
+            if matches!(
+                command,
+                BackendCommand::StartRecording | BackendCommand::StartStreaming
+            ) {
+                self.output_errors.clear();
+            }
             match self.backend.try_dispatch(command.clone()) {
                 Ok(()) => {}
                 // A full queue may cost a slider step, never a start or stop.
@@ -2295,18 +2482,25 @@ impl Workspace {
                     cx.spawn(async move |workspace, cx| {
                         let result = cx
                             .background_executor()
-                            .spawn(async move { backend.execute(command) })
+                            .spawn({
+                                let command = command.clone();
+                                async move { backend.execute(command) }
+                            })
                             .await;
                         let _ = workspace.update(cx, |workspace, cx| {
                             workspace.refresh_snapshot(cx);
                             if let Err(error) = result {
+                                workspace.report_output_error(&command, &error, cx);
                                 workspace.handle_snapshot_error(error, cx);
                             }
                         });
                     })
                     .detach();
                 }
-                Err(error) => self.state.status = format!("Backend error: {error}"),
+                Err(error) => {
+                    self.report_output_error(&command, &error, cx);
+                    self.state.status = format!("Backend error: {error}");
+                }
             }
         }
         self.refresh_snapshot(cx);
@@ -2549,10 +2743,7 @@ impl Workspace {
         // the inverse commands see the state the change replaces.
         let history_entry = self.history_entry_for(&event, cx);
         if let Some(command) = self.state.route(event) {
-            if let Err(error) = self.backend.try_dispatch(command) {
-                self.state.status = format!("Backend error: {error}");
-            }
-            self.refresh_snapshot(cx);
+            self.dispatch([command], cx);
         }
         if let Some(entry) = history_entry {
             self.state.history.record(entry);
@@ -5629,6 +5820,8 @@ impl Render for Workspace {
                     .child(self.dropdown_picker.clone()),
             );
         }
+
+        root = root.children(self.output_error_layer(cx));
 
         // First-run macOS permission onboarding is the final, topmost layer:
         // it explains a missing TCC grant and never blocks preview startup.

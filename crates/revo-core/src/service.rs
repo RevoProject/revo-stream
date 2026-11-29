@@ -343,6 +343,11 @@ pub struct BackendSnapshot {
     pub record_state: OutputState,
     #[serde(default)]
     pub recording_paused: bool,
+    /// Grow with each failure, so that the same one twice is noticed.
+    #[serde(default)]
+    pub record_failures: u32,
+    #[serde(default)]
+    pub stream_failures: u32,
     #[serde(default)]
     pub stream_state: OutputState,
     pub studio_mode: bool,
@@ -398,6 +403,8 @@ impl Default for BackendSnapshot {
             streaming: false,
             record_state: OutputState::Idle,
             recording_paused: false,
+            record_failures: 0,
+            stream_failures: 0,
             stream_state: OutputState::Idle,
             studio_mode: false,
             realtime_refresh: true,
@@ -509,7 +516,14 @@ struct ServiceInner<R> {
 }
 
 /// Failures of commands nobody waited for, oldest dropped first.
-type DispatchErrors = Mutex<std::collections::VecDeque<BackendError>>;
+type DispatchErrors = Mutex<std::collections::VecDeque<DispatchError>>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DispatchError {
+    pub command: BackendCommand,
+    pub error: BackendError,
+}
+
 const MAX_DISPATCH_ERRORS: usize = 16;
 
 impl<R> ServiceInner<R> {
@@ -606,7 +620,7 @@ impl<R: BackendRuntime> BackendService<R> {
 
     /// Failures of commands submitted through [`Self::try_dispatch`] since the
     /// last call.
-    pub fn take_dispatch_errors(&self) -> Vec<BackendError> {
+    pub fn take_dispatch_errors(&self) -> Vec<DispatchError> {
         self.inner
             .dispatch_errors
             .lock()
@@ -728,14 +742,15 @@ fn run_worker<R: BackendRuntime>(
     while let Ok(request) = receiver.recv() {
         match request {
             Request::Dispatch(command) => {
-                if let Err(error) = guarded(|| runtime.execute(command)) {
+                let copy = command.clone();
+                if let Err(error) = guarded(|| runtime.execute(copy)) {
                     let mut errors = dispatch_errors
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if errors.len() == MAX_DISPATCH_ERRORS {
                         errors.pop_front();
                     }
-                    errors.push_back(error);
+                    errors.push_back(DispatchError { command, error });
                 }
             }
             Request::Execute(command, reply) => {
@@ -925,10 +940,9 @@ mod tests {
         assert_eq!(service.execute(BackendCommand::StopObs), Ok(()));
         service.try_dispatch(BackendCommand::StartObs).unwrap();
         assert!(service.snapshot().is_ok());
-        assert_eq!(
-            service.take_dispatch_errors(),
-            vec![BackendError::WorkerPanicked]
-        );
+        let errors = service.take_dispatch_errors();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].error, BackendError::WorkerPanicked);
     }
 
     #[test]

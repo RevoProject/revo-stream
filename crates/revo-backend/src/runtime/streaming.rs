@@ -110,6 +110,7 @@ pub fn start_streaming_to(
     let config = crate::settings::output_config::EncoderConfig::streaming(
         &crate::settings::core::settings_get()?,
     );
+    config.check_available()?;
     let mut preference = runtime.video_encoder_preference;
     for _attempt in 0..3 {
         let mut service = std::ptr::null_mut();

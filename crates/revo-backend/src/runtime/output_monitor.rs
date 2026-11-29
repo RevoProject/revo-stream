@@ -158,6 +158,11 @@ fn describe_stop(code: i64) -> &'static str {
     }
 }
 
+pub fn record_failed(runtime: &mut crate::ObsRuntime, message: String) {
+    runtime.record_failure = Some(message);
+    runtime.record_failures = runtime.record_failures.wrapping_add(1);
+}
+
 /// Notices state changes of both outputs, releasing the ones that ended on
 /// their own so they can be started again. `None` when nothing changed.
 pub fn poll(runtime: &mut crate::ObsRuntime) -> Option<Vec<String>> {
@@ -169,6 +174,7 @@ pub fn poll(runtime: &mut crate::ObsRuntime) -> Option<Vec<String>> {
         super::helpers::stop_streaming_internal(runtime);
         let message = format!("streaming stopped: {failure}");
         runtime.stream_failure = Some(message.clone());
+        runtime.stream_failures = runtime.stream_failures.wrapping_add(1);
         messages.push(message);
         changed = true;
     } else if stream.and_then(OutputMonitor::take_change).is_some() {
@@ -177,9 +183,19 @@ pub fn poll(runtime: &mut crate::ObsRuntime) -> Option<Vec<String>> {
 
     let record = runtime.record_monitor.as_mut();
     if let Some(failure) = record.as_ref().and_then(|monitor| monitor.failure()) {
+        // FFmpeg reports everything it cannot open this way, also files.
+        let failure = failure.replace(
+            describe_stop(obs::OBS_OUTPUT_CONNECT_FAILED.into()),
+            "the output could not be opened",
+        );
+        let path = runtime.last_record_path.clone();
         super::helpers::stop_recording_internal(runtime);
+        // Nothing was written: do not leave the reserved file behind.
+        if let Some(path) = path {
+            super::helpers::release_reserved_file(&path);
+        }
         let message = format!("recording stopped: {failure}");
-        runtime.record_failure = Some(message.clone());
+        record_failed(runtime, message.clone());
         messages.push(message);
         changed = true;
     } else if record.and_then(OutputMonitor::take_change).is_some() {

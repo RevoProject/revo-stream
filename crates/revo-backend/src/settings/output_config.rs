@@ -236,6 +236,26 @@ impl EncoderConfig {
         }
     }
 
+    /// Refuses encoders this OBS does not have, instead of silently using
+    /// another one.
+    pub fn check_available(&self) -> Result<(), String> {
+        let chosen = [
+            ("video", &self.video_encoder),
+            ("audio", &self.audio_encoder),
+        ];
+        for (kind, id) in chosen {
+            let missing = id
+                .as_deref()
+                .filter(|id| !crate::runtime::encoders::encoder_id_available(id));
+            if let Some(id) = missing {
+                return Err(format!(
+                    "the {kind} encoder '{id}' is not available on this computer"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Applies the values to encoders that have not been started.
     pub fn apply(&self, video: *mut revo_lib::obs::obs_encoder) {
         if video.is_null() {

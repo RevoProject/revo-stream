@@ -224,7 +224,12 @@ pub fn resolve_record_path(output_path: &str) -> Result<std::path::PathBuf, Stri
     };
 
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("failed to create output dir: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "the recording folder {} cannot be used: {e}",
+                parent.display()
+            )
+        })?;
     }
 
     super::encoders::recording_format(&path)?;

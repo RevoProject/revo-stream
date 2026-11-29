@@ -44,6 +44,9 @@ pub struct ObsRuntime {
     pub stream_monitor: Option<runtime::output_monitor::OutputMonitor>,
     /// Why the output ended on its own; cleared by the next start.
     pub record_failure: Option<String>,
+    /// How often each output has failed on its own.
+    pub record_failures: u32,
+    pub stream_failures: u32,
     pub stream_failure: Option<String>,
     pub stream_service: *mut obs::obs_service,
     pub stream_video_encoder: *mut obs::obs_encoder,
@@ -102,6 +105,8 @@ impl Default for ObsRuntime {
             record_monitor: None,
             stream_monitor: None,
             record_failure: None,
+            record_failures: 0,
+            stream_failures: 0,
             stream_failure: None,
             stream_service: std::ptr::null_mut(),
             stream_video_encoder: std::ptr::null_mut(),

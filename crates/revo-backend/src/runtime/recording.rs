@@ -19,6 +19,9 @@ pub fn start_recording(
         encoders: EncoderConfig::recording(&settings),
         recording: RecordingConfig::from_settings(&settings),
     };
+    if plan.recording.custom.is_none() {
+        plan.encoders.check_available()?;
+    }
     let url = plan
         .recording
         .custom
@@ -62,6 +65,9 @@ fn start_custom(
 ) -> Result<(), String> {
     if target.is_empty() {
         return Err("the custom recording output has no URL".to_string());
+    }
+    if custom.is_url && !target.contains("://") {
+        return Err(format!("'{target}' is not a URL to record to"));
     }
     let muxer_settings = plan.recording.muxer_settings.as_deref();
     let output =
@@ -117,7 +123,7 @@ pub fn stop_if_disk_full(runtime: &mut crate::ObsRuntime) -> Option<String> {
     let error = check_free_space(&path).err()?;
     super::helpers::stop_recording_internal(runtime);
     let message = format!("recording stopped: {error}");
-    runtime.record_failure = Some(message.clone());
+    super::output_monitor::record_failed(runtime, message.clone());
     Some(message)
 }
 
