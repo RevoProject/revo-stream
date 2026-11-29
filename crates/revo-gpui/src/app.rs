@@ -998,7 +998,10 @@ impl Workspace {
     }
 
     pub fn new(cx: &mut Context<'_, Self>) -> Self {
-        let use_obs_backend = std::env::args().any(|argument| argument == "--obs");
+        // A build with the engine uses it: packages start the program without
+        // arguments. `--obs` is accepted for the sake of existing launchers.
+        let mock = std::env::args().any(|argument| argument == "--mock");
+        let use_obs_backend = cfg!(feature = "obs-backend") && !cfg!(test) && !mock;
         Self::with_backend(cx, use_obs_backend)
     }
 

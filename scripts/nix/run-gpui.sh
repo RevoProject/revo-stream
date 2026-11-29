@@ -55,9 +55,11 @@ export LD_LIBRARY_PATH="$LIB_PATHS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # UI process no longer hosts libobs at all — it talks to revo-engine over
 # a Unix socket, and `cargo run` does not build dependency bins.
 if [ "${REVO_GPUI_OBS:-0}" = "1" ]; then
+	files=""
+	for file in "$@"; do files+=" $(printf '%q' "$file")"; done
 	exec nix-shell "$PROJECT_DIR/shell.nix" --run \
 		"cargo build --manifest-path crates/revo-backend/Cargo.toml --bin revo-engine && \
-		 cargo run --features obs-backend --manifest-path crates/revo-gpui/Cargo.toml -- --obs"
+		 cargo run --features obs-backend --manifest-path crates/revo-gpui/Cargo.toml -- --obs$files"
 fi
 
 cd "$PROJECT_DIR"
