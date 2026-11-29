@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pakuje binarke RevoStream w jeden plik .sh (self-extracting archive)
-# Uzycie: bash scripts/nix/package-bundle.sh [gpui|tauri|sciezka-do-binarki]
+# Uzycie: bash scripts/nix/package-bundle.sh [gpui|sciezka-do-binarki]
 # Wynik: RevoStream-<version>-<arch>-linux.run (jeden plik do dystrybucji)
 
 set -euo pipefail
@@ -10,14 +10,13 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TARGET="${1:-gpui}"
 case "$TARGET" in
   gpui)  BINARY="$PROJECT_DIR/crates/revo-gpui/target/release/revo-gpui" ;;
-  tauri) BINARY="$PROJECT_DIR/src-tauri/target/release/revo-ui" ;;
   *)     BINARY="$TARGET" ;;
 esac
 BINARY_NAME="$(basename "$BINARY")"
 
 if [ ! -f "$BINARY" ]; then
   echo "Blad: binarka nie znaleziona w $BINARY"
-  echo "Najpierw zbuduj: bash scripts/nix/compile.sh gpui   (lub: compile.sh tauri)"
+  echo "Najpierw zbuduj: bash scripts/nix/compile.sh"
   exit 1
 fi
 
@@ -74,9 +73,6 @@ done
 export GST_PLUGIN_SYSTEM_PATH="$GL"
 export GST_PLUGIN_PATH="$GL"
 export GST_REGISTRY_REUSE_PLUGIN_SCANNER="no"
-export WEBKIT_DISABLE_COMPOSITING_MODE=1
-export WEBKIT_DISABLE_DMABUF_RENDERER=1
-export WEBKIT_USE_GL=software
 
 # GPU detection
 GPU="$(lspci 2>/dev/null | grep -iE "vga|3d|display" | grep -ioE "intel|nvidia|amd" | head -1 || echo "auto")"

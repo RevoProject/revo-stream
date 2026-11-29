@@ -1,7 +1,7 @@
 # Scripts
 
 The GPUI application (`revo-gpui` + `revo-engine`) is the primary build target.
-Legacy Tauri/Svelte scripts are listed separately at the end.
+The legacy Tauri adapter has no run or packaging scripts any more.
 
 ## Core validation (`scripts/core/`)
 
@@ -10,6 +10,13 @@ Legacy Tauri/Svelte scripts are listed separately at the end.
   GPUI tests, GPUI `cargo check`, and Tauri compatibility metadata. Requires no
   GTK/WebKit/libobs host packages. Run after every core slice:
   `bash scripts/core/verify.sh`
+
+- `verify-backend.sh` — the same for `revo-backend`, the engine, and
+  `revo-gpui --features obs-backend`; needs libobs (use `shell.nix`).
+- `sanitize.sh [address|thread] [crate...]` — run the crate tests under a
+  sanitizer (nightly toolchain).
+- `soak.py ENGINE ROOT [--minutes N] [--record]` — run the real engine for a long
+  time and fail when memory or open files keep growing (Linux).
 
 Platform equivalents:
 
@@ -20,9 +27,8 @@ Platform equivalents:
 
 ## Native GPUI development on NixOS (`scripts/nix/`)
 
-- `dev.sh` — run the native GPUI shell (default; delegates to `run-gpui.sh`),
-  the Tauri backend without UI (`dev.sh tauri`), or the legacy frontend
-  (`dev.sh tauri-frontend`).
+- `dev.sh` — run the native GPUI shell (delegates to `run-gpui.sh`);
+  `REVO_GPUI_OBS=1 bash scripts/nix/dev.sh` builds and runs it with the engine.
 - `run-gpui.sh` — the verified GPUI launcher: resolves the X11 client libraries
   and the Vulkan loader with nix, extends `LD_LIBRARY_PATH`, stages the
   `revo-root` OBS layout, and runs the shell with the host NVIDIA driver stack
@@ -32,22 +38,20 @@ Platform equivalents:
   With `REVO_GPUI_OBS=1` the launcher builds `revo-engine` inside `shell.nix`
   and starts the UI with `--obs`:
   `REVO_GPUI_OBS=1 bash scripts/nix/run-gpui.sh`
-- `stage-obs-root.sh` — stage the shared `.local/revo-root` OBS runtime layout
-  from the Nix store and print the resolved `obs-studio` store path.
-- `compile.sh` — build the native GPUI release binary (default) or the legacy
-  Tauri deb + rpm bundles (`bash scripts/nix/compile.sh tauri`).
+- `stage-obs-root.sh [OBS_STORE]` — link libobs effects, OBS plugins, and their
+  data from the Nix store into `REVO_ROOT` (`.local/revo-root`) and print the
+  `obs-studio` store path. Also run by `shell.nix`.
+- `compile.sh` — build the native GPUI release binary (mock data, no engine).
 - `run.sh` — run a built binary: `gpui` (default,
-  `crates/revo-gpui/target/release/revo-gpui`), `tauri`, or an explicit path,
-  with per-binary staleness checks and Nix-provided media dependencies.
-- `all.sh` — full pipeline: compile (gpui by default) -> package `.run` ->
-  clean. `all.sh tauri` runs the same pipeline for the legacy bundles.
-- `package-bundle.sh` — package a built GPUI or Tauri binary into a
-  self-extracting `.run` archive (`gpui` by default); the output is
-  `RevoStream-<version>-nixos-<arch>-linux.run` at the repository root.
-- `repair-debug-profile.sh` — repair an interrupted Cargo debug profile;
-  accepts an optional `Cargo.toml` path.
-- `debug.sh` — run the GPUI shell in debug mode (default); `tauri` and
-  `embedded` run the legacy adapter.
+  `crates/revo-gpui/target/release/revo-gpui`) or an explicit path, with a
+  staleness check and Nix-provided media dependencies.
+- `all.sh` — full pipeline: compile -> package `.run` -> clean.
+- `package-bundle.sh` — package a built binary into a self-extracting `.run`
+  archive; the output is `RevoStream-<version>-nixos-<arch>-linux.run` at the
+  repository root.
+- `repair-debug-profile.sh` — repair an interrupted Cargo debug profile of
+  `revo-gpui` or of the given `Cargo.toml`; run it inside `shell.nix`.
+- `debug.sh` — run the GPUI shell in debug mode.
 
 ## Linux packaging (`scripts/linux/`)
 
@@ -146,21 +150,3 @@ platform:
   `smoke-test-gpui.ps1`.
 - **macOS:** build/audit OBS -> build GPUI + engine -> `package-gpui-app.sh` ->
   post-processing -> `smoke-test-gpui.sh` -> `build-dmg.sh`.
-
-## Legacy Tauri/Svelte scripts
-
-These remain for parity checks until final cutover and are not part of the GPUI
-release pipeline:
-
-- `run.sh` — run the Tauri app in development mode (`pnpm tauri dev`).
-- `run-cef.sh` — run the Tauri app with the `cef` feature after validating
-  `CEF_ROOT` or `CEF_INCLUDE_DIR`/`CEF_LIB_DIR`.
-- `clean.sh` — remove `src-tauri/target` and `.svelte-kit`.
-- `scripts/appimage/build-appimage.sh` — build the legacy Tauri AppImage
-  (`pnpm tauri build --bundles appimage`).
-- `scripts/linux/verify-release.sh`, `scripts/linux/package-portable.sh` —
-  verify/package the Tauri bundle layout under `src-tauri/target/release/bundle`
-  (the GPUI equivalents above use `crates/revo-gpui/target/release/bundle`).
-- `scripts/windows/create-portable-zip.ps1`, `verify-msi.ps1`,
-  `smoke-test-msi.ps1`, `smoke-test-portable.ps1` — legacy Windows Tauri
-  artifact checks.

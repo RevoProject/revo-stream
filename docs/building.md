@@ -15,9 +15,9 @@ It can also connect to an already running engine through
 processes then need the same `REVO_ENGINE_TOKEN` (at least 32 characters).
 
 There is no root Cargo workspace. Build each crate by manifest path. Node.js,
-`pnpm`, WebKitGTK, and Tauri are **not** required for the GPUI application; they
-are only needed for the legacy Tauri/Svelte compatibility path described at the
-end of this document.
+`pnpm`, WebKitGTK, and Tauri are **not** required for the GPUI application;
+WebKitGTK is only needed to check that the legacy adapter described at the end of
+this document still compiles.
 
 - [Linux (supported)](#linux-supported)
 - [NixOS](#nixos)
@@ -109,37 +109,33 @@ OBS, GStreamer, X11 capture libraries, and the GPUI runtime stack.
 ### Development
 
 ```bash
-bash scripts/nix/dev.sh            # native GPUI shell (default)
-bash scripts/nix/dev.sh tauri      # legacy Tauri backend without UI
-bash scripts/nix/dev.sh tauri-frontend
+REVO_GPUI_OBS=1 bash scripts/nix/dev.sh   # UI + real engine, built if needed
+bash scripts/nix/dev.sh                   # UI with mock data
 ```
+
+Both are debug builds. The engine is always rebuilt together with the UI, so
+their protocol versions match.
 
 `run-gpui.sh` resolves the X11 client libraries and the Vulkan loader with
 `nix`, extends `LD_LIBRARY_PATH`, and launches the shell with the host NVIDIA
 driver stack. It needs a desktop session with `DISPLAY` set. Do **not** set
 `VK_ICD_FILENAMES`; GPU rendering relies on default Vulkan device discovery.
 
-To run the real libobs backend, build the engine inside the Nix shell:
-
-```bash
-REVO_GPUI_OBS=1 bash scripts/nix/run-gpui.sh
-```
-
 ### Build the release binary
 
 ```bash
-bash scripts/nix/compile.sh          # native GPUI binary (default)
-bash scripts/nix/compile.sh tauri    # legacy Tauri DEB + RPM bundles
+bash scripts/nix/compile.sh
 ```
 
 The GPUI binary is written to
-`crates/revo-gpui/target/release/revo-gpui`.
+`crates/revo-gpui/target/release/revo-gpui`. It is built without `obs-backend`
+and therefore shows mock data; the complete release is what
+`scripts/linux/package-gpui.sh` stages.
 
 ### Run a pre-built binary
 
 ```bash
 bash scripts/nix/run.sh                     # GPUI binary (default)
-bash scripts/nix/run.sh tauri               # legacy revo-ui binary
 bash scripts/nix/run.sh /path/to/revo-gpui  # explicit binary
 ```
 
@@ -148,15 +144,16 @@ bash scripts/nix/run.sh /path/to/revo-gpui  # explicit binary
 ### Full pipeline
 
 ```bash
-bash scripts/nix/all.sh        # compile -> package .run -> clean (GPUI)
-bash scripts/nix/all.sh tauri  # same pipeline for the legacy bundles
+bash scripts/nix/all.sh   # compile -> package .run -> clean
 ```
 
 The `.run` archive is produced by `scripts/nix/package-bundle.sh` and written to
 the repository root as `RevoStream-<version>-nixos-<arch>-linux.run`.
 
-`shell.nix` prepares `REVO_ROOT` (libobs effects and OBS plugins linked from the
-Nix store) on first shell entry.
+`shell.nix` prepares `REVO_ROOT` (libobs effects, OBS plugins, and their data,
+linked from the Nix store) on every entry through `stage-obs-root.sh`, so an
+updated OBS is picked up by itself. Both plugin layouts are known:
+`lib/obs-plugins` up to OBS 32 and `lib/obs-modules/core` since OBS 33.
 
 ## Windows (partially supported)
 
@@ -259,15 +256,11 @@ The Tauri 2 + Svelte adapter remains buildable as the behavior-parity reference
 until the GPUI cutover completes. Its main window has no interactive UI; the
 Svelte routes were removed and `src/routes/+page.svelte` is a placeholder.
 
-```bash
-pnpm install
-pnpm build
-./run.sh          # pnpm tauri dev with libobs paths
-./run-cef.sh      # optional cef feature (see OBS_CEF_FEASIBILITY.md)
-```
+It has no run or packaging scripts any more; only check that it compiles:
 
-Packaging for this path uses `scripts/appimage/build-appimage.sh` and the legacy
-`scripts/nix/compile.sh tauri` target. Do not use these for GPUI releases.
+```bash
+cargo check --manifest-path src-tauri/Cargo.toml
+```
 
 ## OBS bootstrapper (if needed)
 

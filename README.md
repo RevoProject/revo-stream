@@ -67,11 +67,12 @@ risks, and test strategy.
 
 ### Remaining
 
+- [x] Remove the Tauri run, build, and packaging scripts
 - [ ] Final cutover: remove `src-tauri`, the remaining Svelte routes, Vite/pnpm
       frontend, and Tauri configuration
 - [ ] Remove WebKitGTK/libsoup and other webview-only dependencies after
       installed-package inspection
-- [x] Replace base64 PNG preview frames with a raw-RGBA/native image path
+- [x] Replace base64 PNG preview frames with a raw-BGRA/native image path
 - [ ] Verify the macOS libobs hooks on real hardware
 - [ ] Validate installed artifacts on clean Linux, Windows, and macOS machines
 - [x] Decide the browser-dock strategy: embedded native browser engine
@@ -126,21 +127,18 @@ bash scripts/core/verify.sh
 
 ### Legacy Tauri compatibility path
 
-The legacy path remains buildable as the parity reference:
+The legacy adapter only has to compile, as the parity reference:
 
 ```bash
-pnpm install
-./run.sh
+cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
 ### NixOS
 
 ```bash
-bash scripts/nix/dev.sh       # run the native GPUI shell
-bash scripts/nix/compile.sh   # build the native GPUI release binary
+REVO_GPUI_OBS=1 bash scripts/nix/dev.sh   # build and run UI + real engine
+bash scripts/nix/dev.sh                   # UI with mock data
 ```
-
-`bash scripts/nix/compile.sh tauri` builds the legacy Tauri bundles.
 
 Full instructions for all platforms: [docs/building.md](docs/building.md) ·
 script reference: [docs/scripts.md](docs/scripts.md).
@@ -178,7 +176,7 @@ Human-friendly docs for new contributors and testers:
 - `src-tauri/` — legacy Tauri compatibility adapter.
 - `src/`, `static/` — remaining Svelte parity files and the semantic CSS source
   of truth.
-- `scripts/`, `nix/`, `.github/workflows/` — build, packaging, verification, and
+- `scripts/`, `.github/workflows/` — build, packaging, verification, and
   release automation.
 
 ## Become a Sponsor

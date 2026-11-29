@@ -118,7 +118,7 @@ jobs:
           set -euo pipefail
           bash scripts/macos/install-simde.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/install-simde.log"
           bash scripts/macos/verify-simde.sh 2>&1 | tee "$REVO_DIAGNOSTICS/logs/verify-simde.log"
-          python3 scripts/macos/disable-cef.py
+          python3 scripts/release/disable-cef.py
           python3 scripts/macos/disable-obs-logger.py
           cargo fetch --locked --manifest-path src-tauri/Cargo.toml 2>&1 | tee "$REVO_DIAGNOSTICS/logs/cargo-fetch.log"
           python3 scripts/macos/patch-libobs-bindgen.py

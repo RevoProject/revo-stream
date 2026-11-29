@@ -192,6 +192,8 @@ commands are kept for parity checks until final cutover.
   without Tauri/GTK/WebKit/libobs host dependencies.
 - `bash scripts/core/verify-backend.sh`: the same for `revo-backend`, the engine,
   and `revo-gpui --features obs-backend`; needs libobs (use `shell.nix`).
+- `bash scripts/core/sanitize.sh [address|thread]` and
+  `python3 scripts/core/soak.py ENGINE ROOT`: sanitizer and long-running checks.
 - `cargo test --manifest-path crates/revo-core/Cargo.toml`: run the extracted
   core tests without Tauri, WebKit, GTK, or libobs system dependencies.
 - `cargo test --manifest-path crates/revo-gpui/Cargo.toml`: run native GPUI
@@ -211,33 +213,30 @@ commands are kept for parity checks until final cutover.
 
 ### Legacy Tauri/Svelte compatibility
 
+The adapter has no run or packaging scripts; it only has to keep compiling.
+
 - `pnpm install --frozen-lockfile`: install pinned frontend/Tauri CLI
   dependencies.
 - `pnpm check`: run SvelteKit synchronization and Svelte type checking.
 - `pnpm build`: create the legacy static frontend build.
 - `pnpm dev`: run only the Vite development server.
-- `./run.sh`: run `pnpm tauri dev` with libobs paths and the conditional Linux
-  EGL/DMABUF workaround.
-- `./run-cef.sh`: run the optional `cef` feature after validating
-  `CEF_ROOT` or `CEF_INCLUDE_DIR`/`CEF_LIB_DIR`. The current CEF bridge is not a
-  complete embedded CEF implementation; see `OBS_CEF_FEASIBILITY.md`.
 - `cargo check --manifest-path src-tauri/Cargo.toml`: check the legacy adapter
   when host Tauri/GTK/WebKit and libobs development dependencies are available.
 - `cargo test --manifest-path src-tauri/Cargo.toml`: run legacy adapter tests in
   a fully provisioned native environment.
-- `./clean.sh`: remove `src-tauri/target` and `.svelte-kit`.
 
 ### NixOS
 
 - `bash scripts/nix/dev.sh`: run the native GPUI shell in the Nix
-  environment (default; delegates to `run-gpui.sh`); `dev.sh tauri` runs
-  the Tauri backend without UI.
-- `bash scripts/nix/dev.sh tauri-frontend`: run the legacy Tauri frontend path.
+  environment (delegates to `run-gpui.sh`); with `REVO_GPUI_OBS=1` it builds the
+  engine as well and runs against it.
+- `bash scripts/nix/stage-obs-root.sh`: relink `.local/revo-root` to the current
+  Nix OBS; `shell.nix` does this on entry.
 - `bash scripts/nix/run-gpui.sh`: launch the native GPUI shell with the
   X11/Vulkan runtime stack resolved by nix and the host NVIDIA driver stack
   (verified on the NVIDIA container runtime; requires a desktop session).
-- `bash scripts/nix/compile.sh`: build the native GPUI release binary
-  (default); `compile.sh tauri` builds legacy DEB and RPM bundles.
+- `bash scripts/nix/compile.sh`: build the native GPUI release binary (mock
+  data; `obs-backend` is off).
 - `bash scripts/nix/run.sh`: run the default release binary with Nix-provided
   media dependencies; an explicit binary path may be supplied.
 - `bash scripts/nix/all.sh`: run the compile, portable-package, and cleanup
@@ -250,8 +249,6 @@ commands are kept for parity checks until final cutover.
 
 ### Release and packaging
 
-- `scripts/appimage/build-appimage.sh`: build the current Tauri AppImage
-  (legacy parity path, not part of the GPUI release pipeline).
 - `bash scripts/linux/package-gpui.sh [OBS_INSTALL]`: stage the GPUI tree and
   build the portable tar.gz and self-extracting `.run`.
 - `bash scripts/linux/package-gpui-bundles.sh [STAGED_DIR]`: build the GPUI

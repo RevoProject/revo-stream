@@ -23,6 +23,11 @@ This runs the UI with mock data (best for UI development).
 cargo build --manifest-path crates/revo-backend/Cargo.toml --bin revo-engine
 cargo run --manifest-path crates/revo-gpui/Cargo.toml --features obs-backend -- --obs
 ```
+On NixOS one command builds both binaries and starts them:
+
+```bash
+REVO_GPUI_OBS=1 bash scripts/nix/dev.sh
+```
 
 ## 5. Standard validation
 ```bash

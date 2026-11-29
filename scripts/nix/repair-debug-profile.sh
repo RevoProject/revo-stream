@@ -6,13 +6,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-MANIFEST="${1:-$PROJECT_DIR/src-tauri/Cargo.toml}"
+MANIFEST="${1:-$PROJECT_DIR/crates/revo-gpui/Cargo.toml}"
 TARGET_DIR="$(cd "$(dirname "$MANIFEST")" && pwd)/target"
 LOG="$(mktemp)"
 trap 'rm -f "$LOG"' EXIT
 
 set +e
-cargo check --manifest-path "$MANIFEST" --no-default-features 2>&1 | tee "$LOG"
+cargo check --manifest-path "$MANIFEST" 2>&1 | tee "$LOG"
 status=${PIPESTATUS[0]}
 set -e
 
@@ -26,7 +26,7 @@ if grep -Fq "$TARGET_DIR/debug/build/" "$LOG" \
   echo "Detected an interrupted/corrupt Cargo debug profile." >&2
   echo "Cleaning only target/debug and rebuilding once..." >&2
   cargo clean --manifest-path "$MANIFEST" --profile dev
-  exec cargo check --manifest-path "$MANIFEST" --no-default-features
+  exec cargo check --manifest-path "$MANIFEST"
 fi
 
 echo "Cargo check failed for a reason unrelated to stale build-script artifacts; not cleaning." >&2
