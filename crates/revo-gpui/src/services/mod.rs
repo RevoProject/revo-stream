@@ -4,6 +4,7 @@ pub mod mock;
 pub mod engine;
 #[cfg(feature = "obs-backend")]
 pub mod obs;
+pub mod tray;
 
 use revo_core::service::BackendService;
 

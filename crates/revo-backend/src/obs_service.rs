@@ -128,6 +128,8 @@ pub struct ObsBackendRuntime {
     /// What snapshots report from disk and from the module list.
     catalog: RefCell<Option<(Instant, Catalog)>>,
     obs_was_stopped: bool,
+    /// Whether the recording was started by the stream and ends with it.
+    recording_follows_stream: bool,
     started: Instant,
     disk_checked: Instant,
     /// Levels last pushed, by source id.
@@ -297,6 +299,7 @@ impl ObsBackendRuntime {
             select_options: None,
             catalog: RefCell::new(None),
             obs_was_stopped: false,
+            recording_follows_stream: false,
             started: Instant::now(),
             disk_checked: Instant::now(),
             pushed_levels: HashMap::new(),
@@ -630,7 +633,10 @@ impl ObsBackendRuntime {
                 let path = self.resolve_record_path();
                 recording::start_recording(&mut self.runtime, path)
             }
-            BackendCommand::StopRecording => recording::stop_recording(&mut self.runtime),
+            BackendCommand::StopRecording => {
+                self.recording_follows_stream = false;
+                recording::stop_recording(&mut self.runtime)
+            }
             BackendCommand::StartStreaming => {
                 let settings = crate::settings::core::settings_get()?;
                 if settings.stream_key == revo_core::settings::KEPT_SECRET {
@@ -638,9 +644,29 @@ impl ObsBackendRuntime {
                 }
                 let target =
                     streaming::StreamTarget::new(&settings.stream_url, &settings.stream_key)?;
-                streaming::start_streaming_to(&mut self.runtime, &target)
+                let started = streaming::start_streaming_to(&mut self.runtime, &target)?;
+                use crate::settings::output_config::enabled;
+                let record = enabled(&settings, "auto_record_on_stream");
+                if !record || !self.runtime.output_record.is_null() {
+                    return Ok(started);
+                }
+                // The stream runs either way; a failed recording is reported.
+                let path = self.resolve_record_path();
+                match recording::start_recording(&mut self.runtime, path) {
+                    Ok(message) => {
+                        self.recording_follows_stream = true;
+                        Ok(format!("{started}; {message}"))
+                    }
+                    Err(error) => Err(format!(
+                        "streaming, but the automatic recording did not start: {error}"
+                    )),
+                }
             }
-            BackendCommand::StopStreaming => streaming::stop_streaming(&mut self.runtime),
+            BackendCommand::StopStreaming => {
+                let stopped = streaming::stop_streaming(&mut self.runtime);
+                self.stop_following_recording();
+                stopped
+            }
             BackendCommand::ForcePreviewResolution => {
                 self.preview_resolution_requests += 1;
                 Ok("preview resolution refresh requested".into())
@@ -903,6 +929,13 @@ impl ObsBackendRuntime {
     }
 
     /// Brings a running libobs in line with the saved video settings.
+    /// Ends a recording the stream has started, along with the stream.
+    fn stop_following_recording(&mut self) {
+        if std::mem::take(&mut self.recording_follows_stream) {
+            let _ = recording::stop_recording(&mut self.runtime);
+        }
+    }
+
     fn apply_audio_devices(&mut self) {
         if let Some(settings) = self.settings.as_ref() {
             crate::runtime::global_audio::apply(&mut self.runtime, settings);
@@ -914,8 +947,31 @@ impl ObsBackendRuntime {
             return Ok(());
         };
         let config = crate::settings::output_config::VideoConfig::from_settings(settings);
+        let rescale = settings.autorescale_inputs.unwrap_or(false);
+        let before = self.runtime.video_config.map(|config| config.base);
+        let placements = before
+            .filter(|before| *before != config.base && before.0 > 0 && before.1 > 0)
+            .map(|before| {
+                (
+                    before,
+                    crate::scenes::scene_items::placements(&self.runtime),
+                )
+            });
         crate::settings::video_settings::apply_video_config(&mut self.runtime, config)
-            .map_err(|error| format!("settings saved, but video is unchanged: {error}"))
+            .map_err(|error| format!("settings saved, but video is unchanged: {error}"))?;
+        if let Some((before, placements)) = placements {
+            let factor = if rescale {
+                (
+                    config.base.0 as f32 / before.0 as f32,
+                    config.base.1 as f32 / before.1 as f32,
+                )
+            } else {
+                (1.0, 1.0)
+            };
+            crate::scenes::scene_items::place(placements, factor);
+            self.collection_dirty_since.get_or_insert_with(Instant::now);
+        }
+        Ok(())
     }
 
     /// Whether an output changed state on its own since the last call.
@@ -930,6 +986,10 @@ impl ObsBackendRuntime {
         let Some(messages) = messages else {
             return false;
         };
+        // The stream ended on its own.
+        if self.runtime.output_stream.is_null() {
+            self.stop_following_recording();
+        }
         if let Some(message) = messages.into_iter().last() {
             self.last_error = Some(message);
         }

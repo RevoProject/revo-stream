@@ -747,6 +747,15 @@ pub struct Workspace {
         crate::components::modal::SettingsSection,
         crate::components::modal::OutputTab,
     )>,
+    /// Present while closing the window only minimizes it.
+    tray: Option<crate::services::tray::Tray>,
+    /// Whether the tray was asked for, also when there is none.
+    tray_wanted: bool,
+    /// Frames missed in a row, and whether the preview gave up because of them.
+    #[cfg(feature = "obs-backend")]
+    preview_misses: u32,
+    #[cfg(feature = "obs-backend")]
+    preview_paused: bool,
     /// Font the interface is set in.
     ui_font: &'static str,
     /// State the backend reported last.
@@ -1173,6 +1182,12 @@ impl Workspace {
             #[cfg(feature = "obs-backend")]
             studio_preview_frame: None,
             settings_place: None,
+            tray: None,
+            tray_wanted: false,
+            #[cfg(feature = "obs-backend")]
+            preview_misses: 0,
+            #[cfg(feature = "obs-backend")]
+            preview_paused: false,
             ui_font: crate::theme::BUNDLED_FONT,
             last_snapshot: BackendSnapshot::default(),
             refresh_in_flight: false,
@@ -1334,6 +1349,7 @@ impl Workspace {
         self.warm_source_settings(&snapshot, cx);
         self.resolve_pending_properties(&snapshot, cx);
         self.apply_theme_style(&snapshot, cx);
+        self.apply_tray(&snapshot, cx);
         self.last_snapshot = snapshot;
         cx.notify();
     }
@@ -1418,6 +1434,69 @@ impl Workspace {
             Some(serde_json::Value::Number(value)) => value.as_i64().is_some_and(|v| v != 0),
             _ => false,
         }
+    }
+
+    /// Shows or removes the tray icon as the settings say.
+    fn apply_tray(&mut self, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
+        let settings = snapshot.settings.as_ref();
+        let wanted = settings.is_some_and(|settings| settings.minimize_to_tray == Some(true));
+        if wanted == self.tray_wanted {
+            return;
+        }
+        self.tray_wanted = wanted;
+        if !wanted {
+            self.tray = None;
+            return;
+        }
+        cx.spawn(async move |workspace, cx| {
+            let tray = cx
+                .background_executor()
+                .spawn(async { crate::services::tray::Tray::show() })
+                .await;
+            let shown = workspace.update(cx, |workspace, cx| match tray {
+                // Switched off meanwhile.
+                Ok(_) if !workspace.tray_wanted => false,
+                Ok(tray) => {
+                    workspace.tray = Some(tray);
+                    true
+                }
+                Err(error) => {
+                    workspace.state.status = format!("No system tray: {error}");
+                    cx.notify();
+                    false
+                }
+            });
+            if !matches!(shown, Ok(true)) {
+                return;
+            }
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let running = workspace.update(cx, |workspace, cx| {
+                    let Some(tray) = &workspace.tray else {
+                        return false;
+                    };
+                    for event in tray.events() {
+                        match event {
+                            crate::services::tray::TrayEvent::Quit => cx.quit(),
+                            crate::services::tray::TrayEvent::Show => {
+                                cx.activate(true);
+                                for window in cx.windows() {
+                                    let _ =
+                                        window.update(cx, |_, window, _| window.activate_window());
+                                }
+                            }
+                        }
+                    }
+                    true
+                });
+                if !matches!(running, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn apply_theme_style(&mut self, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
@@ -1766,6 +1845,24 @@ impl Workspace {
         crate::services::preview_request_size(shown, self.preview_scale, self.preview_quality())
     }
 
+    /// Records whether a frame was missed; `true` when the preview gave up over
+    /// it, which it only does with "Auto-retry preview" switched off.
+    #[cfg(feature = "obs-backend")]
+    fn count_preview_miss(&mut self, failed: bool) -> bool {
+        self.preview_misses = if failed { self.preview_misses + 1 } else { 0 };
+        let settings = self.state.settings.as_ref();
+        let retry = settings
+            .and_then(|settings| settings.auto_retry_preview)
+            .unwrap_or(true);
+        // A scene change or a busy moment costs a few frames.
+        if retry || self.preview_misses < 10 || self.preview_paused {
+            return false;
+        }
+        self.preview_paused = true;
+        self.preview_frame = None;
+        true
+    }
+
     #[cfg(feature = "obs-backend")]
     fn preview_interval_ms(&self) -> u32 {
         // The planner shows the picture itself.
@@ -1836,11 +1933,18 @@ impl Workspace {
                 Ok(false) => continue,
                 Err(_) => return,
             }
+            if workspace
+                .read_with(cx, |workspace, _| workspace.preview_paused)
+                .unwrap_or(true)
+            {
+                continue;
+            }
             let backend_for_program = backend.clone();
             let program = cx
                 .background_executor()
                 .spawn(async move { capture_scene_frame(&backend_for_program, size, interval) })
                 .await;
+            let failed = program.is_err();
             let program = program.ok().and_then(preview_frame_image);
             let studio_preview = match &preview_scene {
                 Some(scene) => {
@@ -1865,6 +1969,9 @@ impl Workspace {
                     }
                     if studio_preview.is_some() {
                         workspace.studio_preview_frame = studio_preview;
+                    }
+                    if workspace.count_preview_miss(failed) {
+                        cx.notify();
                     }
                     // Redrawing the whole window for nothing is expensive.
                     if changed {
@@ -3890,6 +3997,27 @@ impl Workspace {
                 );
         }
         #[cfg(feature = "obs-backend")]
+        if self.preview_paused {
+            return band
+                .gap_2()
+                .text_color(self.theme.text_muted)
+                .child("The preview stopped.")
+                .child(
+                    crate::components::modal_shell::action_button(
+                        "retry-preview",
+                        "Retry preview",
+                        crate::components::modal_shell::ButtonKind::Plain,
+                        true,
+                        self.theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.preview_paused = false;
+                        this.preview_misses = 0;
+                        cx.notify();
+                    })),
+                );
+        }
+        #[cfg(feature = "obs-backend")]
         {
             // Scene aspect ratio for the capture frames: the configured
             // canvas resolution when known, otherwise the 16:9 default.
@@ -5235,7 +5363,20 @@ pub fn run_native_app() {
                     focus: true,
                     ..WindowOptions::default()
                 },
-                |_, cx| cx.new(Workspace::new),
+                |window, cx| {
+                    let workspace = cx.new(Workspace::new);
+                    let weak = workspace.downgrade();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        let keep = weak
+                            .read_with(cx, |workspace, _| workspace.tray.is_some())
+                            .unwrap_or(false);
+                        if keep {
+                            window.minimize_window();
+                        }
+                        !keep
+                    });
+                    workspace
+                },
             )
             .expect("failed to open RevoStream native window");
             cx.activate(true);

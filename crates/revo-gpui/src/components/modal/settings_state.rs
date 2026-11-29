@@ -127,13 +127,7 @@ const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 7] = [
 
 /// Options that are stored but that neither the engine nor the interface acts on
 /// yet. Rows say so, instead of looking broken.
-const INACTIVE: [&str; 4] = [
-    "auto_record_on_stream",
-    "language",
-    // Rows of typed settings go by their element id.
-    "toggle-minimize-tray",
-    "toggle-autorescale",
-];
+const INACTIVE: [&str; 1] = ["language"];
 
 /// What an option that was never set amounts to, so lists do not show their first
 /// entry instead.
@@ -169,7 +163,8 @@ pub fn default_choice(key: &str) -> &'static str {
 
 /// Whether an option has no effect yet.
 pub fn is_inactive(key: &str) -> bool {
-    INACTIVE.contains(&key) || key == "toggle-auto-retry"
+    // Rows of typed settings go by their element id. Only Linux has a tray.
+    INACTIVE.contains(&key) || (key == "toggle-minimize-tray" && !cfg!(target_os = "linux"))
 }
 
 /// Rail order, used by [`SettingsDraft::dirty_sections`].

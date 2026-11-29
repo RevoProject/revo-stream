@@ -1618,14 +1618,14 @@ impl SettingsModal {
                     ))
                     .child(self.group_label("Other functions"))
                     .child(self.toggle_row(
-                        "Minimize to system tray",
+                        "Keep running in the system tray when closed",
                         self.draft.bool_value(|s| s.minimize_to_tray),
                         "toggle-minimize-tray",
                         SettingsDraft::toggle_minimize_to_tray,
                         cx,
                     ))
                     .child(self.profile_toggle_row(
-                        "Automatically record when start streaming",
+                        "Record automatically while streaming",
                         "auto_record_on_stream",
                         cx,
                     ))
@@ -2415,14 +2415,14 @@ impl SettingsModal {
                         ),
                     )
                     .child(self.toggle_row(
-                        "Autorescale inputs on change scene resolution",
+                        "Rescale sources when the canvas resolution changes",
                         self.draft.bool_value(|s| s.autorescale_inputs),
                         "toggle-autorescale",
                         SettingsDraft::toggle_autorescale_inputs,
                         cx,
                     ))
                     .child(self.toggle_row(
-                        "Auto-retry preview",
+                        "Retry the preview automatically",
                         self.draft.bool_value(|s| s.auto_retry_preview),
                         "toggle-auto-retry",
                         SettingsDraft::toggle_auto_retry_preview,

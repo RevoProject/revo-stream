@@ -112,3 +112,61 @@ pub fn find_scene_item_by_name(
     }
     None
 }
+
+/// Where one item is, in canvas pixels.
+pub struct Placement {
+    item: *mut revo_lib::obs::obs_scene_item,
+    pos: revo_lib::obs::vec2,
+    scale: revo_lib::obs::vec2,
+    bounds: revo_lib::obs::vec2,
+}
+
+/// Placement of every item of every scene. Valid until items are removed.
+pub fn placements(runtime: &crate::ObsRuntime) -> Vec<Placement> {
+    let mut out = Vec::new();
+    for scene in runtime.scenes.values() {
+        let mut items: Vec<*mut revo_lib::obs::obs_scene_item> = Vec::new();
+        // SAFETY: the scene is alive and keeps its items alive.
+        unsafe {
+            revo_lib::obs::obs_scene_enum_items(
+                scene.scene,
+                Some(collect_scene_items_cb),
+                &mut items as *mut _ as *mut std::os::raw::c_void,
+            );
+            for item in items {
+                let mut placement = Placement {
+                    item,
+                    pos: std::mem::zeroed(),
+                    scale: std::mem::zeroed(),
+                    bounds: std::mem::zeroed(),
+                };
+                revo_lib::obs::obs_sceneitem_get_pos(item, &mut placement.pos);
+                revo_lib::obs::obs_sceneitem_get_scale(item, &mut placement.scale);
+                revo_lib::obs::obs_sceneitem_get_bounds(item, &mut placement.bounds);
+                out.push(placement);
+            }
+        }
+    }
+    out
+}
+
+/// Puts items back after the canvas changed, scaled by this factor. Set
+/// explicitly because whether libobs does it on its own depends on its version.
+pub fn place(placements: Vec<Placement>, factor: (f32, f32)) {
+    for mut placement in placements {
+        // SAFETY: no item was removed since `placements`.
+        unsafe {
+            for vector in [
+                &mut placement.pos,
+                &mut placement.scale,
+                &mut placement.bounds,
+            ] {
+                vector.__bindgen_anon_1.__bindgen_anon_1.x *= factor.0;
+                vector.__bindgen_anon_1.__bindgen_anon_1.y *= factor.1;
+            }
+            revo_lib::obs::obs_sceneitem_set_pos(placement.item, &placement.pos);
+            revo_lib::obs::obs_sceneitem_set_scale(placement.item, &placement.scale);
+            revo_lib::obs::obs_sceneitem_set_bounds(placement.item, &placement.bounds);
+        }
+    }
+}
