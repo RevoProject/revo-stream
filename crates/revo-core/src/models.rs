@@ -182,6 +182,16 @@ pub struct SourcePropertyOption {
     pub label: String,
 }
 
+/// The limits libobs gives a number property, and whether it asks for a
+/// slider rather than a plain number box.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct PropertyRange {
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub slider: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SourcePropertySpec {
     pub key: String,
@@ -189,6 +199,9 @@ pub struct SourcePropertySpec {
     pub kind: String,
     pub hint: String,
     pub options: Vec<SourcePropertyOption>,
+    /// Set for `int` and `float` properties.
+    #[serde(default)]
+    pub range: Option<PropertyRange>,
 }
 
 /// Full settings payload for one source, mirroring the engine's

@@ -26,6 +26,7 @@ use crate::{
         ModalSize,
     },
     components::scroll_area::ScrollArea,
+    components::slider::Slider,
     theme::RevoTheme,
 };
 use std::cell::RefCell;
@@ -105,6 +106,7 @@ fn rebuild_specs(specs: Vec<SourcePropertySpec>) -> Vec<SourcePropertySpec> {
                 kind: "font".into(),
                 hint: String::new(),
                 options: Vec::new(),
+                range: None,
             });
             rebuilt.push(SourcePropertySpec {
                 key: "font_size".into(),
@@ -112,6 +114,7 @@ fn rebuild_specs(specs: Vec<SourcePropertySpec>) -> Vec<SourcePropertySpec> {
                 kind: "int".into(),
                 hint: String::new(),
                 options: Vec::new(),
+                range: None,
             });
         } else {
             rebuilt.push(spec);
@@ -164,6 +167,16 @@ impl NumberDraft {
     fn parsed(&self) -> Option<i32> {
         self.value.trim().parse::<i32>().ok()
     }
+}
+
+/// A number the way a property box shows it: whole, or with the decimals
+/// that matter.
+fn format_number(value: f64, whole: bool) -> String {
+    if whole {
+        return format!("{}", value.round() as i64);
+    }
+    let text = format!("{value:.4}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// Draft editor for one typed source property.
@@ -473,6 +486,7 @@ impl SourcePropertiesModal {
                             label: "Text file (UTF-8)".into(),
                         },
                     ],
+                    range: None,
                 },
             );
             let mode_text = if mode_value {
@@ -1418,6 +1432,20 @@ impl SourcePropertiesModal {
                 let focused = self.focused_field == Some(field_index);
                 let id: &'static str =
                     Box::leak(format!("source-param-text-{field_index}").into_boxed_str());
+                let slider = self.number_slider(
+                    format!("source-param-slider-{field_index}"),
+                    spec,
+                    &value,
+                    cx,
+                    move |this, text| {
+                        if let Some((_, ParamDraft::Text(slot))) = this.params.get_mut(param_index)
+                        {
+                            *slot = text;
+                        }
+                    },
+                );
+                let sliding = slider.is_some();
+                row = row.children(slider);
                 row = row.child(self.text_field(
                     id,
                     focused,
@@ -1441,7 +1469,7 @@ impl SourcePropertiesModal {
                         })),
                     );
                 }
-                if kind == "int" || kind == "float" {
+                if (kind == "int" || kind == "float") && !sliding {
                     for (sign, step) in [("−", -1.), ("+", 1.)] {
                         row = row.child(
                             action_button(
@@ -1574,6 +1602,43 @@ impl SourcePropertiesModal {
             });
         })
         .detach();
+    }
+
+    /// The slider of a number property that libobs wants as one, sharing its
+    /// value with the text box beside it. `apply` writes the text into the
+    /// right draft.
+    fn number_slider(
+        &self,
+        id: String,
+        spec: &SourcePropertySpec,
+        value: &str,
+        cx: &mut Context<Self>,
+        apply: impl Fn(&mut Self, String) + 'static,
+    ) -> Option<gpui::AnyElement> {
+        let range = spec
+            .range
+            .filter(|range| range.slider && range.max > range.min)?;
+        let whole = spec.kind == "int";
+        let current = value.trim().parse::<f64>().unwrap_or(range.min);
+        let this = cx.entity().downgrade();
+        let step = if whole {
+            range.step.max(1.)
+        } else {
+            range.step
+        };
+        Some(
+            Slider::new(id, current, (range.min, range.max), step, self.theme).render(
+                move |next, _, cx| {
+                    let text = format_number(next, whole);
+                    this.update(cx, |this, cx| {
+                        apply(this, text);
+                        this.notice = None;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            ),
+        )
     }
 
     /// Changes a number by this many of its smallest steps shown.
@@ -2368,7 +2433,30 @@ impl SourcePropertiesModal {
                         );
                     row.into_any_element()
                 } else {
-                    self.text_field(id, focused, value, false, field_index, window, cx)
+                    let slider = self.number_slider(
+                        format!("filter-param-slider-{field_index}"),
+                        spec,
+                        &value,
+                        cx,
+                        move |this, text| {
+                            if let Some((_, ParamDraft::Text(slot))) = this
+                                .filter_settings
+                                .as_mut()
+                                .and_then(|draft| draft.drafts.get_mut(param_index))
+                            {
+                                *slot = text;
+                            }
+                        },
+                    );
+                    let field = self.text_field(id, focused, value, false, field_index, window, cx);
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .flex_1()
+                        .children(slider)
+                        .child(field)
                         .into_any_element()
                 }
             }
@@ -2585,6 +2673,7 @@ mod tests {
             kind: kind.into(),
             hint: String::new(),
             options: Vec::new(),
+            range: None,
         }
     }
 
@@ -2852,6 +2941,7 @@ mod source_caret_tests {
                 kind: kind.into(),
                 hint: String::new(),
                 options: Vec::new(),
+                range: None,
             };
             let specs = [
                 ("text", "text"),

@@ -541,6 +541,7 @@ fn mock_source_specs(source_type: &str) -> Vec<SourcePropertySpec> {
         kind: kind.to_string(),
         hint: String::new(),
         options: Vec::new(),
+        range: None,
     };
     match source_type {
         "text_ft2_source_v2" => vec![

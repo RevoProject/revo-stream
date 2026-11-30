@@ -403,6 +403,26 @@ pub fn collect_source_property_specs(
                     "text".to_string()
                 };
 
+                let range = if prop_type == revo_lib::obs::obs_property_type_OBS_PROPERTY_INT {
+                    Some(revo_core::models::PropertyRange {
+                        min: revo_lib::obs::obs_property_int_min(prop) as f64,
+                        max: revo_lib::obs::obs_property_int_max(prop) as f64,
+                        step: revo_lib::obs::obs_property_int_step(prop) as f64,
+                        slider: revo_lib::obs::obs_property_int_type(prop)
+                            == revo_lib::obs::obs_number_type_OBS_NUMBER_SLIDER,
+                    })
+                } else if prop_type == revo_lib::obs::obs_property_type_OBS_PROPERTY_FLOAT {
+                    Some(revo_core::models::PropertyRange {
+                        min: revo_lib::obs::obs_property_float_min(prop),
+                        max: revo_lib::obs::obs_property_float_max(prop),
+                        step: revo_lib::obs::obs_property_float_step(prop),
+                        slider: revo_lib::obs::obs_property_float_type(prop)
+                            == revo_lib::obs::obs_number_type_OBS_NUMBER_SLIDER,
+                    })
+                } else {
+                    None
+                };
+
                 if kind == "info" && key.is_empty() {
                     key = format!("__info_{}", out.len());
                 }
@@ -414,6 +434,7 @@ pub fn collect_source_property_specs(
                         kind,
                         hint,
                         options,
+                        range,
                     });
                 }
             }
