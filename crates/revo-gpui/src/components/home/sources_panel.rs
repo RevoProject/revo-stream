@@ -1,3 +1,7 @@
+use std::time::{Duration, Instant};
+
+use revo_core::service::{MediaAction, MediaState, MediaStatus};
+
 use gpui::{
     div, prelude::*, px, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render,
     SharedString, Window,
@@ -5,6 +9,7 @@ use gpui::{
 
 use crate::{
     actions::{ComponentEvent, ContextMenuTarget, MoveDirection, QuickSourceAction},
+    components::slider::Slider,
     theme::RevoTheme,
 };
 
@@ -22,11 +27,136 @@ pub struct SourcesPanel {
     pub sources: Vec<SourceItem>,
     pub selected_id: Option<String>,
     pub theme: RevoTheme,
+    /// Playback of the sources that have any, as the engine last said.
+    pub media: Vec<MediaStatus>,
+    /// Where a seek bar is being dragged to, or was left until the engine
+    /// has caught up: source id, milliseconds, and when it was set.
+    pub scrub: Option<(String, u64, Instant)>,
+}
+
+/// How long a seek bar stays where it was put while the engine catches up.
+const SCRUB_HOLD: Duration = Duration::from_millis(1500);
+
+/// `3:05`, or `1:02:03` from an hour on.
+pub fn clock(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match hours {
+        0 => format!("{minutes}:{seconds:02}"),
+        hours => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
 }
 
 impl gpui::EventEmitter<ComponentEvent> for SourcesPanel {}
 
 impl SourcesPanel {
+    pub fn set_media(&mut self, media: Vec<MediaStatus>) {
+        self.media = media;
+        if let Some((id, target, since)) = &self.scrub {
+            let reached = self
+                .media
+                .iter()
+                .find(|status| &status.id == id)
+                .is_none_or(|status| status.time_ms.abs_diff(*target) < 1000);
+            if reached || since.elapsed() > SCRUB_HOLD {
+                self.scrub = None;
+            }
+        }
+    }
+
+    /// Play/pause, restart, stop, the seek bar and the time of one media
+    /// source, shown under its row.
+    fn media_controls(
+        &self,
+        status: &MediaStatus,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme;
+        let id = status.id.clone();
+        let playing = status.state == MediaState::Playing;
+        let known = status.duration_ms > 0;
+        let shown = match &self.scrub {
+            Some((scrub_id, target, _)) if scrub_id == &id => *target,
+            _ => status.time_ms,
+        };
+        let button = |name: &'static str, icon: &'static str, action: MediaAction| {
+            let id = id.clone();
+            div()
+                .id(SharedString::from(format!("media-{name}-{id}")))
+                .cursor_pointer()
+                .px_1p5()
+                .py_1()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.surface_active)
+                .child(crate::components::icon::icon(theme.text, icon, 12.))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(ComponentEvent::ControlMedia {
+                        id: id.clone(),
+                        action,
+                    });
+                }))
+        };
+        let play = button(
+            "play",
+            if playing { "pause" } else { "play" },
+            if playing {
+                MediaAction::Pause
+            } else {
+                MediaAction::Play
+            },
+        );
+        let restart = button("restart", "restart", MediaAction::Restart);
+        let stop = button("stop", "stop", MediaAction::Stop);
+        let seek_id = id.clone();
+        let this = cx.entity().downgrade();
+        let slider = Slider::new(
+            format!("media-seek-{id}"),
+            shown as f64,
+            (0., status.duration_ms.max(1) as f64),
+            0.,
+            theme,
+        )
+        .enabled(known)
+        .render(window, cx, move |next, done, _, cx| {
+            let target = next as u64;
+            this.update(cx, |panel, cx| {
+                panel.scrub = Some((seek_id.clone(), target, Instant::now()));
+                if done {
+                    cx.emit(ComponentEvent::ControlMedia {
+                        id: seek_id.clone(),
+                        action: MediaAction::Seek(target),
+                    });
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .px_2()
+            .pb_1()
+            .text_size(px(10.5))
+            .text_color(theme.text_secondary)
+            .child(play)
+            .child(restart)
+            .child(stop)
+            .child(slider)
+            .child(div().flex_none().child(SharedString::from(if known {
+                format!("{} / {}", clock(shown), clock(status.duration_ms))
+            } else {
+                clock(shown)
+            })))
+            .into_any_element()
+    }
+
     pub fn select(&mut self, id: &str) -> Option<ComponentEvent> {
         self.sources.iter().any(|source| source.id == id).then(|| {
             self.selected_id = Some(id.to_owned());
@@ -200,7 +330,7 @@ pub(crate) fn source_type_icon(source_type: &str, audio_capable: bool) -> &'stat
 }
 
 impl Render for SourcesPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let mut list = div().flex().flex_col().gap_1().pb_2();
         for source in self.sources.clone().into_iter().rev() {
             let selected = self.selected_id.as_deref() == Some(&source.id);
@@ -211,207 +341,209 @@ impl Render for SourcesPanel {
             let up_id = id.clone();
             let down_id = id.clone();
             let menu_id = id.clone();
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("source-row-{id}")))
-                    .cursor_pointer()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1p5()
-                    // Same row height as the Scenes panel rows (which carry
-                    // the 72x40 thumbnails).
-                    .min_h(px(48.))
-                    .bg(if selected {
-                        self.theme.surface_selected
-                    } else {
-                        self.theme.surface
-                    })
-                    .border_1()
-                    .border_color(if selected {
-                        self.theme.border_selected
-                    } else {
-                        self.theme.border
-                    })
-                    .rounded_lg()
-                    // Plan §15.1: single click selects, double click opens
-                    // the source editor (Svelte parity).
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        if event.click_count() >= 2 {
-                            cx.emit(ComponentEvent::EditSource(id.clone()));
-                            return;
-                        }
-                        if let Some(event) = this.select(&id) {
+            let media = self
+                .media
+                .iter()
+                .find(|status| status.id == id)
+                .cloned()
+                .map(|status| self.media_controls(&status, window, cx));
+            let row = div()
+                .id(SharedString::from(format!("source-row-{id}")))
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                // Same row height as the Scenes panel rows (which carry
+                // the 72x40 thumbnails).
+                .min_h(px(48.))
+                .bg(if selected {
+                    self.theme.surface_selected
+                } else {
+                    self.theme.surface
+                })
+                .border_1()
+                .border_color(if selected {
+                    self.theme.border_selected
+                } else {
+                    self.theme.border
+                })
+                .rounded_lg()
+                // Plan §15.1: single click selects, double click opens
+                // the source editor (Svelte parity).
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if event.click_count() >= 2 {
+                        cx.emit(ComponentEvent::EditSource(id.clone()));
+                        return;
+                    }
+                    if let Some(event) = this.select(&id) {
+                        cx.emit(event);
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let position = (f32::from(event.position.x), f32::from(event.position.y));
+                        if let Some(event) = this.open_menu(&menu_id, position) {
                             cx.emit(event);
-                            cx.notify();
                         }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            let position =
-                                (f32::from(event.position.x), f32::from(event.position.y));
-                            if let Some(event) = this.open_menu(&menu_id, position) {
-                                cx.emit(event);
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .child(crate::components::icon::icon(
-                        if selected {
-                            self.theme.text_strong
+                        cx.notify();
+                    }),
+                )
+                .child(crate::components::icon::icon(
+                    if selected {
+                        self.theme.text_strong
+                    } else {
+                        self.theme.text_muted
+                    },
+                    source_type_icon(&source.source_type, source.audio_capable),
+                    14.,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(source.name.clone()),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("source-up-{up_id}")))
+                        .when(!source.locked, |control| control.cursor_pointer())
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(self.theme.surface_active)
+                        .text_color(if source.locked {
+                            self.theme.text_disabled
                         } else {
-                            self.theme.text_muted
-                        },
-                        source_type_icon(&source.source_type, source.audio_capable),
-                        14.,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(source.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("source-up-{up_id}")))
-                            .when(!source.locked, |control| control.cursor_pointer())
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(self.theme.surface_active)
-                            .text_color(if source.locked {
+                            self.theme.text
+                        })
+                        .child(crate::components::icon::icon(
+                            if source.locked {
                                 self.theme.text_disabled
                             } else {
                                 self.theme.text
-                            })
-                            .child(crate::components::icon::icon(
-                                if source.locked {
-                                    self.theme.text_disabled
-                                } else {
-                                    self.theme.text
-                                },
-                                "chevron-up",
-                                12.,
-                            ))
-                            .when(!source.locked, |control| {
-                                control.on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(event) = this.move_source(&up_id, MoveDirection::Up)
-                                    {
-                                        cx.emit(event);
-                                        cx.notify();
-                                    }
-                                }))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("source-down-{down_id}")))
-                            .when(!source.locked, |control| control.cursor_pointer())
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(self.theme.surface_active)
-                            .text_color(if source.locked {
+                            },
+                            "chevron-up",
+                            12.,
+                        ))
+                        .when(!source.locked, |control| {
+                            control.on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(event) = this.move_source(&up_id, MoveDirection::Up) {
+                                    cx.emit(event);
+                                    cx.notify();
+                                }
+                            }))
+                        }),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("source-down-{down_id}")))
+                        .when(!source.locked, |control| control.cursor_pointer())
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(self.theme.surface_active)
+                        .text_color(if source.locked {
+                            self.theme.text_disabled
+                        } else {
+                            self.theme.text
+                        })
+                        .child(crate::components::icon::icon(
+                            if source.locked {
                                 self.theme.text_disabled
                             } else {
                                 self.theme.text
-                            })
-                            .child(crate::components::icon::icon(
-                                if source.locked {
-                                    self.theme.text_disabled
-                                } else {
-                                    self.theme.text
-                                },
-                                "chevron-down",
-                                12.,
-                            ))
-                            .when(!source.locked, |control| {
-                                control.on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(event) =
-                                        this.move_source(&down_id, MoveDirection::Down)
-                                    {
-                                        cx.emit(event);
-                                        cx.notify();
-                                    }
-                                }))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("source-visible-{visible_id}")))
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(self.theme.surface_active)
-                            .child(crate::components::icon::icon(
-                                self.theme.text,
-                                if source.visible { "eye" } else { "eye-off" },
-                                13.,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            },
+                            "chevron-down",
+                            12.,
+                        ))
+                        .when(!source.locked, |control| {
+                            control.on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(event) = this.toggle_visibility(&visible_id) {
+                                if let Some(event) = this.move_source(&down_id, MoveDirection::Down)
+                                {
                                     cx.emit(event);
                                     cx.notify();
                                 }
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("source-lock-{lock_id}")))
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(self.theme.surface_active)
-                            .child(crate::components::icon::icon(
-                                self.theme.text,
-                                if source.locked { "lock" } else { "unlock" },
-                                13.,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(event) = this.toggle_lock(&lock_id) {
-                                    cx.emit(event);
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("source-edit-{edit_id}")))
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(self.theme.accent)
-                            .child(crate::components::icon::icon(
-                                self.theme.on_accent,
-                                "pencil",
-                                13.,
-                            ))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(ComponentEvent::EditSource(edit_id.clone()));
-                            })),
-                    ),
-            );
+                            }))
+                        }),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("source-visible-{visible_id}")))
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(self.theme.surface_active)
+                        .child(crate::components::icon::icon(
+                            self.theme.text,
+                            if source.visible { "eye" } else { "eye-off" },
+                            13.,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(event) = this.toggle_visibility(&visible_id) {
+                                cx.emit(event);
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("source-lock-{lock_id}")))
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(self.theme.surface_active)
+                        .child(crate::components::icon::icon(
+                            self.theme.text,
+                            if source.locked { "lock" } else { "unlock" },
+                            13.,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(event) = this.toggle_lock(&lock_id) {
+                                cx.emit(event);
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("source-edit-{edit_id}")))
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(self.theme.accent)
+                        .child(crate::components::icon::icon(
+                            self.theme.on_accent,
+                            "pencil",
+                            13.,
+                        ))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(ComponentEvent::EditSource(edit_id.clone()));
+                        })),
+                );
+            list = list.child(div().flex().flex_col().child(row).children(media));
         }
         // Svelte header parity: the contextual action (labeled with what it
         // does — Interact / Text Edit / Change color / Select file / Select
@@ -496,6 +628,8 @@ mod tests {
             }],
             selected_id: None,
             theme: RevoTheme::future(),
+            media: Vec::new(),
+            scrub: None,
         };
         panel.select("text-1");
         assert_eq!(
@@ -527,6 +661,8 @@ mod tests {
             }],
             selected_id: None,
             theme: RevoTheme::future(),
+            media: Vec::new(),
+            scrub: None,
         };
         assert_eq!(
             panel.open_menu("camera", (12.0, 24.0)),
@@ -571,6 +707,8 @@ mod tests {
             ],
             selected_id: None,
             theme: RevoTheme::future(),
+            media: Vec::new(),
+            scrub: None,
         };
 
         assert_eq!(
@@ -581,5 +719,34 @@ mod tests {
             })
         );
         assert_eq!(panel.sources[1].id, "bottom");
+    }
+
+    #[test]
+    fn the_clock_runs_to_hours() {
+        assert_eq!(clock(0), "0:00");
+        assert_eq!(clock(5_999), "0:05");
+        assert_eq!(clock(185_000), "3:05");
+        assert_eq!(clock(3_723_000), "1:02:03");
+    }
+
+    #[test]
+    fn a_seek_bar_holds_its_place_until_the_engine_arrives() {
+        let status = |time_ms| MediaStatus {
+            id: "clip".into(),
+            state: MediaState::Playing,
+            time_ms,
+            duration_ms: 60_000,
+        };
+        let mut panel = SourcesPanel {
+            sources: Vec::new(),
+            selected_id: None,
+            theme: RevoTheme::future(),
+            media: Vec::new(),
+            scrub: Some(("clip".into(), 30_000, Instant::now())),
+        };
+        panel.set_media(vec![status(2_000)]);
+        assert!(panel.scrub.is_some(), "still where it was dragged to");
+        panel.set_media(vec![status(30_400)]);
+        assert!(panel.scrub.is_none(), "the engine is there");
     }
 }

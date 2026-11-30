@@ -160,7 +160,12 @@ fn font_family<R: Read + Seek>(reader: &mut R, font: u64) -> Option<String> {
     let (offset, length) = (0..tables).find_map(|index| {
         let record = index * 16;
         (directory.get(record..record + 4)? == b"name")
-            .then(|| Some((be32(&directory, record + 8)?, be32(&directory, record + 12)? as usize)))
+            .then(|| {
+                Some((
+                    be32(&directory, record + 8)?,
+                    be32(&directory, record + 12)? as usize,
+                ))
+            })
             .flatten()
     })?;
     // A name table is a few kilobytes; anything bigger is not one.
@@ -225,7 +230,9 @@ mod tests {
         let mut records = Vec::new();
         for (platform, language, id, text) in names {
             let bytes: Vec<u8> = if *platform == 3 {
-                text.encode_utf16().flat_map(|unit| unit.to_be_bytes()).collect()
+                text.encode_utf16()
+                    .flat_map(|unit| unit.to_be_bytes())
+                    .collect()
             } else {
                 text.bytes().collect()
             };

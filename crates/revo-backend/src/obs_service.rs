@@ -141,6 +141,8 @@ pub struct ObsBackendRuntime {
     disk_checked: Instant,
     /// Levels last pushed, by source id.
     pushed_levels: HashMap<String, u32>,
+    /// Playback last pushed.
+    pushed_media: Vec<revo_core::service::MediaStatus>,
     /// Live Settings option catalog (encoders/formats/devices) refreshed on
     /// `StartObs`; surfaced verbatim through every snapshot (plan §6–8).
     select_options: Option<revo_core::service::SnapshotSelectOptions>,
@@ -282,6 +284,21 @@ impl ObsBackendRuntime {
         changed
     }
 
+    /// Every media source's playback, when any of it differs from what was
+    /// last sent.
+    pub(crate) fn changed_media(&mut self) -> Option<Vec<revo_core::service::MediaStatus>> {
+        if !self.runtime.initialized {
+            return None;
+        }
+        let current =
+            crate::sources::media::statuses(&self.runtime, &crate::collect_sources(&self.runtime));
+        if current == self.pushed_media {
+            return None;
+        }
+        self.pushed_media = current.clone();
+        Some(current)
+    }
+
     pub fn new(root_dir: Option<String>, platform: Box<dyn ObsPlatform + Send>) -> Self {
         Self {
             runtime: ObsRuntime::default(),
@@ -311,6 +328,7 @@ impl ObsBackendRuntime {
             started: Instant::now(),
             disk_checked: Instant::now(),
             pushed_levels: HashMap::new(),
+            pushed_media: Vec::new(),
         }
     }
 
@@ -580,6 +598,7 @@ impl BackendRuntime for ObsBackendRuntime {
             enabled_plugin_modules: self.enabled_modules_snapshot(),
             select_options: self.select_options.clone(),
             stats: self.stats(),
+            media: crate::sources::media::statuses(runtime, &sources),
         })
     }
 
@@ -812,6 +831,9 @@ impl ObsBackendRuntime {
                     .update()?,
             )
             .map(|message| format!("source muted: {id} -> {muted} ({message})")),
+            BackendCommand::ControlMedia { id, action } => {
+                crate::sources::media::control(&self.runtime, &id, action)
+            }
             BackendCommand::SetSourceVolumeLocked { id, locked } => {
                 source_flags::with_scene_item(&self.runtime, &id, |_, source| {
                     // SAFETY: the source is alive for this call.

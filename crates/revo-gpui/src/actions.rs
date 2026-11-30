@@ -101,6 +101,11 @@ pub enum ComponentEvent {
         all_scenes: bool,
     },
     ToggleSourceLock(String),
+    /// Plays, pauses or seeks a media source.
+    ControlMedia {
+        id: String,
+        action: revo_core::service::MediaAction,
+    },
     MoveSource {
         id: String,
         direction: MoveDirection,

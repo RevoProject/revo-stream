@@ -510,6 +510,9 @@ impl WorkspaceState {
                 all_scenes,
             },
             ComponentEvent::ToggleSourceLock(id) => BackendCommand::ToggleSourceLock(id),
+            ComponentEvent::ControlMedia { id, action } => {
+                BackendCommand::ControlMedia { id, action }
+            }
             ComponentEvent::MoveSource { id, direction } => {
                 BackendCommand::MoveSource { id, direction }
             }
@@ -1080,6 +1083,8 @@ impl Workspace {
             theme,
         });
         let sources = cx.new(|_| SourcesPanel {
+            media: Vec::new(),
+            scrub: None,
             sources: vec![
                 SourceItem {
                     id: "camera".into(),
@@ -1391,6 +1396,7 @@ impl Workspace {
         self.sources.update(cx, |panel, cx| {
             panel.sources = snapshot_source_items(&snapshot);
             panel.selected_id = snapshot.selected_source.clone();
+            panel.set_media(snapshot.media.clone());
             cx.notify();
         });
         let first = !std::mem::replace(&mut self.state.booted, true);
@@ -2400,6 +2406,12 @@ impl Workspace {
                 self.engine_down = false;
                 if let Some(snapshot) = events.snapshot {
                     self.apply_snapshot(snapshot, cx);
+                }
+                if let Some(media) = events.media {
+                    self.sources.update(cx, |panel, cx| {
+                        panel.set_media(media);
+                        cx.notify();
+                    });
                 }
                 if !events.levels.is_empty() {
                     self.tools_mixer.update(cx, |mixer, cx| {

@@ -87,6 +87,11 @@ pub enum BackendCommand {
         id: String,
         filters: Vec<crate::models::SourceFilterItem>,
     },
+    /// Plays, pauses or seeks a media source.
+    ControlMedia {
+        id: String,
+        action: MediaAction,
+    },
     SetSourceVolume {
         id: String,
         percent: f64,
@@ -208,6 +213,41 @@ pub struct SourceSnapshotItem {
     pub source_type: String,
     pub visible: bool,
     pub audio_capable: bool,
+}
+
+/// Where a media source is in what it plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaState {
+    Playing,
+    Paused,
+    /// Opening or buffering.
+    Loading,
+    Stopped,
+    Ended,
+    Error,
+}
+
+/// The playback of one media source (a video or audio file, a slideshow).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaStatus {
+    pub id: String,
+    pub state: MediaState,
+    pub time_ms: u64,
+    /// 0 when the length is not known, as with a stream.
+    pub duration_ms: u64,
+}
+
+/// What can be done to a media source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaAction {
+    Play,
+    Pause,
+    Restart,
+    Stop,
+    Next,
+    Previous,
+    /// To this many milliseconds from the start.
+    Seek(u64),
 }
 
 /// One labelled selectable value shared by every `BackendSnapshot` option
@@ -414,6 +454,9 @@ pub struct BackendSnapshot {
     pub select_options: Option<SnapshotSelectOptions>,
     #[serde(default)]
     pub stats: Option<EngineStats>,
+    /// Playback of the sources that have any.
+    #[serde(default)]
+    pub media: Vec<MediaStatus>,
 }
 
 impl Default for BackendSnapshot {
@@ -461,6 +504,7 @@ impl Default for BackendSnapshot {
             available_source_types: Vec::new(),
             select_options: None,
             stats: None,
+            media: Vec::new(),
         }
     }
 }

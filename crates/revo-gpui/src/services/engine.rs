@@ -70,6 +70,8 @@ struct Inbound {
     state: Mutex<Option<BackendSnapshot>>,
     /// Meter levels not collected yet, newest per source.
     levels: Mutex<HashMap<String, u32>>,
+    /// Newest playback of the media sources, until collected.
+    media: Mutex<Option<Vec<revo_core::service::MediaStatus>>>,
 }
 
 impl Inbound {
@@ -111,6 +113,8 @@ fn read_replies(mut stream: Box<dyn EngineStream + Send>, inbound: Arc<Inbound>)
                     *lock(&inbound.state) = Some(snapshot);
                 } else if let EngineToUi::AudioLevels(levels) = message {
                     lock(&inbound.levels).extend(levels);
+                } else if let EngineToUi::MediaStates(media) = message {
+                    *lock(&inbound.media) = Some(media);
                 } else if let Some(request_id) = message.request_id() {
                     inbound.deliver(request_id, Reply::Control(message));
                 }
@@ -345,6 +349,8 @@ pub struct EngineEvents {
     pub notice: Option<String>,
     /// Meter levels that changed, by source id.
     pub levels: Vec<(String, u32)>,
+    /// The playback of the media sources, when it changed.
+    pub media: Option<Vec<revo_core::service::MediaStatus>>,
 }
 
 /// UI-side handle to the engine process, replacing the process when it dies.
@@ -476,6 +482,7 @@ impl EngineClient {
                     snapshot: lock(&connection.inbound.state).take(),
                     notice: None,
                     levels: lock(&connection.inbound.levels).drain().collect(),
+                    media: lock(&connection.inbound.media).take(),
                 })
             }
             Err(error) => error,
@@ -511,6 +518,7 @@ impl EngineClient {
             snapshot: Some(self.snapshot()?),
             notice: Some(notice),
             levels: Vec::new(),
+            media: None,
         })
     }
 
