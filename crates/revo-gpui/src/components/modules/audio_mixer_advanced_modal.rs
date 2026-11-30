@@ -207,7 +207,7 @@ impl AudioMixerAdvancedModal {
 impl gpui::EventEmitter<MixerEvent> for AudioMixerAdvancedModal {}
 
 impl Render for AudioMixerAdvancedModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if self.open_id.is_none() || self.draft.is_none() {
             return div();
         }
@@ -273,37 +273,37 @@ impl Render for AudioMixerAdvancedModal {
         // caption puts it back in the middle.
         let pan = draft.balance_pan();
         let this = cx.entity().downgrade();
-        let balance_control = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .flex_1()
-            .child(
-                Slider::new("advanced-balance", f64::from(pan), (-100., 100.), 1., theme).render(
-                    move |next, _, cx| {
-                        this.update(cx, |this, cx| {
-                            this.set_balance_pan(next.round() as i32);
+        let balance_control =
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .flex_1()
+                .child(
+                    Slider::new("advanced-balance", f64::from(pan), (-100., 100.), 1., theme)
+                        .render(window, cx, move |next, _, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.set_balance_pan(next.round() as i32);
+                                cx.notify();
+                            })
+                            .ok();
+                        }),
+                )
+                .child(
+                    div()
+                        .id("advanced-balance-center")
+                        .cursor_pointer()
+                        .w(px(64.))
+                        .flex_none()
+                        .text_align(gpui::TextAlign::Right)
+                        .text_color(theme.text)
+                        .child(SharedString::from(balance_label(pan)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_balance_pan(0);
                             cx.notify();
-                        })
-                        .ok();
-                    },
-                ),
-            )
-            .child(
-                div()
-                    .id("advanced-balance-center")
-                    .cursor_pointer()
-                    .w(px(64.))
-                    .flex_none()
-                    .text_align(gpui::TextAlign::Right)
-                    .text_color(theme.text)
-                    .child(SharedString::from(balance_label(pan)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_balance_pan(0);
-                        cx.notify();
-                    })),
-            );
+                        })),
+                );
 
         // Tracks: one compact horizontal chip row instead of six stacked
         // full-width buttons.

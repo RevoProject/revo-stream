@@ -89,9 +89,14 @@ impl Slider {
         self
     }
 
+    /// Draws the slider. `on_change` gets each value the pointer picks, and
+    /// `true` for the one the button is released on, which is the one to act
+    /// on where acting is costly (seeking a video).
     pub fn render(
         self,
-        on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+        on_change: impl Fn(f64, bool, &mut Window, &mut App) + 'static,
     ) -> gpui::AnyElement {
         let Slider {
             id,
@@ -106,6 +111,11 @@ impl Slider {
         // Painted by this frame's track, read by this frame's listeners.
         let track_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
         let on_change = Rc::new(on_change);
+        let pressed = window.use_keyed_state(
+            ElementId::Name(SharedString::from(format!("{id}-pressed"))),
+            cx,
+            |_, _| false,
+        );
         let read = {
             let track_bounds = Rc::clone(&track_bounds);
             move |x: Pixels| {
@@ -126,9 +136,8 @@ impl Slider {
         } else {
             (theme.border_strong, theme.text_disabled)
         };
-        let element_id = ElementId::Name(id.clone());
         let mut root = div()
-            .id(element_id)
+            .id(ElementId::Name(id.clone()))
             .flex()
             .flex_row()
             .items_center()
@@ -166,26 +175,42 @@ impl Slider {
             );
         if enabled {
             let down = {
-                let on_change = Rc::clone(&on_change);
-                let read = read.clone();
+                let (on_change, read, pressed) =
+                    (Rc::clone(&on_change), read.clone(), pressed.clone());
                 move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                    pressed.update(cx, |pressed, _| *pressed = true);
                     if let Some(next) = read(event.position.x) {
-                        on_change(next, window, cx);
+                        on_change(next, false, window, cx);
                     }
                     cx.stop_propagation();
+                }
+            };
+            // The button may come up anywhere, on the slider or off it.
+            let up = {
+                let (on_change, read, pressed) =
+                    (Rc::clone(&on_change), read.clone(), pressed.clone());
+                move |event: &gpui::MouseUpEvent, window: &mut Window, cx: &mut App| {
+                    if !pressed.update(cx, |pressed, _| std::mem::replace(pressed, false)) {
+                        return;
+                    }
+                    if let Some(next) = read(event.position.x) {
+                        on_change(next, true, window, cx);
+                    }
                 }
             };
             let drag_id = id.clone();
             root = root
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, down)
+                .on_mouse_up(MouseButton::Left, up.clone())
+                .on_mouse_up_out(MouseButton::Left, up)
                 .on_drag(SliderDrag(id), |_, _, _, cx| cx.new(|_| DragGhost))
                 .on_drag_move(move |event: &gpui::DragMoveEvent<SliderDrag>, window, cx| {
                     if event.drag(cx).0 != drag_id {
                         return;
                     }
                     if let Some(next) = read(event.event.position.x) {
-                        on_change(next, window, cx);
+                        on_change(next, false, window, cx);
                     }
                 });
         }
@@ -225,5 +250,74 @@ mod tests {
         assert_eq!(fraction(-100., -100., 100.), 0.);
         assert_eq!(fraction(0., -100., 100.), 0.5);
         assert_eq!(fraction(500., -100., 100.), 1.);
+    }
+
+    struct Host {
+        value: f64,
+        released: Option<f64>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+            let this = cx.entity().downgrade();
+            div().w(px(212.)).h(px(40.)).child(
+                Slider::new("test", self.value, (0., 100.), 1., RevoTheme::future()).render(
+                    window,
+                    cx,
+                    move |next, done, _, cx| {
+                        this.update(cx, |host, cx| {
+                            host.value = next;
+                            if done {
+                                host.released = Some(next);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn pressing_drags_and_releases_where_the_pointer_is(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, _| Host {
+            value: 0.,
+            released: None,
+        });
+        cx.run_until_parked();
+        let none = gpui::Modifiers::default();
+        // The track runs from 6 to 206 across the 212 px of the slider.
+        cx.simulate_mouse_down(gpui::point(px(106.), px(10.)), MouseButton::Left, none);
+        host.update(cx, |host, _| {
+            assert!((host.value - 50.).abs() <= 1., "{}", host.value);
+            assert_eq!(host.released, None);
+        });
+        cx.simulate_mouse_move(gpui::point(px(120.), px(10.)), MouseButton::Left, none);
+        cx.simulate_mouse_move(gpui::point(px(500.), px(300.)), MouseButton::Left, none);
+        host.update(cx, |host, _| assert_eq!(host.value, 100.));
+        cx.simulate_mouse_up(gpui::point(px(500.), px(300.)), MouseButton::Left, none);
+        host.update(cx, |host, _| assert_eq!(host.released, Some(100.)));
+        // Nothing follows the pointer once the button is up.
+        cx.simulate_mouse_move(gpui::point(px(6.), px(10.)), MouseButton::Left, none);
+        host.update(cx, |host, _| assert_eq!(host.value, 100.));
+    }
+
+    #[gpui::test]
+    fn a_click_releases_where_it_was_pressed(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, _| Host {
+            value: 0.,
+            released: None,
+        });
+        cx.run_until_parked();
+        let none = gpui::Modifiers::default();
+        cx.simulate_click(gpui::point(px(56.), px(10.)), none);
+        host.update(cx, |host, _| {
+            assert!(
+                (host.released.unwrap() - 25.).abs() <= 1.,
+                "{:?}",
+                host.released
+            );
+        });
     }
 }

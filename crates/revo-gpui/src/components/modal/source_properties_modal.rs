@@ -1436,6 +1436,7 @@ impl SourcePropertiesModal {
                     format!("source-param-slider-{field_index}"),
                     spec,
                     &value,
+                    window,
                     cx,
                     move |this, text| {
                         if let Some((_, ParamDraft::Text(slot))) = this.params.get_mut(param_index)
@@ -1612,6 +1613,7 @@ impl SourcePropertiesModal {
         id: String,
         spec: &SourcePropertySpec,
         value: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
         apply: impl Fn(&mut Self, String) + 'static,
     ) -> Option<gpui::AnyElement> {
@@ -1628,7 +1630,9 @@ impl SourcePropertiesModal {
         };
         Some(
             Slider::new(id, current, (range.min, range.max), step, self.theme).render(
-                move |next, _, cx| {
+                window,
+                cx,
+                move |next, _, _, cx| {
                     let text = format_number(next, whole);
                     this.update(cx, |this, cx| {
                         apply(this, text);
@@ -2437,6 +2441,7 @@ impl SourcePropertiesModal {
                         format!("filter-param-slider-{field_index}"),
                         spec,
                         &value,
+                        window,
                         cx,
                         move |this, text| {
                             if let Some((_, ParamDraft::Text(slot))) = this
