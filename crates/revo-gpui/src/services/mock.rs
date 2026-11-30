@@ -3,7 +3,7 @@ use revo_core::models::{
 };
 use revo_core::service::{
     clamp_volume_percent, upsert_source_list, BackendCommand, BackendError, BackendRuntime,
-    BackendSnapshot, MoveDirection, PlacedSource,
+    BackendSnapshot, MediaAction, MediaState, MediaStatus, MoveDirection, PlacedSource,
 };
 use std::collections::HashMap;
 
@@ -16,11 +16,18 @@ pub struct MockBackendRuntime {
     /// the type defaults `source_settings` reports (engine parity: the
     /// engine stores nested obs_data and flattens it into string params).
     source_params: HashMap<String, HashMap<String, String>>,
+    /// When each playing media source was at `time_ms`: the mock has no
+    /// decoder, so it lets the clock run.
+    media_clock: HashMap<String, std::time::Instant>,
 }
+
+/// Length of the clips the mock plays.
+const MOCK_CLIP_MS: u64 = 185_000;
 
 impl Default for MockBackendRuntime {
     fn default() -> Self {
         Self {
+            media_clock: HashMap::new(),
             snapshot: BackendSnapshot {
                 selected_scene: Some("Main Camera".into()),
                 selected_source: Some("lower-third".into()),
@@ -232,7 +239,9 @@ impl BackendRuntime for MockBackendRuntime {
                 self.snapshot.scenes.push(name.clone());
                 self.snapshot.selected_scene = Some(name);
             }
-            BackendCommand::AddSource { name, source_type } => {
+            BackendCommand::AddSource {
+                name, source_type, ..
+            } => {
                 let name = name.trim().to_string();
                 if name.is_empty() {
                     return Err(BackendError::Runtime("source name required".into()));
@@ -248,6 +257,14 @@ impl BackendRuntime for MockBackendRuntime {
                 {
                     counter += 1;
                     id = format!("{slug}-{counter}");
+                }
+                if source_type == "ffmpeg_source" {
+                    self.snapshot.media.push(MediaStatus {
+                        id: id.clone(),
+                        state: MediaState::Paused,
+                        time_ms: 0,
+                        duration_ms: MOCK_CLIP_MS,
+                    });
                 }
                 self.snapshot.sources.push(id.clone());
                 self.snapshot.visible_sources.push(id.clone());
@@ -300,6 +317,45 @@ impl BackendRuntime for MockBackendRuntime {
                         MoveDirection::Bottom => 0,
                     };
                     reorder(&mut self.snapshot.sources, &id, to_index);
+                }
+            }
+            BackendCommand::ControlMedia { id, action } => {
+                let now = self
+                    .snapshot()
+                    .map(|snapshot| snapshot.media)
+                    .unwrap_or_default();
+                self.snapshot.media = now;
+                let Some(status) = self
+                    .snapshot
+                    .media
+                    .iter_mut()
+                    .find(|status| status.id == id)
+                else {
+                    return Err(BackendError::Runtime(format!("{id} has no playback")));
+                };
+                match action {
+                    MediaAction::Play => {
+                        if matches!(status.state, MediaState::Ended | MediaState::Stopped) {
+                            status.time_ms = 0;
+                        }
+                        status.state = MediaState::Playing;
+                    }
+                    MediaAction::Pause => status.state = MediaState::Paused,
+                    MediaAction::Restart => {
+                        status.time_ms = 0;
+                        status.state = MediaState::Playing;
+                    }
+                    MediaAction::Stop => {
+                        status.time_ms = 0;
+                        status.state = MediaState::Stopped;
+                    }
+                    MediaAction::Next | MediaAction::Previous => {}
+                    MediaAction::Seek(ms) => status.time_ms = ms.min(status.duration_ms),
+                }
+                if status.state == MediaState::Playing {
+                    self.media_clock.insert(id, std::time::Instant::now());
+                } else {
+                    self.media_clock.remove(&id);
                 }
             }
             BackendCommand::SetSourceVolume { id, percent } => {
@@ -427,7 +483,19 @@ impl BackendRuntime for MockBackendRuntime {
     }
 
     fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
-        Ok(self.snapshot.clone())
+        let mut snapshot = self.snapshot.clone();
+        for status in &mut snapshot.media {
+            if let (MediaState::Playing, Some(since)) =
+                (status.state, self.media_clock.get(&status.id))
+            {
+                let reached = status.time_ms + since.elapsed().as_millis() as u64;
+                status.time_ms = reached.min(status.duration_ms);
+                if reached >= status.duration_ms {
+                    status.state = MediaState::Ended;
+                }
+            }
+        }
+        Ok(snapshot)
     }
 }
 
@@ -541,6 +609,7 @@ fn mock_source_specs(source_type: &str) -> Vec<SourcePropertySpec> {
         kind: kind.to_string(),
         hint: String::new(),
         options: Vec::new(),
+        range: None,
     };
     match source_type {
         "text_ft2_source_v2" => vec![
@@ -806,6 +875,46 @@ mod tests {
             Some("/dev/video0"),
             "the quick device picker prefills from a stored device"
         );
+    }
+
+    #[test]
+    fn media_sources_play_pause_and_seek() {
+        let mut mock = MockBackendRuntime::default();
+        mock.execute(BackendCommand::AddSource {
+            name: "Clip".into(),
+            source_type: "ffmpeg_source".into(),
+            params: Default::default(),
+        })
+        .unwrap();
+        let state = |mock: &MockBackendRuntime| mock.snapshot().unwrap().media[0].clone();
+        assert_eq!(state(&mock).state, MediaState::Paused);
+        let id = state(&mock).id;
+        let control = |mock: &mut MockBackendRuntime, action| {
+            mock.execute(BackendCommand::ControlMedia {
+                id: id.clone(),
+                action,
+            })
+            .unwrap()
+        };
+        control(&mut mock, MediaAction::Seek(90_000));
+        assert_eq!(state(&mock).time_ms, 90_000);
+        control(&mut mock, MediaAction::Play);
+        assert_eq!(state(&mock).state, MediaState::Playing);
+        control(&mut mock, MediaAction::Pause);
+        assert_eq!(state(&mock).state, MediaState::Paused);
+        control(&mut mock, MediaAction::Seek(u64::MAX));
+        assert_eq!(state(&mock).time_ms, MOCK_CLIP_MS);
+        control(&mut mock, MediaAction::Stop);
+        assert_eq!(
+            (state(&mock).state, state(&mock).time_ms),
+            (MediaState::Stopped, 0)
+        );
+        assert!(mock
+            .execute(BackendCommand::ControlMedia {
+                id: "camera".into(),
+                action: MediaAction::Play
+            })
+            .is_err());
     }
 }
 

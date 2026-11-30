@@ -218,6 +218,47 @@ impl ColorPickerPopup {
     }
 }
 
+/// Drag markers: a press on the saturation/value area or the hue strip.
+struct SvDrag;
+struct HueDrag;
+
+/// What follows the pointer while one of them is dragged; paints nothing.
+struct DragGhost;
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl ColorPickerPopup {
+    /// Reads the pointer against where the area was painted: the popup may
+    /// have been moved to fit into the window. Outside it clamps to the edge.
+    fn pick_sv(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<'_, Self>) {
+        let Some(area) = self.sv_bounds.get() else {
+            return;
+        };
+        let s = ((position.x - area.left()) / area.size.width).clamp(0.0, 1.0);
+        let v = 1.0 - ((position.y - area.top()) / area.size.height).clamp(0.0, 1.0);
+        if let Some(event) = self.choose(ColorPick::Sv { s, v }) {
+            cx.emit(event);
+        }
+        cx.notify();
+    }
+
+    fn pick_hue(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<'_, Self>) {
+        let Some(area) = self.hue_bounds.get() else {
+            return;
+        };
+        let across = (position.x - area.left()) / area.size.width;
+        let h = (across * 360.0).clamp(0.0, 359.99);
+        if let Some(event) = self.choose(ColorPick::Hue { h }) {
+            cx.emit(event);
+        }
+        cx.notify();
+    }
+}
+
 /// Normalizes one accepted input form to `#RRGGBB`: either a hex string or
 /// an OBS ABGR integer arriving un-normalized from settings payloads.
 fn normalize(value: String) -> String {
@@ -248,27 +289,10 @@ impl Render for ColorPickerPopup {
         // Clicks are read against where the areas were painted: the popup may
         // have been moved to fit into the window.
         let sv_handler = cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            let Some(area) = this.sv_bounds.get() else {
-                return;
-            };
-            let s = ((event.position.x - area.left()) / area.size.width).clamp(0.0, 1.0);
-            let v = 1.0 - ((event.position.y - area.top()) / area.size.height).clamp(0.0, 1.0);
-            if let Some(event) = this.choose(ColorPick::Sv { s, v }) {
-                cx.emit(event);
-            }
-            cx.notify();
+            this.pick_sv(event.position, cx);
         });
-
         let hue_handler = cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            let Some(area) = this.hue_bounds.get() else {
-                return;
-            };
-            let across = (event.position.x - area.left()) / area.size.width;
-            let h = (across * 360.0).clamp(0.0, 359.99);
-            if let Some(event) = this.choose(ColorPick::Hue { h }) {
-                cx.emit(event);
-            }
-            cx.notify();
+            this.pick_hue(event.position, cx);
         });
 
         // Saturation/value area: hue base + white (left→right) + black
@@ -278,6 +302,8 @@ impl Render for ColorPickerPopup {
                 .unwrap_or(0xffffff),
         );
         let sv_area = div()
+            .id("color-picker-sv")
+            .on_drag(SvDrag, |_, _, _, cx| cx.new(|_| DragGhost))
             .relative()
             .w_full()
             .h(px(SV_HEIGHT))
@@ -345,6 +371,8 @@ impl Render for ColorPickerPopup {
             (0xff00ff, 0xff0000),
         ];
         let mut strip = div()
+            .id("color-picker-hue")
+            .on_drag(HueDrag, |_, _, _, cx| cx.new(|_| DragGhost))
             .relative()
             .flex()
             .flex_row()
@@ -519,6 +547,18 @@ impl Render for ColorPickerPopup {
             .right_0()
             .bottom_0()
             .left_0()
+            // A press on either area keeps tracking the pointer until it is
+            // released, also outside the area (and the popup).
+            .on_drag_move(
+                cx.listener(|this, event: &gpui::DragMoveEvent<SvDrag>, _, cx| {
+                    this.pick_sv(event.event.position, cx);
+                }),
+            )
+            .on_drag_move(
+                cx.listener(|this, event: &gpui::DragMoveEvent<HueDrag>, _, cx| {
+                    this.pick_hue(event.event.position, cx);
+                }),
+            )
             .child(
                 div()
                     .id("color-picker-backdrop")
@@ -640,5 +680,50 @@ mod tests {
                 assert!((saturation - 0.5).abs() < 0.02 && (value - 0.5).abs() < 0.02);
             });
         }
+    }
+
+    #[gpui::test]
+    fn dragging_keeps_picking_until_the_button_is_released(cx: &mut gpui::TestAppContext) {
+        let (picker, cx) = cx.add_window_view(|_, _| ColorPickerPopup::default());
+        picker.update(cx, |picker, cx| {
+            picker.open(
+                ColorField::QuickAction {
+                    source_id: "a".into(),
+                },
+                "#FF0000".into(),
+                (200., 100.),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let area = picker.update(cx, |picker, _| picker.sv_bounds.get().unwrap());
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(area.center(), MouseButton::Left, none);
+        // Moves past the drag threshold, then leaves the area on the right.
+        cx.simulate_mouse_move(
+            area.center() + gpui::point(px(10.), px(0.)),
+            MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_move(
+            gpui::point(area.right() + px(50.), area.top() + area.size.height / 4.),
+            MouseButton::Left,
+            none,
+        );
+        picker.update(cx, |picker, _| {
+            let (_, saturation, value) = hex_to_hsv(&picker.draft);
+            assert!(saturation > 0.99, "clamped to the right edge: {saturation}");
+            assert!((value - 0.75).abs() < 0.03, "{value}");
+        });
+        cx.simulate_mouse_up(
+            gpui::point(area.right() + px(50.), area.top() + area.size.height / 4.),
+            MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_move(area.center(), MouseButton::Left, none);
+        picker.update(cx, |picker, _| {
+            let (_, saturation, _) = hex_to_hsv(&picker.draft);
+            assert!(saturation > 0.99, "released: no more tracking");
+        });
     }
 }

@@ -68,21 +68,23 @@ pub fn extract_source_params(
         if let Ok(font_key) = std::ffi::CString::new("font") {
             let font_obj = revo_lib::obs::obs_data_get_obj(settings, font_key.as_ptr());
             if !font_obj.is_null() {
+                // A source nobody has set the font of yet holds the face and
+                // size only as defaults, which `has_user_value` ignores; the
+                // getters return those, and the editor must show them.
                 if let Ok(face_key) = std::ffi::CString::new("face") {
-                    if revo_lib::obs::obs_data_has_user_value(font_obj, face_key.as_ptr()) {
-                        let face_ptr =
-                            revo_lib::obs::obs_data_get_string(font_obj, face_key.as_ptr());
-                        if !face_ptr.is_null() {
-                            let face = std::ffi::CStr::from_ptr(face_ptr)
-                                .to_string_lossy()
-                                .to_string();
+                    let face_ptr = revo_lib::obs::obs_data_get_string(font_obj, face_key.as_ptr());
+                    if !face_ptr.is_null() {
+                        let face = std::ffi::CStr::from_ptr(face_ptr)
+                            .to_string_lossy()
+                            .to_string();
+                        if !face.is_empty() {
                             params.insert("font_face".to_string(), face);
                         }
                     }
                 }
                 if let Ok(size_key) = std::ffi::CString::new("size") {
-                    if revo_lib::obs::obs_data_has_user_value(font_obj, size_key.as_ptr()) {
-                        let size = revo_lib::obs::obs_data_get_int(font_obj, size_key.as_ptr());
+                    let size = revo_lib::obs::obs_data_get_int(font_obj, size_key.as_ptr());
+                    if size > 0 {
                         params.insert("font_size".to_string(), size.to_string());
                     }
                 }
@@ -403,6 +405,26 @@ pub fn collect_source_property_specs(
                     "text".to_string()
                 };
 
+                let range = if prop_type == revo_lib::obs::obs_property_type_OBS_PROPERTY_INT {
+                    Some(revo_core::models::PropertyRange {
+                        min: revo_lib::obs::obs_property_int_min(prop) as f64,
+                        max: revo_lib::obs::obs_property_int_max(prop) as f64,
+                        step: revo_lib::obs::obs_property_int_step(prop) as f64,
+                        slider: revo_lib::obs::obs_property_int_type(prop)
+                            == revo_lib::obs::obs_number_type_OBS_NUMBER_SLIDER,
+                    })
+                } else if prop_type == revo_lib::obs::obs_property_type_OBS_PROPERTY_FLOAT {
+                    Some(revo_core::models::PropertyRange {
+                        min: revo_lib::obs::obs_property_float_min(prop),
+                        max: revo_lib::obs::obs_property_float_max(prop),
+                        step: revo_lib::obs::obs_property_float_step(prop),
+                        slider: revo_lib::obs::obs_property_float_type(prop)
+                            == revo_lib::obs::obs_number_type_OBS_NUMBER_SLIDER,
+                    })
+                } else {
+                    None
+                };
+
                 if kind == "info" && key.is_empty() {
                     key = format!("__info_{}", out.len());
                 }
@@ -414,6 +436,7 @@ pub fn collect_source_property_specs(
                         kind,
                         hint,
                         options,
+                        range,
                     });
                 }
             }

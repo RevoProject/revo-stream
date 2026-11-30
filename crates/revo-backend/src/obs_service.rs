@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use revo_core::models::{PluginProfile, PluginProfileState};
 use revo_core::service::{
     BackendCommand, BackendError, BackendRuntime, BackendSnapshot, MoveDirection, PlacedSource,
-    SourceSnapshotItem,
+    SourceSnapshotItem, StereoLevel,
 };
 
 use crate::runtime::lifecycle::ObsPlatform;
@@ -140,7 +140,9 @@ pub struct ObsBackendRuntime {
     started: Instant,
     disk_checked: Instant,
     /// Levels last pushed, by source id.
-    pushed_levels: HashMap<String, u32>,
+    pushed_levels: HashMap<String, StereoLevel>,
+    /// Playback last pushed.
+    pushed_media: Vec<revo_core::service::MediaStatus>,
     /// Live Settings option catalog (encoders/formats/devices) refreshed on
     /// `StartObs`; surfaced verbatim through every snapshot (plan §6–8).
     select_options: Option<revo_core::service::SnapshotSelectOptions>,
@@ -175,16 +177,24 @@ fn changes_catalog(command: &BackendCommand) -> bool {
 }
 
 /// Meters know source names; the UI addresses sources by id.
-fn levels_by_id(sources: &[crate::SourceInfo]) -> Vec<(String, u32)> {
-    let levels: HashMap<String, f64> = crate::devices::levels::levels().into_iter().collect();
-    let mut by_id: Vec<(String, u32)> = sources
+fn levels_by_id(sources: &[crate::SourceInfo]) -> Vec<(String, StereoLevel)> {
+    let levels: HashMap<String, (f64, f64)> =
+        crate::devices::levels::levels().into_iter().collect();
+    let whole = |level: f64| level.round().clamp(0.0, 100.0) as u32;
+    let mut by_id: Vec<(String, StereoLevel)> = sources
         .iter()
         .filter_map(|source| {
-            let level = levels.get(&source.name)?;
-            Some((source.id.clone(), level.round().clamp(0.0, 100.0) as u32))
+            let (left, right) = levels.get(&source.name)?;
+            Some((
+                source.id.clone(),
+                StereoLevel {
+                    left: whole(*left),
+                    right: whole(*right),
+                },
+            ))
         })
         .collect();
-    by_id.sort();
+    by_id.sort_by(|a, b| a.0.cmp(&b.0));
     by_id
 }
 
@@ -268,18 +278,33 @@ impl ObsBackendRuntime {
     }
 
     /// Levels that changed since the last call; empty while nothing moves.
-    pub(crate) fn changed_levels(&mut self) -> Vec<(String, u32)> {
+    pub(crate) fn changed_levels(&mut self) -> Vec<(String, StereoLevel)> {
         if !self.runtime.initialized {
             return Vec::new();
         }
         let current = levels_by_id(&crate::collect_sources(&self.runtime));
-        let changed: Vec<(String, u32)> = current
+        let changed: Vec<(String, StereoLevel)> = current
             .iter()
             .filter(|(id, level)| self.pushed_levels.get(id) != Some(level))
             .cloned()
             .collect();
         self.pushed_levels = current.into_iter().collect();
         changed
+    }
+
+    /// Every media source's playback, when any of it differs from what was
+    /// last sent.
+    pub(crate) fn changed_media(&mut self) -> Option<Vec<revo_core::service::MediaStatus>> {
+        if !self.runtime.initialized {
+            return None;
+        }
+        let current =
+            crate::sources::media::statuses(&self.runtime, &crate::collect_sources(&self.runtime));
+        if current == self.pushed_media {
+            return None;
+        }
+        self.pushed_media = current.clone();
+        Some(current)
     }
 
     pub fn new(root_dir: Option<String>, platform: Box<dyn ObsPlatform + Send>) -> Self {
@@ -311,6 +336,7 @@ impl ObsBackendRuntime {
             started: Instant::now(),
             disk_checked: Instant::now(),
             pushed_levels: HashMap::new(),
+            pushed_media: Vec::new(),
         }
     }
 
@@ -580,6 +606,7 @@ impl BackendRuntime for ObsBackendRuntime {
             enabled_plugin_modules: self.enabled_modules_snapshot(),
             select_options: self.select_options.clone(),
             stats: self.stats(),
+            media: crate::sources::media::statuses(runtime, &sources),
         })
     }
 
@@ -730,7 +757,11 @@ impl ObsBackendRuntime {
             }
             BackendCommand::RemoveScene(name) => scene_ops::remove_scene(&mut self.runtime, name),
             BackendCommand::AddScene(name) => scene_ops::create_scene(&mut self.runtime, name),
-            BackendCommand::AddSource { name, source_type } => {
+            BackendCommand::AddSource {
+                name,
+                source_type,
+                params,
+            } => {
                 let id = self.free_source_id(&name);
                 source_ops::create_source(
                     &mut self.runtime,
@@ -738,7 +769,7 @@ impl ObsBackendRuntime {
                         id,
                         name,
                         source_type,
-                        params: HashMap::new(),
+                        params,
                     },
                 )
             }
@@ -808,6 +839,9 @@ impl ObsBackendRuntime {
                     .update()?,
             )
             .map(|message| format!("source muted: {id} -> {muted} ({message})")),
+            BackendCommand::ControlMedia { id, action } => {
+                crate::sources::media::control(&self.runtime, &id, action)
+            }
             BackendCommand::SetSourceVolumeLocked { id, locked } => {
                 source_flags::with_scene_item(&self.runtime, &id, |_, source| {
                     // SAFETY: the source is alive for this call.

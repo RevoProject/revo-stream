@@ -28,6 +28,8 @@ const REQUEST_QUEUE: usize = 64;
 const JOB_QUEUE: usize = 64;
 /// Meters move about 20 times a second.
 const LEVELS_INTERVAL: Duration = Duration::from_millis(50);
+/// How often the playback of media sources is looked at.
+const MEDIA_INTERVAL: Duration = Duration::from_millis(250);
 /// Time the GPU gets to copy a frame before it is read.
 const READBACK_DELAY: Duration = Duration::from_millis(8);
 /// Accepted range of the preview interval.
@@ -195,6 +197,7 @@ fn run_loop(
     let mut next_preview = Instant::now() + backend.preview_interval;
     let mut pending: Option<(Instant, PendingSceneFrame)> = None;
     let mut next_levels = Instant::now() + LEVELS_INTERVAL;
+    let mut next_media = Instant::now() + MEDIA_INTERVAL;
     let mut next_stats = Instant::now() + STATS_INTERVAL;
     let mut next_reap = Instant::now() + BROWSER_REAP_INTERVAL;
     while !STOP_REQUESTED.load(Ordering::Acquire) {
@@ -218,6 +221,14 @@ fn run_loop(
                 writer.send(&EngineToUi::AudioLevels(changed))?;
             }
             next_levels = Instant::now() + LEVELS_INTERVAL;
+        }
+        if Instant::now() >= next_media {
+            if let Some(media) = backend.changed_media() {
+                if !writer.congested() {
+                    writer.send(&EngineToUi::MediaStates(media))?;
+                }
+            }
+            next_media = Instant::now() + MEDIA_INTERVAL;
         }
         // Reading a frame shortly after staging it spares waiting for the GPU
         // with the graphics lock held, which would delay the output's frames.
@@ -244,7 +255,8 @@ fn run_loop(
         let due = pending
             .as_ref()
             .map_or(next_preview, |(ready, _)| *ready)
-            .min(next_levels);
+            .min(next_levels)
+            .min(next_media);
         let wait = due.saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             match requests.recv_timeout(wait) {

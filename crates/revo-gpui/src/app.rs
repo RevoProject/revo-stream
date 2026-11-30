@@ -42,7 +42,7 @@ use crate::{
         },
         modules::{
             audio_mixer::{AudioChannel, AudioMixerPanel, MixerEvent},
-            audio_mixer_advanced_modal::{AdvancedDraft, AudioMixerAdvancedModal},
+            audio_mixer_advanced_modal::{AdvancedDraft, AudioMixerAdvancedModal, Monitoring},
             audio_mixer_context_menu::AudioMixerContextMenu,
             graphic_planner::{GraphicPlannerPanel, PlannerApplyItem, PlannerEvent},
             transitions::{TransitionEvent, TransitionsPanel},
@@ -510,6 +510,9 @@ impl WorkspaceState {
                 all_scenes,
             },
             ComponentEvent::ToggleSourceLock(id) => BackendCommand::ToggleSourceLock(id),
+            ComponentEvent::ControlMedia { id, action } => {
+                BackendCommand::ControlMedia { id, action }
+            }
             ComponentEvent::MoveSource { id, direction } => {
                 BackendCommand::MoveSource { id, direction }
             }
@@ -591,10 +594,11 @@ impl WorkspaceState {
                 self.status = format!("Advanced audio properties: {id}");
                 return None;
             }
-            MixerEvent::AdvancedConfirmed { id } => {
+            MixerEvent::AdvancedConfirmed { id, .. } => {
                 self.status = format!("Advanced audio confirmed: {id}");
                 return None;
             }
+            MixerEvent::OpenMonitoringList { .. } => return None,
             MixerEvent::AdvancedCancelled => {
                 self.status = "Advanced audio cancelled".into();
                 return None;
@@ -1079,6 +1083,8 @@ impl Workspace {
             theme,
         });
         let sources = cx.new(|_| SourcesPanel {
+            media: Vec::new(),
+            scrub: None,
             sources: vec![
                 SourceItem {
                     id: "camera".into(),
@@ -1390,6 +1396,7 @@ impl Workspace {
         self.sources.update(cx, |panel, cx| {
             panel.sources = snapshot_source_items(&snapshot);
             panel.selected_id = snapshot.selected_source.clone();
+            panel.set_media(snapshot.media.clone());
             cx.notify();
         });
         let first = !std::mem::replace(&mut self.state.booted, true);
@@ -1987,6 +1994,7 @@ impl Workspace {
                     vec![BackendCommand::AddSource {
                         name: item.name.clone(),
                         source_type: item.source_type.clone(),
+                        params: Default::default(),
                     }],
                     vec![BackendCommand::RemoveSource(id.clone())],
                 )
@@ -2121,13 +2129,41 @@ impl Workspace {
         let template = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("revotemplate"));
-        if !crate::services::instance::is_ours(&path) {
+        let media = crate::media::source_for(&path);
+        if !crate::services::instance::is_ours(&path) && media.is_none() {
             self.output_errors.push(OutputError {
                 title: "The file was not opened",
                 stream: None,
-                reason: "RevoStream opens .revotemplate and .revotheme files".into(),
+                reason: "RevoStream opens .revotemplate and .revotheme files, and adds pictures, \
+                         video and audio as sources"
+                    .into(),
             });
             cx.notify();
+            return;
+        }
+        if let Some((source_type, params)) = media {
+            // A source needs a running OBS to be made in, and one that is
+            // still arriving keeps the next one waiting.
+            if !self.state.booted
+                || !self.last_snapshot.obs_running
+                || self.pending_source.is_some()
+            {
+                self.waiting_files.push(path);
+                return;
+            }
+            let taken: Vec<String> = self
+                .last_snapshot
+                .source_items
+                .iter()
+                .map(|source| source.name.clone())
+                .collect();
+            let name = crate::media::source_name(&path, &taken);
+            let command = BackendCommand::AddSource {
+                name: name.clone(),
+                source_type: source_type.to_string(),
+                params,
+            };
+            self.add_source(&name, command, false, cx);
             return;
         }
         // What a template needs is only known once OBS runs.
@@ -2371,10 +2407,16 @@ impl Workspace {
                 if let Some(snapshot) = events.snapshot {
                     self.apply_snapshot(snapshot, cx);
                 }
+                if let Some(media) = events.media {
+                    self.sources.update(cx, |panel, cx| {
+                        panel.set_media(media);
+                        cx.notify();
+                    });
+                }
                 if !events.levels.is_empty() {
                     self.tools_mixer.update(cx, |mixer, cx| {
                         for (id, level) in &events.levels {
-                            mixer.set_level(id, *level as f32);
+                            mixer.set_levels(id, level.left as f32, level.right as f32);
                         }
                         cx.notify();
                     });
@@ -2778,12 +2820,49 @@ impl Workspace {
                     cx.notify();
                 });
             }
-            MixerEvent::AdvancedConfirmed { .. } => {
+            MixerEvent::AdvancedConfirmed { id, draft } => {
                 self.mixer_advanced.update(cx, |modal, cx| {
                     modal.close();
                     cx.notify();
                 });
+                let previous = self.advanced_drafts.insert(id.clone(), draft.clone());
+                if previous.as_ref() != Some(&draft) {
+                    let params = std::collections::HashMap::from([
+                        (
+                            "monitoring".to_string(),
+                            draft.monitoring.value().to_string(),
+                        ),
+                        ("balance_pan".to_string(), draft.balance_pan().to_string()),
+                        ("audio_tracks".to_string(), draft.tracks.join(",")),
+                    ]);
+                    self.dispatch(
+                        [BackendCommand::UpdateSource {
+                            update: revo_core::models::SourceUpdate {
+                                id,
+                                name: String::new(),
+                                source_type: String::new(),
+                                params,
+                            },
+                        }],
+                        cx,
+                    );
+                }
                 self.state.status = "Advanced audio properties applied".into();
+            }
+            MixerEvent::OpenMonitoringList { current, position } => {
+                let options = Monitoring::all()
+                    .iter()
+                    .map(|choice| (choice.value().to_string(), choice.label().to_string()))
+                    .collect();
+                self.dropdown_picker.update(cx, |picker, cx| {
+                    picker.open(
+                        DropdownField::AdvancedMonitoring,
+                        options,
+                        current,
+                        position,
+                    );
+                    cx.notify();
+                });
             }
             MixerEvent::AdvancedCancelled => {
                 self.mixer_advanced.update(cx, |modal, cx| {
@@ -3144,6 +3223,14 @@ impl Workspace {
                     if entity.read(cx).source_id == source_id {
                         entity.update(cx, |modal, cx| modal.set_new_filter_kind(&value, cx));
                     }
+                }
+            }
+            DropdownField::AdvancedMonitoring => {
+                if let Some(choice) = Monitoring::from_value(&value) {
+                    self.mixer_advanced.update(cx, |modal, cx| {
+                        modal.set_monitoring(choice);
+                        cx.notify();
+                    });
                 }
             }
             DropdownField::TransitionPattern => {
@@ -3526,6 +3613,7 @@ impl Workspace {
                 let command = BackendCommand::AddSource {
                     name: name.clone(),
                     source_type: source_type.clone(),
+                    params: Default::default(),
                 };
                 this.add_source(name, command, true, cx);
             }

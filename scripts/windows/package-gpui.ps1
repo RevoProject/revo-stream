@@ -55,8 +55,8 @@ Write-Host "=== Staging application tree ($Version) ==="
 Copy-Item $UiBin (Join-Path $Stage "revo-gpui.exe")
 Copy-Item $EngineBin (Join-Path $Stage "revo-engine.exe")
 Copy-Item $RuntimeRoot (Join-Path $Stage "revo-root") -Recurse
-if (Test-Path "src-tauri\icons\icon.ico") {
-    Copy-Item "src-tauri\icons\icon.ico" (Join-Path $Stage "revo-gpui.ico")
+if (Test-Path "crates\revo-gpui\assets\app-icon\icon.ico") {
+    Copy-Item "crates\revo-gpui\assets\app-icon\icon.ico" (Join-Path $Stage "revo-gpui.ico")
 }
 @"
 RevoStream (native GPUI build) $Version

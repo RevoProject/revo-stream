@@ -50,8 +50,8 @@ install -m755 "$UI_BIN" "$APP/Contents/MacOS/revo-gpui"
 install -m755 "$ENGINE_BIN" "$APP/Contents/MacOS/revo-engine"
 
 echo "=== Staging icons ==="
-if [ -f "src-tauri/icons/icon.icns" ]; then
-  cp "src-tauri/icons/icon.icns" "$APP/Contents/Resources/icon.icns"
+if [ -f "crates/revo-gpui/assets/app-icon/icon.icns" ]; then
+  cp "crates/revo-gpui/assets/app-icon/icon.icns" "$APP/Contents/Resources/icon.icns"
 fi
 
 echo "=== Staging OBS runtime ==="

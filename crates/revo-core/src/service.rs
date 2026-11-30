@@ -56,6 +56,9 @@ pub enum BackendCommand {
     AddSource {
         name: String,
         source_type: String,
+        /// Settings the new source starts with, such as the file of an image.
+        #[serde(default)]
+        params: std::collections::HashMap<String, String>,
     },
     /// Shows a source that exists already in the current scene as well.
     AddExistingSource(String),
@@ -83,6 +86,11 @@ pub enum BackendCommand {
     SetSourceFilters {
         id: String,
         filters: Vec<crate::models::SourceFilterItem>,
+    },
+    /// Plays, pauses or seeks a media source.
+    ControlMedia {
+        id: String,
+        action: MediaAction,
     },
     SetSourceVolume {
         id: String,
@@ -205,6 +213,48 @@ pub struct SourceSnapshotItem {
     pub source_type: String,
     pub visible: bool,
     pub audio_capable: bool,
+}
+
+/// A meter's level on each side, in percent of its range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StereoLevel {
+    pub left: u32,
+    pub right: u32,
+}
+
+/// Where a media source is in what it plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaState {
+    Playing,
+    Paused,
+    /// Opening or buffering.
+    Loading,
+    Stopped,
+    Ended,
+    Error,
+}
+
+/// The playback of one media source (a video or audio file, a slideshow).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaStatus {
+    pub id: String,
+    pub state: MediaState,
+    pub time_ms: u64,
+    /// 0 when the length is not known, as with a stream.
+    pub duration_ms: u64,
+}
+
+/// What can be done to a media source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaAction {
+    Play,
+    Pause,
+    Restart,
+    Stop,
+    Next,
+    Previous,
+    /// To this many milliseconds from the start.
+    Seek(u64),
 }
 
 /// One labelled selectable value shared by every `BackendSnapshot` option
@@ -387,7 +437,7 @@ pub struct BackendSnapshot {
     #[serde(default)]
     pub transition_profile: String,
     pub source_transforms: Vec<PlacedSource>,
-    pub audio_levels: Vec<(String, u32)>,
+    pub audio_levels: Vec<(String, StereoLevel)>,
     pub last_error: Option<String>,
     /// Persisted application settings as most recently loaded/saved by the
     /// runtime. `None` while the runtime has not read settings yet.
@@ -411,6 +461,9 @@ pub struct BackendSnapshot {
     pub select_options: Option<SnapshotSelectOptions>,
     #[serde(default)]
     pub stats: Option<EngineStats>,
+    /// Playback of the sources that have any.
+    #[serde(default)]
+    pub media: Vec<MediaStatus>,
 }
 
 impl Default for BackendSnapshot {
@@ -458,6 +511,7 @@ impl Default for BackendSnapshot {
             available_source_types: Vec::new(),
             select_options: None,
             stats: None,
+            media: Vec::new(),
         }
     }
 }

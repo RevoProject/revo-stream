@@ -378,7 +378,10 @@ pub enum EngineToUi {
     StateChanged(crate::service::BackendSnapshot),
     /// Pushed while meters move: level in percent by source id, for the sources
     /// whose level changed.
-    AudioLevels(Vec<(String, u32)>),
+    AudioLevels(Vec<(String, crate::service::StereoLevel)>),
+    /// Pushed while media plays: every media source's playback, whenever any
+    /// of it changed.
+    MediaStates(Vec<crate::service::MediaStatus>),
     /// Correlated reply to [`UiToEngine::Command`].
     CommandResult {
         request_id: u64,
@@ -466,7 +469,10 @@ impl EngineToUi {
     /// The request this message answers; `None` for pushes.
     pub fn request_id(&self) -> Option<u64> {
         match self {
-            Self::Snapshot(_) | Self::StateChanged(_) | Self::AudioLevels(_) => None,
+            Self::Snapshot(_)
+            | Self::StateChanged(_)
+            | Self::AudioLevels(_)
+            | Self::MediaStates(_) => None,
             Self::CommandResult { request_id, .. }
             | Self::SnapshotData { request_id, .. }
             | Self::ShutdownComplete { request_id }
