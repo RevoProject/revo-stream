@@ -51,16 +51,24 @@ Finished checkpoints are listed in
 
 ### Remaining
 
-- [ ] Final cutover: remove `src-tauri`, the leftover Svelte files (placeholder
-      page, filter/theme helpers), the Vite/pnpm frontend, and Tauri
-      configuration
-- [ ] Remove WebKitGTK/libsoup and other webview-only dependencies after
-      installed-package inspection
+- [ ] Final cutover, after parity acceptance: delete the legacy compatibility
+      paths — `src-tauri/`, the leftover Svelte files in `src/` (placeholder
+      page, filter/theme helpers), `static/`, the Vite/pnpm/SvelteKit
+      frontend (`package.json`, `vite.config.js`, `svelte.config.js`), and the
+      Tauri configuration
+- [ ] Remove the webview-only Linux dependencies (`libwebkit2gtk-4.1-dev`,
+      `libayatana-appindicator3-dev`, `libxdo-dev`, `librsvg2-dev` in
+      `scripts/linux/install-dependencies.sh`, and the WebKit/libsoup filter
+      in `prepare-runtime.sh`) once a CI run proves OBS and the packages build
+      without them ([ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md))
 - [ ] Verify the macOS libobs hooks on real hardware
 - [ ] Validate installed artifacts on clean Linux, Windows, and macOS machines
 - [ ] Implement the embedded browser dock and validate the engine prototype
-- [ ] Add the tray icon on Windows and macOS
-- [ ] Global shortcuts on Wayland, Windows, and macOS
+      (no embedded engine exists in the crates yet; ADR-004)
+- [ ] Add the tray icon on Windows and macOS (`services/tray.rs` is
+      Linux-only; other platforms return an error)
+- [ ] Global shortcuts on Wayland, Windows, and macOS (`services/hotkeys.rs`
+      polls the keyboard on X11 only)
 - [ ] Verify macOS screen-capture/accessibility onboarding on real hardware
       (see [ADR-007](docs/adr/ADR-007-os-permissions.md))
 - [ ] Verify accessibility, IME, high-DPI, and reduced-motion parity (theme/
@@ -69,7 +77,6 @@ Finished checkpoints are listed in
       Settings and Source Properties forms support Tab/Shift+Tab field
       traversal, but IME and high-DPI behavior still need hardware
       verification)
-- [ ] Delete the legacy compatibility paths after parity acceptance
 
 ## Quick start
 
