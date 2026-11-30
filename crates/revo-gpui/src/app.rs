@@ -29,7 +29,8 @@ use crate::{
         dropdown_picker::{DropdownPickerEvent, DropdownPickerPopup},
         font_picker::{FontPickerEvent, FontPickerPopup},
         home::{
-            DemoMode, HeaderBar, HeaderBarState, SceneItem, ScenesPanel, SourceItem, SourcesPanel,
+            DemoMode, HeaderBar, HeaderBarState, MediaBar, SceneItem, ScenesPanel, SourceItem,
+            SourcesPanel,
         },
         icon::icon,
         modal::{
@@ -743,6 +744,8 @@ pub struct Workspace {
     pub header: Entity<HeaderBar>,
     pub scenes: Entity<ScenesPanel>,
     pub sources: Entity<SourcesPanel>,
+    /// Playback controls of the selected media source, under the frame.
+    pub media_bar: Entity<MediaBar>,
     pub demo: Entity<DemoMode>,
     pub tools_mixer: Entity<AudioMixerPanel>,
     pub tools_transitions: Entity<TransitionsPanel>,
@@ -1082,9 +1085,8 @@ impl Workspace {
             studio_duration_focused: false,
             theme,
         });
+        let media_bar = cx.new(|_| MediaBar::new(theme));
         let sources = cx.new(|_| SourcesPanel {
-            media: Vec::new(),
-            scrub: None,
             sources: vec![
                 SourceItem {
                     id: "camera".into(),
@@ -1160,6 +1162,9 @@ impl Workspace {
             cx.subscribe(&sources, |this, _, event, cx| {
                 this.route_event(event.clone(), cx);
             }),
+            cx.subscribe(&media_bar, |this, _, event, cx| {
+                this.route_event(event.clone(), cx);
+            }),
             cx.subscribe(&tools_mixer, |this, _, event, cx| {
                 this.handle_mixer_event(event.clone(), cx);
             }),
@@ -1209,6 +1214,7 @@ impl Workspace {
             header,
             scenes,
             sources,
+            media_bar,
             demo,
             tools_mixer,
             tools_transitions,
@@ -1396,7 +1402,18 @@ impl Workspace {
         self.sources.update(cx, |panel, cx| {
             panel.sources = snapshot_source_items(&snapshot);
             panel.selected_id = snapshot.selected_source.clone();
-            panel.set_media(snapshot.media.clone());
+            cx.notify();
+        });
+        let selected = snapshot.selected_source.as_ref().map(|id| {
+            let slides = snapshot
+                .source_items
+                .iter()
+                .any(|item| &item.id == id && item.source_type.contains("slideshow"));
+            (id.clone(), slides)
+        });
+        self.media_bar.update(cx, |bar, cx| {
+            bar.selected = selected;
+            bar.set_media(snapshot.media.clone());
             cx.notify();
         });
         let first = !std::mem::replace(&mut self.state.booted, true);
@@ -2408,8 +2425,8 @@ impl Workspace {
                     self.apply_snapshot(snapshot, cx);
                 }
                 if let Some(media) = events.media {
-                    self.sources.update(cx, |panel, cx| {
-                        panel.set_media(media);
+                    self.media_bar.update(cx, |bar, cx| {
+                        bar.set_media(media);
                         cx.notify();
                     });
                 }
@@ -4860,6 +4877,15 @@ impl Workspace {
                     |(width, height)| width as f32 / height as f32,
                 );
             let studio = self.scenes.read(cx).studio_mode;
+            // The playback bar of the selected media source sits under the
+            // frame, which leaves room for it.
+            let bar = self.media_bar.read(cx).active().is_some() && !studio;
+            let reserve = 16.
+                + if bar {
+                    crate::components::home::media_bar::BAR_HEIGHT_PX
+                } else {
+                    0.
+                };
             let preview_scene = self.scenes.read(cx).preview_scene.clone();
             if studio {
                 // OBS-style studio split: the preview scene beside the live
@@ -4902,9 +4928,10 @@ impl Workspace {
                         "",
                         &self.preview_container_sizes.program,
                         ratio,
-                        // The band's bottom padding.
-                        16.,
-                    )),
+                        // The band's bottom padding and the bar.
+                        reserve,
+                    ))
+                    .children(bar.then(|| self.media_bar.clone())),
                 // Documented placeholder: gpui 0.2.2 `img()` accepts
                 // `Arc<Image>` bytes directly, so this surfaces the libobs
                 // capture state instead of a blank surface while the stream
@@ -4917,14 +4944,16 @@ impl Workspace {
                         "OBS preview: waiting for first frame (150ms capture loop)",
                         &self.preview_container_sizes.program,
                         ratio,
-                        // The band's bottom padding.
-                        16.,
-                    )),
+                        reserve,
+                    ))
+                    .children(bar.then(|| self.media_bar.clone())),
             };
         }
         #[cfg(not(feature = "obs-backend"))]
         {
+            let bar = self.media_bar.read(cx).active().is_some();
             band.child(self.demo.clone())
+                .children(bar.then(|| self.media_bar.clone()))
         }
     }
 
