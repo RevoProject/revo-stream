@@ -14,9 +14,10 @@ Powered by [revo-lib](https://github.com/RevoProject/revo-lib), built with
 Rust and [GPUI](https://gpui.rs/).
 
 The application runs as a native GPUI UI process plus a dedicated
-`revo-engine` process that owns OBS/libobs. The Tauri 2 + Svelte adapter is
-retained only as a compatibility and behavioral-parity reference while the
-GPUI migration completes.
+`revo-engine` process that owns OBS/libobs. The legacy Tauri 2 + Svelte
+adapter is frozen: it is kept only as a behavioral-parity reference until the
+final cutover, has no interactive UI, and is not compiled by CI or any script
+([ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md)).
 
 > [!WARNING]
 > RevoStream is stable on Linux and Windows. macOS is in **beta** — see
@@ -67,8 +68,9 @@ risks, and test strategy.
 
 - [x] Remove the Tauri scripts and its CI build to reduce complexity
       ([ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md))
-- [ ] Final cutover: remove `src-tauri`, the remaining Svelte routes, Vite/pnpm
-      frontend, and Tauri configuration
+- [ ] Final cutover: remove `src-tauri`, the leftover Svelte files (placeholder
+      page, filter/theme helpers), the Vite/pnpm frontend, and Tauri
+      configuration
 - [ ] Remove WebKitGTK/libsoup and other webview-only dependencies after
       installed-package inspection
 - [x] Replace base64 PNG preview frames with a raw-BGRA/native image path
@@ -158,7 +160,7 @@ Human-friendly docs for new contributors and testers:
 | Domain/core | `crates/revo-core` — typed models, settings, planner, plugins, IPC, transport, bounded worker service |
 | Engine | Rust + OBS/libobs via `revo-lib` (`crates/revo-backend`, `revo-engine` binary) |
 | UI ↔ engine | Length-prefixed JSON over a Unix socket or loopback TCP, with newest-wins preview frames |
-| Legacy compatibility | Tauri 2 + Svelte 5/SvelteKit (frozen reference, not compiled; removed at final cutover) |
+| Legacy compatibility | Tauri 2 + Svelte 5/SvelteKit (frozen parity reference, not compiled by CI or scripts; removed at final cutover) |
 | Packaging | Linux: tar.gz, `.run`, DEB, RPM, AppImage · Windows: ZIP, NSIS, MSI · macOS: `.app`, DMG (macOS beta) |
 
 ### Repository layout
@@ -168,9 +170,9 @@ Human-friendly docs for new contributors and testers:
 - `crates/revo-backend/` — libobs runtime, operation modules, IPC server, and
   the `revo-engine` binary.
 - `crates/revo-gpui/` — primary native GPUI application and engine client.
-- `src-tauri/` — legacy Tauri compatibility adapter.
-- `src/`, `static/` — remaining Svelte parity files and the semantic CSS source
-  of truth.
+- `src-tauri/` — frozen legacy Tauri adapter (parity reference only, not built).
+- `src/`, `static/` — leftover Svelte files (placeholder page) and the semantic
+  CSS source of truth.
 - `scripts/`, `.github/workflows/` — build, packaging, verification, and
   release automation.
 
