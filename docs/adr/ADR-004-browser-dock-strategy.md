@@ -7,7 +7,7 @@ Accepted (prototype-gated)
 The legacy Tauri/Svelte UI exposed browser-dock behavior through webviews and
 window/browser integration. GPUI 0.2.2 does not provide an embedded browser
 surface equivalent to a child webview, and the migration removes the
-JavaScript/webview boundary. `MIGRATIONS.md` requires an explicit decision
+JavaScript/webview boundary. `docs/migrations/MIGRATIONS.md` requires an explicit decision
 before final cutover.
 
 ## Options
@@ -88,4 +88,4 @@ exposes `browser_source` when the custom snapshot backend is disabled, and
 create/update/status handling is scoped to custom-enabled sources so native
 obs-browser instances are not treated as custom snapshot workers. Full
 implementation remains gated on the prototype and the blockers in
-[OBS_CEF_FEASIBILITY.md](../../OBS_CEF_FEASIBILITY.md).
+[OBS_CEF_FEASIBILITY.md](../migrations/OBS_CEF_FEASIBILITY.md).

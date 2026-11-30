@@ -104,7 +104,7 @@
 - Target application: a native Rust GPUI UI process plus the dedicated
   `revo-engine` libobs process, with no webview and no JavaScript/Rust IPC
   boundary. The engine boundary is typed Rust IPC by design.
-- Migration specification and dependency analysis: `MIGRATIONS.md`. Its
+- Migration specification and dependency analysis: `docs/migrations/MIGRATIONS.md`. Its
   original single-process target is superseded by the engine-process split
   described here and implemented in the code.
 - Supported production platforms are Linux and Windows (working as of
@@ -142,7 +142,7 @@ are absent from the final architecture.
   views must consume a shared theme rather than hard-coded per-view colors.
 - Preserve layout order, proportions, minimum sizes, spacing, radii, dock
   behavior, and responsive breakpoints. See the visual parity contract in
-  `MIGRATIONS.md`.
+  `docs/migrations/MIGRATIONS.md`.
 - Keep backend/business logic independent of both Tauri and GPUI. GUI adapters
   should call typed services rather than expose string-based in-process IPC.
 - Keep libobs ownership isolated in the dedicated `revo-engine` process. Do not
@@ -181,7 +181,7 @@ are absent from the final architecture.
 - `scripts/linux/`, `scripts/macos/`, `scripts/windows/`: platform runtime,
   packaging, verification, and release scripts.
 - `scripts/nix/`: Nix development, build, run, repair, and packaging scripts.
-- `MIGRATIONS.md`: authoritative migration architecture, dependency mapping,
+- `docs/migrations/MIGRATIONS.md`: authoritative migration architecture, dependency mapping,
   phases, visual targets, risks, and test strategy.
 - `docs/building.md`: GPUI-first platform build instructions, with the legacy
   Tauri/Svelte path documented separately at the end.
