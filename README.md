@@ -14,9 +14,10 @@ Powered by [revo-lib](https://github.com/RevoProject/revo-lib), built with
 Rust and [GPUI](https://gpui.rs/).
 
 The application runs as a native GPUI UI process plus a dedicated
-`revo-engine` process that owns OBS/libobs. The Tauri 2 + Svelte adapter is
-retained only as a compatibility and behavioral-parity reference while the
-GPUI migration completes.
+`revo-engine` process that owns OBS/libobs. The legacy Tauri 2 + Svelte
+adapter is frozen: it is kept only as a behavioral-parity reference until the
+final cutover, has no interactive UI, and is not compiled by CI or any script
+([ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md)).
 
 > [!WARNING]
 > RevoStream is stable on Linux and Windows. macOS is in **beta** — see
@@ -40,58 +41,34 @@ GPUI migration completes.
 Status for `0.5.0-pre3` on `feature/gpui-rewrite`.
 
 The project is migrating from Tauri 2 + Svelte 5/SvelteKit to native GPUI.
-`MIGRATIONS.md` contains the full architecture, phase plan, parity contract,
+`docs/migrations/MIGRATIONS.md` contains the full architecture, phase plan, parity contract,
 risks, and test strategy.
 
 ### Completed
 
-- [x] Extract framework-neutral domain models and helpers into `revo-core`
-- [x] Extract the libobs backend into `revo-backend` with zero Tauri dependencies
-- [x] Add the bounded, typed `BackendService` worker boundary and snapshots
-- [x] Add the dedicated `revo-engine` process with typed IPC
-- [x] Add platform-neutral transport: Unix socket and Windows loopback TCP
-- [x] Port the main GPUI shell: Header, preview/program, Scenes, Sources, Tools
-- [x] Port native modules: Audio Mixer, Transitions, and Graphic Planner
-- [x] Port settings, source editor/properties, filters, plugins, history,
-      preview, Debug Console, and Browser Interaction workflows
-- [x] Replace the legacy Svelte main UI with a parity placeholder
-- [x] Implement GPUI packaging for Linux, Windows, and macOS
-- [x] Wire the cross-platform release workflow to build the GPUI UI + engine
-- [x] Add the `scripts/core/verify.sh` validation gate and service/IPC/transport
-      tests
-- [x] Refresh `docs/building.md` and `docs/scripts.md` for the GPUI-first
-      workflow
-- [x] Pin the `revo-lib` Git dependency before cutover
+Finished checkpoints are listed in
+[docs/migrations/COMPLETED.md](docs/migrations/COMPLETED.md).
 
 ### Remaining
 
-- [x] Remove the Tauri scripts and its CI build to reduce complexity
-      ([ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md))
-- [ ] Final cutover: remove `src-tauri`, the remaining Svelte routes, Vite/pnpm
-      frontend, and Tauri configuration
-- [ ] Remove WebKitGTK/libsoup and other webview-only dependencies after
-      installed-package inspection
-- [x] Replace base64 PNG preview frames with a raw-BGRA/native image path
+- [ ] Final cutover, after parity acceptance: delete the legacy compatibility
+      paths — `src-tauri/`, the leftover Svelte files in `src/` (placeholder
+      page, filter/theme helpers), `static/`, the Vite/pnpm/SvelteKit
+      frontend (`package.json`, `vite.config.js`, `svelte.config.js`), and the
+      Tauri configuration
+- [ ] Remove the webview-only Linux dependencies (`libwebkit2gtk-4.1-dev`,
+      `libayatana-appindicator3-dev`, `libxdo-dev`, `librsvg2-dev` in
+      `scripts/linux/install-dependencies.sh`, and the WebKit/libsoup filter
+      in `prepare-runtime.sh`) once a CI run proves OBS and the packages build
+      without them ([ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md))
 - [ ] Verify the macOS libobs hooks on real hardware
 - [ ] Validate installed artifacts on clean Linux, Windows, and macOS machines
-- [x] Decide the browser-dock strategy: embedded native browser engine
-      (prototype-gated; see [ADR-004](docs/adr/ADR-004-browser-dock-strategy.md))
 - [ ] Implement the embedded browser dock and validate the engine prototype
-- [x] Decide the WebRTC/native video-surface scope: libobs preview only
-      (interactive WebRTC preview retired; see
-      [ADR-005](docs/adr/ADR-005-webrtc-video-surface-scope.md))
-- [x] Add native clipboard coverage: single-line fields support copy/cut/paste
-      and the Debug Console copies a row or all visible rows
-- [x] Add the tray icon on Linux (see
-      [ADR-006](docs/adr/ADR-006-tray-integration.md))
-- [ ] Add the tray icon on Windows and macOS
-- [x] Support `.revotheme` files natively, and `.revotemplate` files for scenes
-      and sources ([ADR-010](docs/adr/ADR-010-templates.md))
-- [x] Carry out the keyboard shortcuts, on X11 also in the background
-- [ ] Global shortcuts on Wayland, Windows, and macOS
-- [x] Move the macOS privacy helpers into `revo-core` and add the GPUI
-      first-run permission onboarding (Request access, Check again, Skip;
-      dismissal persisted through `ui_profile`)
+      (no embedded engine exists in the crates yet; ADR-004)
+- [ ] Add the tray icon on Windows and macOS (`services/tray.rs` is
+      Linux-only; other platforms return an error)
+- [ ] Global shortcuts on Wayland, Windows, and macOS (`services/hotkeys.rs`
+      polls the keyboard on X11 only)
 - [ ] Verify macOS screen-capture/accessibility onboarding on real hardware
       (see [ADR-007](docs/adr/ADR-007-os-permissions.md))
 - [ ] Verify accessibility, IME, high-DPI, and reduced-motion parity (theme/
@@ -100,7 +77,6 @@ risks, and test strategy.
       Settings and Source Properties forms support Tab/Shift+Tab field
       traversal, but IME and high-DPI behavior still need hardware
       verification)
-- [ ] Delete the legacy compatibility paths after parity acceptance
 
 ## Quick start
 
@@ -158,7 +134,7 @@ Human-friendly docs for new contributors and testers:
 | Domain/core | `crates/revo-core` — typed models, settings, planner, plugins, IPC, transport, bounded worker service |
 | Engine | Rust + OBS/libobs via `revo-lib` (`crates/revo-backend`, `revo-engine` binary) |
 | UI ↔ engine | Length-prefixed JSON over a Unix socket or loopback TCP, with newest-wins preview frames |
-| Legacy compatibility | Tauri 2 + Svelte 5/SvelteKit (frozen reference, not compiled; removed at final cutover) |
+| Legacy compatibility | Tauri 2 + Svelte 5/SvelteKit (frozen parity reference, not compiled by CI or scripts; removed at final cutover) |
 | Packaging | Linux: tar.gz, `.run`, DEB, RPM, AppImage · Windows: ZIP, NSIS, MSI · macOS: `.app`, DMG (macOS beta) |
 
 ### Repository layout
@@ -168,9 +144,9 @@ Human-friendly docs for new contributors and testers:
 - `crates/revo-backend/` — libobs runtime, operation modules, IPC server, and
   the `revo-engine` binary.
 - `crates/revo-gpui/` — primary native GPUI application and engine client.
-- `src-tauri/` — legacy Tauri compatibility adapter.
-- `src/`, `static/` — remaining Svelte parity files and the semantic CSS source
-  of truth.
+- `src-tauri/` — frozen legacy Tauri adapter (parity reference only, not built).
+- `src/`, `static/` — leftover Svelte files (placeholder page) and the semantic
+  CSS source of truth.
 - `scripts/`, `.github/workflows/` — build, packaging, verification, and
   release automation.
 

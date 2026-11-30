@@ -771,7 +771,7 @@ by chosen dialog/tray crates.
 ### Phase 7.5: Retire the Tauri build (done)
 
 An intentional step to reduce the complexity of the code and of the build; see
-[ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md).
+[ADR-009](../adr/ADR-009-tauri-out-of-ci.md).
 
 1. Remove the Tauri run, build, and packaging scripts.
 2. Stop compiling `src-tauri/` in CI and build the GPUI bundle in the macOS

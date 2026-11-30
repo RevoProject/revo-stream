@@ -21,7 +21,7 @@ impl Tray {
     /// Shows the icon. Fails where there is no tray; talks to the session bus,
     /// so background threads only.
     pub fn show() -> Result<Self, String> {
-        let (sender, events) = channel();
+        let (sender, events) = channel::<TrayEvent>();
         #[cfg(target_os = "linux")]
         {
             use ksni::blocking::TrayMethods;
