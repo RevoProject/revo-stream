@@ -159,6 +159,19 @@ fn collected_filter_param_values(
     Ok(out)
 }
 
+impl ParamDraft {
+    /// Takes a value picked elsewhere (a dropdown, the color picker, a file
+    /// dialog) and stays the kind of control it was: a list keeps its
+    /// options, a switch stays a switch.
+    fn set_from_text(&mut self, value: &str) {
+        match self {
+            Self::List { value: current, .. } => *current = value.to_string(),
+            Self::Bool(enabled) => *enabled = matches!(value, "true" | "1"),
+            Self::Text(text) => *text = value.to_string(),
+        }
+    }
+}
+
 impl NumberDraft {
     fn set(&mut self, value: i32) {
         self.value = value.to_string();
@@ -1891,7 +1904,7 @@ impl SourcePropertiesModal {
     pub fn set_param_value(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         for (spec, draft) in self.params.iter_mut() {
             if spec.key == key {
-                *draft = ParamDraft::Text(value.to_string());
+                draft.set_from_text(value);
                 break;
             }
         }
@@ -1914,7 +1927,7 @@ impl SourcePropertiesModal {
         }
         for (spec, fd) in draft.drafts.iter_mut() {
             if spec.key == key {
-                *fd = ParamDraft::Text(value.to_string());
+                fd.set_from_text(value);
                 break;
             }
         }
@@ -2680,6 +2693,27 @@ mod tests {
             options: Vec::new(),
             range: None,
         }
+    }
+
+    #[test]
+    fn a_picked_value_keeps_the_kind_of_control() {
+        let mut list = ParamDraft::List {
+            value: "0".into(),
+            options: vec![
+                ("0".into(), "Display 1".into()),
+                ("1".into(), "Display 2".into()),
+            ],
+        };
+        list.set_from_text("1");
+        assert!(
+            matches!(&list, ParamDraft::List { value, options } if value == "1" && options.len() == 2)
+        );
+        let mut switch = ParamDraft::Bool(false);
+        switch.set_from_text("true");
+        assert_eq!(switch, ParamDraft::Bool(true));
+        let mut text = ParamDraft::Text("a".into());
+        text.set_from_text("b");
+        assert_eq!(text, ParamDraft::Text("b".into()));
     }
 
     #[test]
