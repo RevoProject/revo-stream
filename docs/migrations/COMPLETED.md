@@ -33,3 +33,24 @@ architecture and phase plan are in [MIGRATIONS.md](MIGRATIONS.md).
       tests
 - [x] Refresh `docs/building.md` and `docs/scripts.md` for the GPUI-first
       workflow
+
+## Decisions, platform features and cleanup
+
+- [x] Remove the Tauri scripts and its CI build to reduce complexity
+      ([ADR-009](../adr/ADR-009-tauri-out-of-ci.md))
+- [x] Replace base64 PNG preview frames with a raw-BGRA/native image path
+- [x] Decide the browser-dock strategy: embedded native browser engine
+      (prototype-gated; see [ADR-004](../adr/ADR-004-browser-dock-strategy.md))
+- [x] Decide the WebRTC/native video-surface scope: libobs preview only
+      (interactive WebRTC preview retired; see
+      [ADR-005](../adr/ADR-005-webrtc-video-surface-scope.md))
+- [x] Add native clipboard coverage: single-line fields support copy/cut/paste
+      and the Debug Console copies a row or all visible rows
+- [x] Add the tray icon on Linux (see
+      [ADR-006](../adr/ADR-006-tray-integration.md))
+- [x] Support `.revotheme` files natively, and `.revotemplate` files for scenes
+      and sources ([ADR-010](../adr/ADR-010-templates.md))
+- [x] Carry out the keyboard shortcuts, on X11 also in the background
+- [x] Move the macOS privacy helpers into `revo-core` and add the GPUI
+      first-run permission onboarding (Request access, Check again, Skip;
+      dismissal persisted through `ui_profile`)

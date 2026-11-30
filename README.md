@@ -51,34 +51,16 @@ Finished checkpoints are listed in
 
 ### Remaining
 
-- [x] Remove the Tauri scripts and its CI build to reduce complexity
-      ([ADR-009](docs/adr/ADR-009-tauri-out-of-ci.md))
 - [ ] Final cutover: remove `src-tauri`, the leftover Svelte files (placeholder
       page, filter/theme helpers), the Vite/pnpm frontend, and Tauri
       configuration
 - [ ] Remove WebKitGTK/libsoup and other webview-only dependencies after
       installed-package inspection
-- [x] Replace base64 PNG preview frames with a raw-BGRA/native image path
 - [ ] Verify the macOS libobs hooks on real hardware
 - [ ] Validate installed artifacts on clean Linux, Windows, and macOS machines
-- [x] Decide the browser-dock strategy: embedded native browser engine
-      (prototype-gated; see [ADR-004](docs/adr/ADR-004-browser-dock-strategy.md))
 - [ ] Implement the embedded browser dock and validate the engine prototype
-- [x] Decide the WebRTC/native video-surface scope: libobs preview only
-      (interactive WebRTC preview retired; see
-      [ADR-005](docs/adr/ADR-005-webrtc-video-surface-scope.md))
-- [x] Add native clipboard coverage: single-line fields support copy/cut/paste
-      and the Debug Console copies a row or all visible rows
-- [x] Add the tray icon on Linux (see
-      [ADR-006](docs/adr/ADR-006-tray-integration.md))
 - [ ] Add the tray icon on Windows and macOS
-- [x] Support `.revotheme` files natively, and `.revotemplate` files for scenes
-      and sources ([ADR-010](docs/adr/ADR-010-templates.md))
-- [x] Carry out the keyboard shortcuts, on X11 also in the background
 - [ ] Global shortcuts on Wayland, Windows, and macOS
-- [x] Move the macOS privacy helpers into `revo-core` and add the GPUI
-      first-run permission onboarding (Request access, Check again, Skip;
-      dismissal persisted through `ui_profile`)
 - [ ] Verify macOS screen-capture/accessibility onboarding on real hardware
       (see [ADR-007](docs/adr/ADR-007-os-permissions.md))
 - [ ] Verify accessibility, IME, high-DPI, and reduced-motion parity (theme/
