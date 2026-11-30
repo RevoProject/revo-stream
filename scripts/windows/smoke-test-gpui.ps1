@@ -17,6 +17,13 @@ $Stage = (Resolve-Path (Join-Path $BundleDir "revo-gpui-$Version-windows-x64")).
 $Engine = Join-Path $Stage "revo-engine.exe"
 if (-not (Test-Path $Engine)) { throw "missing $Engine" }
 
+# The protocol version the engine was built with, read from the source so the
+# test never goes stale.
+$Protocol = (Get-Content "crates\revo-core\src\wire.rs" |
+    Select-String -Pattern 'PROTOCOL_VERSION: u32 = (\d+);' |
+    Select-Object -First 1).Matches.Groups[1].Value
+if (-not $Protocol) { throw "could not read the protocol version" }
+
 $EndpointFile = Join-Path $env:RUNNER_TEMP "revo-engine-smoke-$PID.endpoint"
 $Stdout = Join-Path $env:RUNNER_TEMP "revo-engine-smoke-$PID.log"
 $Stderr = Join-Path $env:RUNNER_TEMP "revo-engine-smoke-$PID.err.log"
@@ -116,7 +123,7 @@ try {
     $stream = $client.GetStream()
     $stream.ReadTimeout = 20000
 
-    Write-Frame $stream ('{"version":9,"token":"' + $env:REVO_ENGINE_TOKEN + '"}')
+    Write-Frame $stream ('{"version":' + $Protocol + ',"token":"' + $env:REVO_ENGINE_TOKEN + '"}')
     $welcome = Read-Frame $stream
     if ($welcome -notmatch '"Accepted"') { throw "engine refused the handshake: $welcome" }
     Write-Host "  handshake accepted"

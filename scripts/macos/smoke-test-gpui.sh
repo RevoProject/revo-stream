@@ -75,7 +75,7 @@ ENDPOINT="$(tr -d '[:space:]' < "$ENDPOINT_FILE")"
 echo "  endpoint: $ENDPOINT"
 
 python3 - "$ENDPOINT" "$ENGINE_PID" << 'PY'
-import json, os, socket, struct, sys
+import json, os, re, socket, struct, sys
 
 endpoint, engine_pid = sys.argv[1], int(sys.argv[2])
 
@@ -112,7 +112,14 @@ def send(message):
     client.sendall(struct.pack("<I", len(payload)) + payload)
 
 
-send({"version": 9, "token": os.environ["REVO_ENGINE_TOKEN"]})
+# The protocol version the engine was built with, read from the source.
+PROTOCOL = int(
+    re.search(
+        r"PROTOCOL_VERSION: u32 = (\d+);",
+        open("crates/revo-core/src/wire.rs").read(),
+    ).group(1)
+)
+send({"version": PROTOCOL, "token": os.environ["REVO_ENGINE_TOKEN"]})
 welcome = read_frame()
 if "Accepted" not in welcome:
     raise SystemExit(f"engine refused the handshake: {welcome}")

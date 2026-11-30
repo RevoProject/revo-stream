@@ -14,6 +14,7 @@ open files keep growing after the warm-up. Linux only.
 import argparse
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -22,7 +23,13 @@ import tempfile
 import time
 from pathlib import Path
 
-PROTOCOL = 9
+# Read from the source so it never goes stale.
+PROTOCOL = int(
+    re.search(
+        r"PROTOCOL_VERSION: u32 = (\d+);",
+        (Path(__file__).resolve().parents[2] / "crates/revo-core/src/wire.rs").read_text(),
+    ).group(1)
+)
 
 
 class Engine:
