@@ -90,7 +90,7 @@ test -f "$PKG/revo-root/data/share/obs/libobs/default.effect"
 echo "=== Staging desktop entry and icons ==="
 mkdir -p "$PKG/share/applications" "$PKG/share/icons/hicolor"
 ICON_SIZES=()
-for source in "$PROJECT_DIR/src-tauri/icons"/*.png; do
+for source in "$PROJECT_DIR/crates/revo-gpui/assets/app-icon"/*.png; do
   case "$(basename "$source")" in
     32x32.png) size=32x32 ;;
     64x64.png) size=64x64 ;;
