@@ -1,7 +1,10 @@
 use gpui::{div, prelude::*, px, Context, IntoElement, Render, SharedString, Window};
 
 use crate::{
-    components::modal_shell::{modal_shell_with_body, ModalConfig, ModalSize},
+    components::{
+        modal_shell::{modal_shell_with_body, ModalConfig, ModalSize},
+        slider::Slider,
+    },
     theme::RevoTheme,
 };
 
@@ -42,6 +45,15 @@ impl Monitoring {
             .iter()
             .find(|candidate| candidate.value() == value)
             .copied()
+    }
+}
+
+/// The balance as the caption beside its slider.
+pub fn balance_label(pan: i32) -> String {
+    match clamp_balance_pan(pan) {
+        0 => "Center".to_string(),
+        pan if pan < 0 => format!("L {}", -pan),
+        pan => format!("R {pan}"),
     }
 }
 
@@ -180,9 +192,9 @@ impl AudioMixerAdvancedModal {
     pub fn confirm(&mut self) -> Option<MixerEvent> {
         self.draft.as_ref()?;
         let id = self.open_id.take()?;
-        let _ = self.draft.take();
+        let draft = self.draft.take()?;
         self.initial = None;
-        Some(MixerEvent::AdvancedConfirmed { id })
+        Some(MixerEvent::AdvancedConfirmed { id, draft })
     }
 
     pub fn cancel(&mut self) -> Option<MixerEvent> {
@@ -221,74 +233,74 @@ impl Render for AudioMixerAdvancedModal {
                 .child(control)
         };
 
-        // Monitoring: a cycling select-style control (gpui has no <select>).
+        // Monitoring: a select; the list opens at the pointer like every
+        // other dropdown.
         let monitoring = draft.monitoring;
-        let monitoring_label = monitoring.label();
         let monitoring_control = div()
             .id("advanced-monitoring")
             .cursor_pointer()
+            .min_w(px(200.))
             .px_3()
             .py_2()
             .rounded_md()
-            .bg(theme.surface_active)
+            .border_1()
+            .border_color(theme.border_strong)
+            .bg(theme.surface_elevated)
             .text_color(theme.text)
             .flex()
             .flex_row()
             .items_center()
+            .justify_between()
             .gap_2()
-            .child(SharedString::from(monitoring_label.to_string()))
+            .child(SharedString::from(monitoring.label().to_string()))
             .child(crate::components::icon::icon(
                 theme.text_muted,
                 "chevron-down",
                 12.,
             ))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let all = Monitoring::all();
-                let next = all
-                    .iter()
-                    .position(|candidate| *candidate == monitoring)
-                    .map_or(0, |index| (index + 1) % all.len());
-                this.set_monitoring(all[next]);
-                cx.notify();
-            }));
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(MixerEvent::OpenMonitoringList {
+                        current: monitoring.value().to_string(),
+                        position: (f32::from(event.position.x), f32::from(event.position.y)),
+                    });
+                }),
+            );
 
+        // L/R balance: -100 (all left) to 100 (all right); a press on the
+        // caption puts it back in the middle.
+        let pan = draft.balance_pan();
+        let this = cx.entity().downgrade();
         let balance_control = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
+            .gap_3()
+            .flex_1()
             .child(
-                div()
-                    .id("advanced-balance-left")
-                    .cursor_pointer()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(theme.surface_active)
-                    .child("L −10")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let pan = this.draft.as_ref().map_or(0, |draft| draft.balance_pan());
-                        this.set_balance_pan(pan - 10);
-                        cx.notify();
-                    })),
+                Slider::new("advanced-balance", f64::from(pan), (-100., 100.), 1., theme).render(
+                    move |next, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.set_balance_pan(next.round() as i32);
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                ),
             )
             .child(
                 div()
+                    .id("advanced-balance-center")
+                    .cursor_pointer()
+                    .w(px(64.))
+                    .flex_none()
+                    .text_align(gpui::TextAlign::Right)
                     .text_color(theme.text)
-                    .child(SharedString::from(format!("pan {}", draft.balance_pan()))),
-            )
-            .child(
-                div()
-                    .id("advanced-balance-right")
-                    .cursor_pointer()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(theme.surface_active)
-                    .child("R +10")
+                    .child(SharedString::from(balance_label(pan)))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let pan = this.draft.as_ref().map_or(0, |draft| draft.balance_pan());
-                        this.set_balance_pan(pan + 10);
+                        this.set_balance_pan(0);
                         cx.notify();
                     })),
             );
@@ -422,6 +434,14 @@ mod tests {
     }
 
     #[test]
+    fn balance_is_captioned_by_side() {
+        assert_eq!(balance_label(0), "Center");
+        assert_eq!(balance_label(-30), "L 30");
+        assert_eq!(balance_label(100), "R 100");
+        assert_eq!(balance_label(900), "R 100");
+    }
+
+    #[test]
     fn track_toggle_never_leaves_an_empty_set() {
         let mut draft = AdvancedDraft {
             tracks: vec!["1".into()],
@@ -455,7 +475,11 @@ mod tests {
         assert_eq!(
             modal.confirm(),
             Some(MixerEvent::AdvancedConfirmed {
-                id: "camera".into()
+                id: "camera".into(),
+                draft: AdvancedDraft {
+                    balance_left: 75,
+                    ..AdvancedDraft::default()
+                }
             })
         );
         assert!(modal.open_id.is_none());

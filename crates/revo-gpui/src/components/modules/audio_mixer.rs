@@ -94,6 +94,13 @@ pub enum MixerEvent {
     },
     AdvancedConfirmed {
         id: String,
+        draft: super::audio_mixer_advanced_modal::AdvancedDraft,
+    },
+    /// The monitoring select was pressed; the workspace shows its list at
+    /// the pointer.
+    OpenMonitoringList {
+        current: String,
+        position: (f32, f32),
     },
     AdvancedCancelled,
 }

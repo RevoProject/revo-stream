@@ -1298,6 +1298,15 @@ fn apply_audio_runtime_params(
             revo_lib::obs::obs_source_set_monitoring_type(source, monitoring_type);
         }
 
+        // -100 (left) to 100 (right); libobs takes 0 to 1 with 0.5 in the middle.
+        if let Some(pan) = params
+            .get("balance_pan")
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            let balance = ((pan.clamp(-100., 100.) + 100.) / 200.).clamp(0., 1.);
+            revo_lib::obs::obs_source_set_balance_value(source, balance);
+        }
+
         if let Some(tracks_raw) = params.get("audio_tracks") {
             let mut mixers_mask: u32 = 0;
             for token in tracks_raw

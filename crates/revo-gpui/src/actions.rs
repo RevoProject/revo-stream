@@ -19,6 +19,8 @@ pub enum DropdownField {
     AddFilterKind { source_id: String },
     /// The pattern of a luma wipe.
     TransitionPattern,
+    /// The monitoring of a source in Advanced Audio Properties.
+    AdvancedMonitoring,
 }
 
 /// Which auxiliary (separate native window) surface a Tools-panel request

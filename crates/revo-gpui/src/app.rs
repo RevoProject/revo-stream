@@ -42,7 +42,7 @@ use crate::{
         },
         modules::{
             audio_mixer::{AudioChannel, AudioMixerPanel, MixerEvent},
-            audio_mixer_advanced_modal::{AdvancedDraft, AudioMixerAdvancedModal},
+            audio_mixer_advanced_modal::{AdvancedDraft, AudioMixerAdvancedModal, Monitoring},
             audio_mixer_context_menu::AudioMixerContextMenu,
             graphic_planner::{GraphicPlannerPanel, PlannerApplyItem, PlannerEvent},
             transitions::{TransitionEvent, TransitionsPanel},
@@ -591,10 +591,11 @@ impl WorkspaceState {
                 self.status = format!("Advanced audio properties: {id}");
                 return None;
             }
-            MixerEvent::AdvancedConfirmed { id } => {
+            MixerEvent::AdvancedConfirmed { id, .. } => {
                 self.status = format!("Advanced audio confirmed: {id}");
                 return None;
             }
+            MixerEvent::OpenMonitoringList { .. } => return None,
             MixerEvent::AdvancedCancelled => {
                 self.status = "Advanced audio cancelled".into();
                 return None;
@@ -2778,12 +2779,49 @@ impl Workspace {
                     cx.notify();
                 });
             }
-            MixerEvent::AdvancedConfirmed { .. } => {
+            MixerEvent::AdvancedConfirmed { id, draft } => {
                 self.mixer_advanced.update(cx, |modal, cx| {
                     modal.close();
                     cx.notify();
                 });
+                let previous = self.advanced_drafts.insert(id.clone(), draft.clone());
+                if previous.as_ref() != Some(&draft) {
+                    let params = std::collections::HashMap::from([
+                        (
+                            "monitoring".to_string(),
+                            draft.monitoring.value().to_string(),
+                        ),
+                        ("balance_pan".to_string(), draft.balance_pan().to_string()),
+                        ("audio_tracks".to_string(), draft.tracks.join(",")),
+                    ]);
+                    self.dispatch(
+                        [BackendCommand::UpdateSource {
+                            update: revo_core::models::SourceUpdate {
+                                id,
+                                name: String::new(),
+                                source_type: String::new(),
+                                params,
+                            },
+                        }],
+                        cx,
+                    );
+                }
                 self.state.status = "Advanced audio properties applied".into();
+            }
+            MixerEvent::OpenMonitoringList { current, position } => {
+                let options = Monitoring::all()
+                    .iter()
+                    .map(|choice| (choice.value().to_string(), choice.label().to_string()))
+                    .collect();
+                self.dropdown_picker.update(cx, |picker, cx| {
+                    picker.open(
+                        DropdownField::AdvancedMonitoring,
+                        options,
+                        current,
+                        position,
+                    );
+                    cx.notify();
+                });
             }
             MixerEvent::AdvancedCancelled => {
                 self.mixer_advanced.update(cx, |modal, cx| {
@@ -3144,6 +3182,14 @@ impl Workspace {
                     if entity.read(cx).source_id == source_id {
                         entity.update(cx, |modal, cx| modal.set_new_filter_kind(&value, cx));
                     }
+                }
+            }
+            DropdownField::AdvancedMonitoring => {
+                if let Some(choice) = Monitoring::from_value(&value) {
+                    self.mixer_advanced.update(cx, |modal, cx| {
+                        modal.set_monitoring(choice);
+                        cx.notify();
+                    });
                 }
             }
             DropdownField::TransitionPattern => {
