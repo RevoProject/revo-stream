@@ -21,7 +21,7 @@ pub struct GlobalHotkeys {
 impl GlobalHotkeys {
     /// Connects to the X server, so background threads only.
     pub fn watch(bindings: Vec<Binding>) -> Result<Self, String> {
-        let (sender, events) = channel();
+        let (sender, events) = channel::<&'static str>();
         let stop = Arc::new(AtomicBool::new(false));
         #[cfg(target_os = "linux")]
         {
