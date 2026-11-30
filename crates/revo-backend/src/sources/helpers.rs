@@ -68,21 +68,23 @@ pub fn extract_source_params(
         if let Ok(font_key) = std::ffi::CString::new("font") {
             let font_obj = revo_lib::obs::obs_data_get_obj(settings, font_key.as_ptr());
             if !font_obj.is_null() {
+                // A source nobody has set the font of yet holds the face and
+                // size only as defaults, which `has_user_value` ignores; the
+                // getters return those, and the editor must show them.
                 if let Ok(face_key) = std::ffi::CString::new("face") {
-                    if revo_lib::obs::obs_data_has_user_value(font_obj, face_key.as_ptr()) {
-                        let face_ptr =
-                            revo_lib::obs::obs_data_get_string(font_obj, face_key.as_ptr());
-                        if !face_ptr.is_null() {
-                            let face = std::ffi::CStr::from_ptr(face_ptr)
-                                .to_string_lossy()
-                                .to_string();
+                    let face_ptr = revo_lib::obs::obs_data_get_string(font_obj, face_key.as_ptr());
+                    if !face_ptr.is_null() {
+                        let face = std::ffi::CStr::from_ptr(face_ptr)
+                            .to_string_lossy()
+                            .to_string();
+                        if !face.is_empty() {
                             params.insert("font_face".to_string(), face);
                         }
                     }
                 }
                 if let Ok(size_key) = std::ffi::CString::new("size") {
-                    if revo_lib::obs::obs_data_has_user_value(font_obj, size_key.as_ptr()) {
-                        let size = revo_lib::obs::obs_data_get_int(font_obj, size_key.as_ptr());
+                    let size = revo_lib::obs::obs_data_get_int(font_obj, size_key.as_ptr());
+                    if size > 0 {
                         params.insert("font_size".to_string(), size.to_string());
                     }
                 }
