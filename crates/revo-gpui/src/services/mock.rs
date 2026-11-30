@@ -232,7 +232,9 @@ impl BackendRuntime for MockBackendRuntime {
                 self.snapshot.scenes.push(name.clone());
                 self.snapshot.selected_scene = Some(name);
             }
-            BackendCommand::AddSource { name, source_type } => {
+            BackendCommand::AddSource {
+                name, source_type, ..
+            } => {
                 let name = name.trim().to_string();
                 if name.is_empty() {
                     return Err(BackendError::Runtime("source name required".into()));

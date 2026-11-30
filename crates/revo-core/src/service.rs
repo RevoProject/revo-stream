@@ -56,6 +56,9 @@ pub enum BackendCommand {
     AddSource {
         name: String,
         source_type: String,
+        /// Settings the new source starts with, such as the file of an image.
+        #[serde(default)]
+        params: std::collections::HashMap<String, String>,
     },
     /// Shows a source that exists already in the current scene as well.
     AddExistingSource(String),

@@ -730,7 +730,11 @@ impl ObsBackendRuntime {
             }
             BackendCommand::RemoveScene(name) => scene_ops::remove_scene(&mut self.runtime, name),
             BackendCommand::AddScene(name) => scene_ops::create_scene(&mut self.runtime, name),
-            BackendCommand::AddSource { name, source_type } => {
+            BackendCommand::AddSource {
+                name,
+                source_type,
+                params,
+            } => {
                 let id = self.free_source_id(&name);
                 source_ops::create_source(
                     &mut self.runtime,
@@ -738,7 +742,7 @@ impl ObsBackendRuntime {
                         id,
                         name,
                         source_type,
-                        params: HashMap::new(),
+                        params,
                     },
                 )
             }

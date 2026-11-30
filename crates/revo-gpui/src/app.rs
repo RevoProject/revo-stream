@@ -1988,6 +1988,7 @@ impl Workspace {
                     vec![BackendCommand::AddSource {
                         name: item.name.clone(),
                         source_type: item.source_type.clone(),
+                        params: Default::default(),
                     }],
                     vec![BackendCommand::RemoveSource(id.clone())],
                 )
@@ -2122,13 +2123,41 @@ impl Workspace {
         let template = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("revotemplate"));
-        if !crate::services::instance::is_ours(&path) {
+        let media = crate::media::source_for(&path);
+        if !crate::services::instance::is_ours(&path) && media.is_none() {
             self.output_errors.push(OutputError {
                 title: "The file was not opened",
                 stream: None,
-                reason: "RevoStream opens .revotemplate and .revotheme files".into(),
+                reason: "RevoStream opens .revotemplate and .revotheme files, and adds pictures, \
+                         video and audio as sources"
+                    .into(),
             });
             cx.notify();
+            return;
+        }
+        if let Some((source_type, params)) = media {
+            // A source needs a running OBS to be made in, and one that is
+            // still arriving keeps the next one waiting.
+            if !self.state.booted
+                || !self.last_snapshot.obs_running
+                || self.pending_source.is_some()
+            {
+                self.waiting_files.push(path);
+                return;
+            }
+            let taken: Vec<String> = self
+                .last_snapshot
+                .source_items
+                .iter()
+                .map(|source| source.name.clone())
+                .collect();
+            let name = crate::media::source_name(&path, &taken);
+            let command = BackendCommand::AddSource {
+                name: name.clone(),
+                source_type: source_type.to_string(),
+                params,
+            };
+            self.add_source(&name, command, false, cx);
             return;
         }
         // What a template needs is only known once OBS runs.
@@ -3572,6 +3601,7 @@ impl Workspace {
                 let command = BackendCommand::AddSource {
                     name: name.clone(),
                     source_type: source_type.clone(),
+                    params: Default::default(),
                 };
                 this.add_source(name, command, true, cx);
             }

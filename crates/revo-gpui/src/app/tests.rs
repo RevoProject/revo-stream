@@ -248,12 +248,14 @@ fn mock_service_creates_scenes_and_sources() {
         .execute(BackendCommand::AddSource {
             name: "Alerts overlay".into(),
             source_type: "browser_source".into(),
+            params: Default::default(),
         })
         .unwrap();
     service
         .execute(BackendCommand::AddSource {
             name: "Alerts overlay".into(),
             source_type: "browser_source".into(),
+            params: Default::default(),
         })
         .unwrap();
     let snapshot = service.snapshot().unwrap();
