@@ -76,6 +76,10 @@ impl SourcesPanel {
         let id = status.id.clone();
         let playing = status.state == MediaState::Playing;
         let known = status.duration_ms > 0;
+        let slides = self
+            .sources
+            .iter()
+            .any(|source| source.id == id && source.source_type.contains("slideshow"));
         let shown = match &self.scrub {
             Some((scrub_id, target, _)) if scrub_id == &id => *target,
             _ => status.time_ms,
@@ -110,6 +114,8 @@ impl SourcesPanel {
                 MediaAction::Play
             },
         );
+        let previous = slides.then(|| button("previous", "chevron-left", MediaAction::Previous));
+        let next = slides.then(|| button("next", "chevron-right", MediaAction::Next));
         let restart = button("restart", "restart", MediaAction::Restart);
         let stop = button("stop", "stop", MediaAction::Stop);
         let seek_id = id.clone();
@@ -145,7 +151,9 @@ impl SourcesPanel {
             .pb_1()
             .text_size(px(10.5))
             .text_color(theme.text_secondary)
+            .children(previous)
             .child(play)
+            .children(next)
             .child(restart)
             .child(stop)
             .child(slider)

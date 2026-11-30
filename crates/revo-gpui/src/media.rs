@@ -1,4 +1,5 @@
-//! Media files dropped on the window, and the source each one becomes.
+//! Media and text files dropped on the window, and the source each one
+//! becomes.
 
 use std::{collections::HashMap, path::Path};
 
@@ -8,6 +9,7 @@ const IMAGES: [&str; 9] = [
 const VIDEOS: [&str; 12] = [
     "mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m4v", "wmv", "mpg", "mpeg", "ogv",
 ];
+const TEXT: [&str; 3] = ["txt", "log", "md"];
 const AUDIO: [&str; 8] = ["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "wma"];
 
 /// What a dropped file is shown as: the libobs source type and the settings
@@ -25,6 +27,15 @@ pub fn source_for(path: &Path) -> Option<(&'static str, HashMap<String, String>)
             HashMap::from([
                 ("local_file".to_string(), file),
                 ("is_local_file".to_string(), "true".to_string()),
+            ]),
+        ));
+    }
+    if TEXT.contains(&extension) {
+        return Some((
+            "text_ft2_source_v2",
+            HashMap::from([
+                ("text_file".to_string(), file),
+                ("from_file".to_string(), "true".to_string()),
             ]),
         ));
     }
@@ -69,7 +80,11 @@ mod tests {
 
     #[test]
     fn other_files_are_no_media() {
-        assert!(source_for(Path::new("notes.txt")).is_none());
+        let (kind, params) = source_for(Path::new("/tmp/notes.TXT")).unwrap();
+        assert_eq!(kind, "text_ft2_source_v2");
+        assert_eq!(params["text_file"], "/tmp/notes.TXT");
+        assert_eq!(params["from_file"], "true");
+        assert!(source_for(Path::new("notes.docx")).is_none());
         assert!(source_for(Path::new("archive")).is_none());
         assert!(source_for(Path::new("drawing.svg")).is_none());
     }
