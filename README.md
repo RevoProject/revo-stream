@@ -41,7 +41,7 @@ final cutover, has no interactive UI, and is not compiled by CI or any script
 Status for `0.5.0-pre3` on `feature/gpui-rewrite`.
 
 The project is migrating from Tauri 2 + Svelte 5/SvelteKit to native GPUI.
-`MIGRATIONS.md` contains the full architecture, phase plan, parity contract,
+`docs/migrations/MIGRATIONS.md` contains the full architecture, phase plan, parity contract,
 risks, and test strategy.
 
 ### Completed

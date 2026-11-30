@@ -13,7 +13,7 @@ from Tauri/Svelte to native GPUI, so read the current state before starting.
 - Keep pull requests focused on one logical change. Avoid drive-by renames,
   formatting churn, or unrelated cleanups.
 - Start with `AGENTS.md` (current architecture and commands),
-  `MIGRATIONS.md` (migration plan and parity contract), and
+  `docs/migrations/MIGRATIONS.md` (migration plan and parity contract), and
   [docs/building.md](docs/building.md) / [docs/scripts.md](docs/scripts.md).
 
 ## Licensing and open-source policy

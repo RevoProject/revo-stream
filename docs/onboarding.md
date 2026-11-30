@@ -61,5 +61,5 @@ Runs: `git diff --check`, `cargo fmt --check`, tests for `revo-core`/`revo-gpui`
 ## 10. Where to get help
 - `docs/building.md` — builds per platform
 - `docs/scripts.md` — script reference
-- `MIGRATIONS.md` — architecture and migration status
+- `docs/migrations/MIGRATIONS.md` — architecture and migration status
 - Issue templates (bug/build/performance/feature)

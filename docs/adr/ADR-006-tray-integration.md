@@ -13,7 +13,7 @@ currently has no visible effect.
 GPUI does provide the pieces a tray implementation needs: `activate_window`,
 `minimize_window`, `on_window_should_close`, and an `on_app_quit` hook. The
 remaining question is which tray library owns the platform icon and menu and how
-its events re-enter the foreground executor. `MIGRATIONS.md` lists `tray-icon` as
+its events re-enter the foreground executor. `docs/migrations/MIGRATIONS.md` lists `tray-icon` as
 a conditional dependency for exactly this case.
 
 ## Options
