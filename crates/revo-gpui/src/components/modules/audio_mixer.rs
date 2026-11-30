@@ -135,7 +135,7 @@ impl AudioChannel {
 
 pub struct AudioMixerPanel {
     pub channels: Vec<AudioChannel>,
-    levels: HashMap<String, Ballistics>,
+    levels: HashMap<String, [Ballistics; 2]>,
     /// Short labels of the filters attached to each channel (plan §17.3);
     /// filled by the workspace's slow filter poll and rendered as badges.
     pub filter_badges: HashMap<String, Vec<String>>,
@@ -177,7 +177,7 @@ impl AudioMixerPanel {
         volumes: &[(String, u32)],
         muted: &[String],
         locked: &[String],
-        levels: &[(String, u32)],
+        levels: &[(String, revo_core::service::StereoLevel)],
     ) {
         let volume_of = |id: &str| {
             volumes
@@ -199,7 +199,7 @@ impl AudioMixerPanel {
             })
             .collect();
         for (id, level) in levels {
-            self.set_level(id, *level as f32);
+            self.set_levels(id, level.left as f32, level.right as f32);
         }
     }
 
@@ -208,27 +208,40 @@ impl AudioMixerPanel {
         self.channels.is_empty()
     }
 
+    /// Sets both sides to one level.
     pub fn set_level(&mut self, id: &str, level: f32) {
-        if !level.is_finite() {
+        self.set_levels(id, level, level);
+    }
+
+    pub fn set_levels(&mut self, id: &str, left: f32, right: f32) {
+        if !left.is_finite() || !right.is_finite() {
             return;
         }
         let now = Instant::now();
         let meter = self
             .levels
             .entry(id.to_owned())
-            .or_insert_with(|| Ballistics::new(now));
-        meter.advance(now);
-        meter.target = level.clamp(0.0, 100.0);
-        meter.advance(now);
+            .or_insert_with(|| [Ballistics::new(now); 2]);
+        for (side, level) in meter.iter_mut().zip([left, right]) {
+            side.advance(now);
+            side.target = level.clamp(0.0, 100.0);
+            side.advance(now);
+        }
     }
 
-    /// What the bar of a channel shows now.
+    /// What the bar of a channel shows now (the louder side).
     pub fn level(&self, id: &str) -> f32 {
-        self.levels.get(id).map_or(0.0, |meter| meter.shown)
+        self.levels
+            .get(id)
+            .map_or(0.0, |meter| meter[0].shown.max(meter[1].shown))
     }
 
-    fn peak(&self, id: &str) -> f32 {
-        self.levels.get(id).map_or(0.0, |meter| meter.peak)
+    /// What each side shows, and its held peak.
+    fn sides(&self, id: &str) -> [Ballistics; 2] {
+        self.levels
+            .get(id)
+            .copied()
+            .unwrap_or_else(|| [Ballistics::new(Instant::now()); 2])
     }
 
     pub fn set_volume_percent(&mut self, id: &str, value: f32) -> Option<MixerEvent> {
@@ -332,9 +345,9 @@ impl Render for AudioMixerPanel {
         // Bars that are still falling draw again on the next frame.
         let now = Instant::now();
         let mut moving = false;
-        for meter in self.levels.values_mut() {
-            meter.advance(now);
-            moving |= meter.moving();
+        for side in self.levels.values_mut().flatten() {
+            side.advance(now);
+            moving |= side.moving();
         }
         if moving {
             window.request_animation_frame();
@@ -361,7 +374,7 @@ impl Render for AudioMixerPanel {
         for channel_zero in 0..self.channels.len() {
             let channel = self.channels[channel_zero].clone();
             let id = channel.id.clone();
-            let (level, peak) = (self.level(&id), self.peak(&id));
+            let sides = self.sides(&id);
             let percent_active = channel.volume_mode == VolumeMode::Percent;
             let volume_label = match channel.volume_mode {
                 VolumeMode::Percent => format!("{}%", channel.volume_percent.round()),
@@ -507,7 +520,7 @@ impl Render for AudioMixerPanel {
                         .flex_row()
                         .items_center()
                         .gap_3()
-                        .child(level_meter(level, peak, self.theme))
+                        .child(level_meter(sides, self.theme))
                         .child(
                             div()
                                 .flex()

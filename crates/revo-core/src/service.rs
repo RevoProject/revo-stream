@@ -215,6 +215,13 @@ pub struct SourceSnapshotItem {
     pub audio_capable: bool,
 }
 
+/// A meter's level on each side, in percent of its range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StereoLevel {
+    pub left: u32,
+    pub right: u32,
+}
+
 /// Where a media source is in what it plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaState {
@@ -430,7 +437,7 @@ pub struct BackendSnapshot {
     #[serde(default)]
     pub transition_profile: String,
     pub source_transforms: Vec<PlacedSource>,
-    pub audio_levels: Vec<(String, u32)>,
+    pub audio_levels: Vec<(String, StereoLevel)>,
     pub last_error: Option<String>,
     /// Persisted application settings as most recently loaded/saved by the
     /// runtime. `None` while the runtime has not read settings yet.

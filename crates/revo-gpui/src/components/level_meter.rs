@@ -95,8 +95,8 @@ fn zone_color(percent: f32, theme: &RevoTheme) -> gpui::Rgba {
     }
 }
 
-/// The bar, its scale underneath, and the level in dB beside it.
-pub fn level_meter(level: f32, peak: f32, theme: RevoTheme) -> gpui::Div {
+/// One side's bar with its zones, segments and peak mark.
+fn bar(level: f32, peak: f32, theme: RevoTheme) -> gpui::Div {
     let level = level.clamp(0., 100.);
     let peak = peak.clamp(0., 100.);
     let zones = [
@@ -111,7 +111,7 @@ pub fn level_meter(level: f32, peak: f32, theme: RevoTheme) -> gpui::Div {
     let mut bar = div()
         .relative()
         .w_full()
-        .h(px(10.))
+        .h(px(6.))
         .rounded_sm()
         .overflow_hidden()
         .bg(theme.border_subtle);
@@ -163,6 +163,14 @@ pub fn level_meter(level: f32, peak: f32, theme: RevoTheme) -> gpui::Div {
         );
     }
 
+    bar
+}
+
+/// The left and right bar, the scale under them, and the louder level in dB
+/// beside them.
+pub fn level_meter(sides: [Ballistics; 2], theme: RevoTheme) -> gpui::Div {
+    let [left, right] = sides;
+    let level = left.shown.max(right.shown);
     let mut scale = div().relative().w_full().h(px(10.));
     for db in SCALE {
         let along = percent_of_db(db as f32) / 100.;
@@ -197,7 +205,8 @@ pub fn level_meter(level: f32, peak: f32, theme: RevoTheme) -> gpui::Div {
                 .flex_col()
                 .gap_0p5()
                 .flex_1()
-                .child(bar)
+                .child(bar(left.shown, left.peak, theme))
+                .child(bar(right.shown, right.peak, theme))
                 .child(scale),
         )
         .child(

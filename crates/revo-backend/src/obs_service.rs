@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use revo_core::models::{PluginProfile, PluginProfileState};
 use revo_core::service::{
     BackendCommand, BackendError, BackendRuntime, BackendSnapshot, MoveDirection, PlacedSource,
-    SourceSnapshotItem,
+    SourceSnapshotItem, StereoLevel,
 };
 
 use crate::runtime::lifecycle::ObsPlatform;
@@ -140,7 +140,7 @@ pub struct ObsBackendRuntime {
     started: Instant,
     disk_checked: Instant,
     /// Levels last pushed, by source id.
-    pushed_levels: HashMap<String, u32>,
+    pushed_levels: HashMap<String, StereoLevel>,
     /// Playback last pushed.
     pushed_media: Vec<revo_core::service::MediaStatus>,
     /// Live Settings option catalog (encoders/formats/devices) refreshed on
@@ -177,16 +177,24 @@ fn changes_catalog(command: &BackendCommand) -> bool {
 }
 
 /// Meters know source names; the UI addresses sources by id.
-fn levels_by_id(sources: &[crate::SourceInfo]) -> Vec<(String, u32)> {
-    let levels: HashMap<String, f64> = crate::devices::levels::levels().into_iter().collect();
-    let mut by_id: Vec<(String, u32)> = sources
+fn levels_by_id(sources: &[crate::SourceInfo]) -> Vec<(String, StereoLevel)> {
+    let levels: HashMap<String, (f64, f64)> =
+        crate::devices::levels::levels().into_iter().collect();
+    let whole = |level: f64| level.round().clamp(0.0, 100.0) as u32;
+    let mut by_id: Vec<(String, StereoLevel)> = sources
         .iter()
         .filter_map(|source| {
-            let level = levels.get(&source.name)?;
-            Some((source.id.clone(), level.round().clamp(0.0, 100.0) as u32))
+            let (left, right) = levels.get(&source.name)?;
+            Some((
+                source.id.clone(),
+                StereoLevel {
+                    left: whole(*left),
+                    right: whole(*right),
+                },
+            ))
         })
         .collect();
-    by_id.sort();
+    by_id.sort_by(|a, b| a.0.cmp(&b.0));
     by_id
 }
 
@@ -270,12 +278,12 @@ impl ObsBackendRuntime {
     }
 
     /// Levels that changed since the last call; empty while nothing moves.
-    pub(crate) fn changed_levels(&mut self) -> Vec<(String, u32)> {
+    pub(crate) fn changed_levels(&mut self) -> Vec<(String, StereoLevel)> {
         if !self.runtime.initialized {
             return Vec::new();
         }
         let current = levels_by_id(&crate::collect_sources(&self.runtime));
-        let changed: Vec<(String, u32)> = current
+        let changed: Vec<(String, StereoLevel)> = current
             .iter()
             .filter(|(id, level)| self.pushed_levels.get(id) != Some(level))
             .cloned()

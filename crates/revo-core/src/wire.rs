@@ -17,7 +17,7 @@ use crate::transport::EngineStream;
 
 /// Bumped on every incompatible protocol change. The two binaries ship
 /// together, so a mismatch means a broken installation.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 /// Largest request the engine accepts from a client.
 pub const MAX_REQUEST_BYTES: u32 = 8 * 1024 * 1024;
 /// Largest frame accepted before the peer has authenticated.

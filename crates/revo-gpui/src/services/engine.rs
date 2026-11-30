@@ -69,7 +69,7 @@ struct Inbound {
     /// Newest state the engine reported on its own.
     state: Mutex<Option<BackendSnapshot>>,
     /// Meter levels not collected yet, newest per source.
-    levels: Mutex<HashMap<String, u32>>,
+    levels: Mutex<HashMap<String, revo_core::service::StereoLevel>>,
     /// Newest playback of the media sources, until collected.
     media: Mutex<Option<Vec<revo_core::service::MediaStatus>>>,
 }
@@ -348,7 +348,7 @@ pub struct EngineEvents {
     pub snapshot: Option<BackendSnapshot>,
     pub notice: Option<String>,
     /// Meter levels that changed, by source id.
-    pub levels: Vec<(String, u32)>,
+    pub levels: Vec<(String, revo_core::service::StereoLevel)>,
     /// The playback of the media sources, when it changed.
     pub media: Option<Vec<revo_core::service::MediaStatus>>,
 }

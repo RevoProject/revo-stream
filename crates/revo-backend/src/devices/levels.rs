@@ -2,7 +2,7 @@
 //! one number; names and ids are resolved when somebody reads.
 
 use std::os::raw::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use revo_lib::obs;
@@ -12,8 +12,24 @@ static VOLMETERS: OnceLock<Mutex<Vec<VolmeterEntry>>> = OnceLock::new();
 /// Quietest level a meter shows.
 const FLOOR_DB: f32 = -60.0;
 
-/// Peak level, stored as the bits of an `f32` in dB.
-struct Meter(AtomicU32);
+/// Peak level of the left and right channel, each stored as the bits of an
+/// `f32` in dB, and whether the right one ever carried a signal (a mono source
+/// shows its one channel on both sides).
+struct Meter {
+    left: AtomicU32,
+    right: AtomicU32,
+    stereo: AtomicBool,
+}
+
+impl Meter {
+    fn silent() -> Self {
+        Self {
+            left: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            right: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            stereo: AtomicBool::new(false),
+        }
+    }
+}
 
 /// One attached meter, tracked so it can be detached before its source is
 /// destroyed.
@@ -43,7 +59,7 @@ fn percent(db: f32) -> f64 {
 }
 
 /// Current level of every metered source, by source name.
-pub fn levels() -> Vec<(String, f64)> {
+pub fn levels() -> Vec<(String, (f64, f64))> {
     volmeters()
         .iter()
         .filter_map(|entry| {
@@ -54,8 +70,16 @@ pub fn levels() -> Vec<(String, f64)> {
             }
             // SAFETY: libobs returned a string owned by the living source.
             let name = unsafe { std::ffi::CStr::from_ptr(name) };
-            let db = f32::from_bits(entry.meter.0.load(Ordering::Relaxed));
-            Some((name.to_string_lossy().into_owned(), percent(db)))
+            let left = f32::from_bits(entry.meter.left.load(Ordering::Relaxed));
+            let right = if entry.meter.stereo.load(Ordering::Relaxed) {
+                f32::from_bits(entry.meter.right.load(Ordering::Relaxed))
+            } else {
+                left
+            };
+            Some((
+                name.to_string_lossy().into_owned(),
+                (percent(left), percent(right)),
+            ))
         })
         .collect()
 }
@@ -123,7 +147,7 @@ pub unsafe fn attach_volmeter(source: *mut obs::obs_source_t) {
     let entry = VolmeterEntry {
         source,
         volmeter,
-        meter: Arc::new(Meter(AtomicU32::new(f32::NEG_INFINITY.to_bits()))),
+        meter: Arc::new(Meter::silent()),
     };
     obs::obs_volmeter_add_callback(
         volmeter,
@@ -155,13 +179,18 @@ unsafe extern "C" fn volmeter_updated_callback(
         return;
     }
     // Peaks are in dB, at most 0; silent channels report -inf.
-    let mut loudest = f32::NEG_INFINITY;
-    for channel in 0..obs::MAX_AUDIO_CHANNELS as usize {
-        loudest = loudest.max(*peak.add(channel));
+    let meter = &*(param as *const Meter);
+    let left = *peak;
+    // Channels beyond the second (surround) are folded into the right side.
+    let mut right = f32::NEG_INFINITY;
+    for channel in 1..obs::MAX_AUDIO_CHANNELS as usize {
+        right = right.max(*peak.add(channel));
     }
-    (*(param as *const Meter))
-        .0
-        .store(loudest.to_bits(), Ordering::Relaxed);
+    if right.is_finite() {
+        meter.stereo.store(true, Ordering::Relaxed);
+    }
+    meter.left.store(left.to_bits(), Ordering::Relaxed);
+    meter.right.store(right.to_bits(), Ordering::Relaxed);
 }
 
 #[cfg(test)]

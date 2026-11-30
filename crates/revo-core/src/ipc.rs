@@ -378,7 +378,7 @@ pub enum EngineToUi {
     StateChanged(crate::service::BackendSnapshot),
     /// Pushed while meters move: level in percent by source id, for the sources
     /// whose level changed.
-    AudioLevels(Vec<(String, u32)>),
+    AudioLevels(Vec<(String, crate::service::StereoLevel)>),
     /// Pushed while media plays: every media source's playback, whenever any
     /// of it changed.
     MediaStates(Vec<crate::service::MediaStatus>),

@@ -2416,7 +2416,7 @@ impl Workspace {
                 if !events.levels.is_empty() {
                     self.tools_mixer.update(cx, |mixer, cx| {
                         for (id, level) in &events.levels {
-                            mixer.set_level(id, *level as f32);
+                            mixer.set_levels(id, level.left as f32, level.right as f32);
                         }
                         cx.notify();
                     });
