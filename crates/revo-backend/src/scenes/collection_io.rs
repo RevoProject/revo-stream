@@ -602,6 +602,18 @@ fn apply_transition(runtime: &mut crate::ObsRuntime, saved: Option<&serde_json::
     );
     if let Err(error) = result {
         eprintln!("[scenes] transition not restored: {error}");
+        // A plugin transition whose plugin is gone falls back to a fade.
+        if error.starts_with("transition not available") {
+            let fade = crate::scenes::scene_ops::set_program_transition(
+                runtime,
+                "fade",
+                duration.unwrap_or(300).min(20_000) as u32,
+                Default::default(),
+            );
+            if let Err(error) = fade {
+                eprintln!("[scenes] fade fallback failed: {error}");
+            }
+        }
         return;
     }
     let profile = saved.get("profile").and_then(|v| v.as_str()).unwrap_or("");

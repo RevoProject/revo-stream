@@ -32,6 +32,8 @@ const PROGRAM_TRANSITION_TYPES: &[(&str, &str)] = &[
     ("fade_to_color", "fade_to_color_transition"),
     ("luma_wipe", "wipe_transition"),
     ("stinger", "obs_stinger_transition"),
+    // From the Move Transition plugin; there only while the plugin is loaded.
+    ("move", "move_transition"),
 ];
 
 /// Creates (or reuses) the live program transition source for `kind` and
@@ -48,6 +50,13 @@ fn ensure_transition_source(runtime: &mut crate::ObsRuntime, kind: &str) -> Resu
         let needs_new =
             runtime.transition_source.is_null() || runtime.live_transition_kind != trimmed;
         if needs_new {
+            // libobs makes a placeholder for a type nobody registered, such as
+            // one from a plugin that is not loaded; that would show nothing.
+            let type_c = std::ffi::CString::new(type_id)
+                .map_err(|_| "transition type invalid".to_string())?;
+            if revo_lib::obs::obs_source_get_display_name(type_c.as_ptr()).is_null() {
+                return Err(format!("transition not available: {type_id}"));
+            }
             if !runtime.transition_source.is_null() {
                 crate::logging::trace::step("transition-replace", "obs_source_release:enter");
                 revo_lib::obs::obs_set_output_source(0, std::ptr::null_mut());
@@ -55,8 +64,6 @@ fn ensure_transition_source(runtime: &mut crate::ObsRuntime, kind: &str) -> Resu
                 runtime.transition_source = std::ptr::null_mut();
                 crate::logging::trace::step("transition-replace", "obs_source_release:done");
             }
-            let type_c = std::ffi::CString::new(type_id)
-                .map_err(|_| "transition type invalid".to_string())?;
             let name_c = std::ffi::CString::new("revo_program_transition")
                 .map_err(|_| "transition name invalid".to_string())?;
             crate::logging::trace::step("transition-replace", "obs_source_create:enter");
@@ -162,7 +169,16 @@ pub fn ensure_configured_transition(runtime: &mut crate::ObsRuntime) -> Result<(
         return Ok(());
     }
     let kind = runtime.program_transition_kind.clone();
-    ensure_transition_source(runtime, &kind)?;
+    if let Err(error) = ensure_transition_source(runtime, &kind) {
+        if !error.starts_with("transition not available") {
+            return Err(error);
+        }
+        // Its plugin is gone: a fade, instead of no scene switches at all.
+        eprintln!("[scenes] {error}; using a fade");
+        runtime.program_transition_kind = "fade".to_string();
+        runtime.program_transition_params.clear();
+        ensure_transition_source(runtime, "fade")?;
+    }
     apply_transition_params(runtime);
     Ok(())
 }
@@ -548,5 +564,25 @@ mod transition_tests {
             ]
         );
         assert!(transition_settings("cut", &params).is_empty());
+    }
+
+    #[test]
+    fn move_is_a_known_kind_and_others_are_not() {
+        let mut runtime = crate::ObsRuntime::default();
+        let none = std::collections::BTreeMap::new;
+        assert!(set_program_transition(&mut runtime, "move", 700, none()).is_ok());
+        assert_eq!(runtime.program_transition_kind, "move");
+        let error = set_program_transition(&mut runtime, "spin", 700, none()).unwrap_err();
+        assert_eq!(error, "unknown transition kind: spin");
+        assert_eq!(runtime.program_transition_kind, "move");
+
+        let profile = |kind: &str| revo_core::models::TransitionProfile {
+            name: format!("A {kind}"),
+            kind: kind.to_string(),
+            duration_ms: 500,
+            params: Default::default(),
+        };
+        assert!(set_transition_profiles(&mut runtime, vec![profile("move")]).is_ok());
+        assert!(set_transition_profiles(&mut runtime, vec![profile("spin")]).is_err());
     }
 }
