@@ -36,7 +36,8 @@ pub fn preview_frame_image(
 
 /// Time between preview frames, in milliseconds. `software` means there is no
 /// usable GPU: every redraw then costs the CPU the whole window, so the picture
-/// is shown less often, and hardly at all behind a dialog that covers it.
+/// is shown less often (at most ten times a second, unless the quality is
+/// "high"), and hardly at all behind a dialog that covers it.
 pub fn preview_interval_ms(quality: Option<&str>, software: bool, covered: bool) -> u32 {
     let interval = match quality {
         Some("very_low") => 150,
@@ -46,7 +47,10 @@ pub fn preview_interval_ms(quality: Option<&str>, software: bool, covered: bool)
     };
     match (software, covered) {
         (true, true) => 1000,
-        (true, false) => interval.max(200),
+        // "High" is asked for on purpose, and moving pictures such as a camera
+        // or scrolling text are unwatchable at five frames a second.
+        (true, false) if quality == Some("high") => interval,
+        (true, false) => interval.max(100),
         (false, true) => interval.max(100),
         (false, false) => interval,
     }
@@ -56,7 +60,9 @@ pub fn preview_interval_ms(quality: Option<&str>, software: bool, covered: bool)
 #[test]
 fn rendering_on_the_cpu_shows_fewer_frames() {
     assert_eq!(preview_interval_ms(Some("high"), false, false), 33);
-    assert_eq!(preview_interval_ms(Some("high"), true, false), 200);
+    assert_eq!(preview_interval_ms(Some("high"), true, false), 33);
+    assert_eq!(preview_interval_ms(None, true, false), 100);
+    assert_eq!(preview_interval_ms(Some("very_low"), true, false), 150);
     assert_eq!(preview_interval_ms(Some("high"), true, true), 1000);
     assert_eq!(preview_interval_ms(None, false, true), 100);
 }
