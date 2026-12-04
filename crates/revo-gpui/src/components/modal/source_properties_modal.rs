@@ -1945,6 +1945,8 @@ impl SourcePropertiesModal {
         let audio = self.source_type.contains("pulse")
             || self.source_type.contains("wasapi")
             || self.source_type.contains("coreaudio")
+            || self.source_type.contains("alsa")
+            || self.source_type.contains("jack")
             || self.source_type.contains("audio");
         if audio {
             &AUDIO_FILTER_KINDS

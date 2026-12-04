@@ -2798,7 +2798,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.open_source_properties_modal_inner(source_id, true, cx);
+        // The full editor path, which also fetches the filter list and the
+        // settings; without them the Filters tab never leaves loading.
+        self.open_source_properties_modal(source_id, true, cx);
         if let Some(entity) = self.source_properties_modal.clone() {
             entity.update(cx, |modal, cx| {
                 modal.focus_filters_tab();
