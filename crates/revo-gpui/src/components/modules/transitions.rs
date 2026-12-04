@@ -35,6 +35,8 @@ const FIELD_FONT_PX: f32 = 13.;
 const FIELD_PAD_PX: f32 = 8.;
 const DURATION_MS: std::ops::RangeInclusive<u32> = 50..=20_000;
 const DURATIONS: [u32; 5] = [200, 300, 500, 1000, 2000];
+/// The module of the Move Transition plugin (exeldro/obs-move-transition).
+pub const MOVE_PLUGIN_MODULE: &str = "move-transition";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransitionKind {
@@ -45,10 +47,12 @@ pub enum TransitionKind {
     FadeToColor,
     LumaWipe,
     Stinger,
+    /// From the Move Transition plugin.
+    Move,
 }
 
 impl TransitionKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Cut,
         Self::Fade,
         Self::FadeToColor,
@@ -56,6 +60,7 @@ impl TransitionKind {
         Self::Swipe,
         Self::LumaWipe,
         Self::Stinger,
+        Self::Move,
     ];
 
     pub fn value(self) -> &'static str {
@@ -67,6 +72,7 @@ impl TransitionKind {
             Self::FadeToColor => "fade_to_color",
             Self::LumaWipe => "luma_wipe",
             Self::Stinger => "stinger",
+            Self::Move => "move",
         }
     }
 
@@ -79,6 +85,7 @@ impl TransitionKind {
             Self::FadeToColor => "Fade to color",
             Self::LumaWipe => "Luma wipe",
             Self::Stinger => "Stinger",
+            Self::Move => "Move",
         }
     }
 
@@ -91,11 +98,20 @@ impl TransitionKind {
             Self::Swipe => "The old scene slides off the next one.",
             Self::LumaWipe => "Reveals the next scene in a pattern.",
             Self::Stinger => "Plays a video over the switch.",
+            Self::Move => "Moves sources both scenes have into place.",
         }
     }
 
     pub fn from_value(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.value() == value)
+    }
+
+    /// Whether it comes from a plugin, which has to be loaded.
+    fn plugin_module(self) -> Option<&'static str> {
+        match self {
+            Self::Move => Some(MOVE_PLUGIN_MODULE),
+            _ => None,
+        }
     }
 
     /// A cut takes no time, and a stinger as long as its video.
@@ -105,7 +121,7 @@ impl TransitionKind {
 
     fn defaults(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Cut | Self::Fade => &[],
+            Self::Cut | Self::Fade | Self::Move => &[],
             Self::Swipe => &[("direction", "left"), ("swipe_in", "false")],
             Self::Slide => &[("direction", "left")],
             Self::FadeToColor => &[("color", "#000000"), ("switch_point", "50")],
@@ -188,6 +204,8 @@ pub struct TransitionsPanel {
     pub theme: RevoTheme,
     /// Shows the middle of a transition instead of playing it.
     pub reduce_motion: bool,
+    /// Plugin modules that are enabled, for the kinds plugins bring.
+    pub plugin_modules: Vec<String>,
     /// What is in use.
     applied: (TransitionKind, u32, TransitionParams),
     applied_profile: String,
@@ -219,6 +237,7 @@ impl TransitionsPanel {
         Self {
             theme,
             reduce_motion: false,
+            plugin_modules: Vec::new(),
             applied: (TransitionKind::Cut, 300, TransitionParams::new()),
             applied_profile: String::new(),
             profiles: Vec::new(),
@@ -235,6 +254,17 @@ impl TransitionsPanel {
             text: String::new(),
             caret: CaretField::default(),
         }
+    }
+
+    /// The kinds to offer: a plugin's only while it is enabled, or in use.
+    fn offered(&self) -> impl Iterator<Item = TransitionKind> + '_ {
+        TransitionKind::ALL.into_iter().filter(|kind| {
+            kind.plugin_module().is_none_or(|module| {
+                self.plugin_modules.iter().any(|known| known == module)
+                    || self.applied.0 == *kind
+                    || self.kind == *kind
+            })
+        })
     }
 
     /// Starts from what is in use.
@@ -777,7 +807,8 @@ impl TransitionsPanel {
             .flex_1()
             .min_w_0();
         let mut kinds = div().flex().flex_wrap().gap_1();
-        for kind in TransitionKind::ALL {
+        let offered: Vec<_> = self.offered().collect();
+        for kind in offered {
             let id = format!("transition-kind-{}", kind.value());
             kinds = kinds.child(
                 self.chip(id, kind.label().into(), self.kind == kind)
@@ -1181,6 +1212,22 @@ impl TransitionsPanel {
                 );
             }
             TransitionKind::Fade => {}
+            TransitionKind::Move => {
+                let loaded = self
+                    .plugin_modules
+                    .iter()
+                    .any(|module| module == MOVE_PLUGIN_MODULE);
+                let note = match loaded {
+                    true => "Sources in both scenes move to their new place; the others fade. Easing and the other options are the plugin's defaults.",
+                    false => "The Move Transition plugin is not enabled. Enable it under Plugins and restart the engine; until then a fade is used.",
+                };
+                rows = rows.child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(self.theme.text_muted)
+                        .child(note),
+                );
+            }
             TransitionKind::Slide => rows = rows.child(self.direction_row(cx)),
             TransitionKind::Swipe => {
                 rows = rows
@@ -1331,6 +1378,13 @@ impl StageLook {
         match self.kind {
             TransitionKind::Cut => stage.child(if t < 0.5 { now() } else { next() }),
             TransitionKind::Fade => stage.child(now()).child(next().opacity(t)),
+            TransitionKind::Move => {
+                // The scene drifts into place while the old one gives way.
+                let drift = 0.12 * (1. - t);
+                stage
+                    .child(now().opacity(1. - t))
+                    .child(Self::at(next(), (drift, drift)).opacity(t))
+            }
             TransitionKind::FadeToColor => {
                 let cover = div().absolute().size_full().bg(self.color);
                 let point = self.switch_point;
@@ -1407,7 +1461,8 @@ impl Render for TransitionsPanel {
         }
         let theme = self.theme;
         let mut cards = div().flex().flex_col().gap_2().w_full();
-        for kind in TransitionKind::ALL {
+        let offered: Vec<_> = self.offered().collect();
+        for kind in offered {
             cards = cards.child(self.kind_card(kind, cx));
         }
         cards = cards.child(
@@ -1674,5 +1729,28 @@ mod tests {
             assert_eq!(TransitionKind::from_value(kind.value()), Some(kind));
         }
         assert_eq!(TransitionKind::from_value(""), None);
+        assert_eq!(
+            TransitionKind::from_value("move"),
+            Some(TransitionKind::Move)
+        );
+    }
+
+    #[gpui::test]
+    fn move_is_offered_while_its_plugin_is_enabled(cx: &mut TestAppContext) {
+        let (panel, cx) =
+            cx.add_window_view(|_, cx| TransitionsPanel::new(RevoTheme::future(), cx));
+        panel.update(cx, |panel, _| {
+            let offers_move =
+                |panel: &TransitionsPanel| panel.offered().any(|kind| kind == TransitionKind::Move);
+            panel.open("fade", 300, &TransitionParams::new(), "", &[]);
+            assert!(!offers_move(panel));
+            panel.plugin_modules = vec![MOVE_PLUGIN_MODULE.to_string()];
+            assert!(offers_move(panel));
+            // One in use stays visible after its plugin is turned off.
+            panel.open("move", 600, &TransitionParams::new(), "", &[]);
+            panel.plugin_modules.clear();
+            assert!(offers_move(panel));
+            assert_eq!(panel.kind, TransitionKind::Move);
+        });
     }
 }

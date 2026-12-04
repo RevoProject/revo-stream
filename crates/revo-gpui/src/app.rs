@@ -3002,8 +3002,10 @@ impl Workspace {
         if event == ComponentEvent::OpenTransitions {
             let snapshot = &self.last_snapshot;
             let reduce_motion = self.state.accessibility.reduce_motion;
+            let plugin_modules = snapshot.enabled_plugin_modules.clone();
             self.tools_transitions.update(cx, |panel, _| {
                 panel.reduce_motion = reduce_motion;
+                panel.plugin_modules = plugin_modules;
                 panel.open(
                     snapshot.transition_kind.as_deref().unwrap_or("cut"),
                     snapshot.transition_duration_ms,
