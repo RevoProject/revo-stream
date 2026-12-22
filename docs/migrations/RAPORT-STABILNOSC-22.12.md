@@ -12,16 +12,15 @@ Gałąź `main`, commit bazowy `21e442b`, wersja `0.5.0-pre3`. Uzupełnia
   wtyczki Move Transition, źródeł przeglądarki, PipeWire i V4L2.
 - **Priorytety:** P0 = blokuje wydanie stabilne, P1 = powinno wejść do wydania, P2 = zaraz po nim, P3 = porządki.
 
+**Aktualizacja 23.12.2026:** punkty oznaczone NAPRAWIONE są już w kodzie; sekcja 5 to błędy znalezione przy tej okazji.
+
 ## Kolejność prac
 
 | # | Punkt | Priorytet | Skutek |
 |---|---|---|---|
-| 1 | REL-01 ALSA | P0 | silnik nie kończy pracy i zostaje w tle |
-| 2 | REL-02 import z OBS | P0 | po cichu znikają filtry i listy plików |
-| 3 | REL-03 paczki i platformy | P0 | nikt nie sprawdził zainstalowanych artefaktów |
-| 4 | REL-04 zapis ustawień wtyczek | P1 | gubione są zagnieżdżone ustawienia |
-| 5 | SET-01, SET-02 | P1 | opcje, które nic albo prawie nic nie robią |
-| 6 | REL-05 pętla błędów ALSA | P1 | log zasypany tym samym błędem |
+| 1 | REL-03 paczki i platformy | P0 | nikt nie sprawdził zainstalowanych artefaktów |
+| 2 | REL-04 zapis ustawień wtyczek | P1 | gubione są zagnieżdżone ustawienia |
+| 3 | FONT-04, FONT-05, REL-08 | P2 | mylące zachowanie, brak informacji |
 
 ---
 
@@ -63,21 +62,18 @@ W większości nie.
 - **Ustawienia programu [K]:** każdy klucz wideo, audio, nagrywania, streamingu, potwierdzeń, dostępności i skrótów
   ma odbiorcę w kodzie, poza wymienionymi niżej. Sam skutek w pliku nagrania czy strumieniu nie był mierzony.
 
-### SET-01 (P1) Opcje bez skutku
+### SET-01 Opcje bez skutku — NAPRAWIONE w większości
 
 | Opcja | Stan |
 |---|---|
-| „DEMO mode” | zapisuje `demo_mode`, którego nic nie czyta |
-| WHIP URL, WHEP URL | tylko zapis oraz eksport/import profilu, żadne wyjście ich nie używa |
+| „DEMO mode” | usunięta (zapisywała `demo_mode`, którego nic nie czyta) |
+| WHIP URL, WHEP URL | sprostowanie: nie ma ich w interfejsie, to nieużywane pola modelu; WHIP działa przez adres `http(s)` w ustawieniach transmisji [K] |
 | Język | zapisuje się, interfejs jest tylko po angielsku; oznaczony jako nieaktywny |
 | obs-websocket | celowo wyłączony, pole zostało w modelu ustawień |
-| „1920x1080 Preview” w nagłówku | napis na stałe; przy płótnie 1280x720 jest nieprawdziwy [T] |
+| „1920x1080 Preview” w nagłówku | naprawione, pokazuje prawdziwą rozdzielczość [T] |
 
-**Propozycja:** usunąć albo oznaczyć jako nieaktywne DEMO, WHIP i WHEP, a w nagłówku pokazać prawdziwą rozdzielczość.
-
-### SET-02 (P1) [K] „Font size” w dostępności działa częściowo
-Skaluje tylko tekst dziedziczący rozmiar. 172 miejsca w `crates/revo-gpui` mają rozmiar wpisany na stałe.
-„UI scale” działa inną drogą. **Propozycja:** wspólna skala w motywie albo usunięcie opcji na rzecz „UI scale”.
+### SET-02 [T] „Font size” w dostępności działał częściowo — NAPRAWIONE
+Skalował tylko tekst dziedziczący rozmiar. Teraz każdy rozmiar tekstu przechodzi przez `theme::text_px`.
 
 ### SET-03 (P3) [K] Martwe polecenia silnika
 `Undo` i `Redo` w `obs_service.rs` zwracają „history not migrated yet”. Historię prowadzi UI, więc to pozostałość.
@@ -86,20 +82,20 @@ Skaluje tylko tekst dziedziczący rozmiar. 172 miejsca w `crates/revo-gpui` maj�
 
 ## 3. Błędy
 
-### REL-01 (P0) [T] Źródło ALSA blokuje zamknięcie silnika
-- **Odtworzenie:** dodać `alsa_input_capture`, gdy urządzenie się nie otwiera, i zamknąć program. Silnik żyje po 30 s;
-  inne sprawdzone typy zamykają się w 0,3 s. Silnik osierocony po zamknięciu UI działał ponad 4 minuty i zużywał ok. 56% rdzenia.
+### REL-01 [T] Źródło ALSA blokowało zamknięcie silnika — NAPRAWIONE
 - **Przyczyna (stos z gdb):** błąd we wtyczce OBS. `alsa_destroy` niszczy zdarzenie, na które czeka jeszcze wątek
-  `_alsa_reopen`, a `obs_shutdown` czeka na `alsa_destroy`.
-- **Zakres:** normalne wyjście kończy się zabiciem silnika po 40 s. Wczytanie innej kolekcji też czeka na tę samą
-  kolejkę, więc może zawiesić silnik na stałe [W].
-- **Propozycja:** poprawka wtyczki w dostarczanym OBS i zgłoszenie jej autorom; w silniku limit czasu na samo
-  sprzątanie, liczony dopiero po zamknięciu nagrania.
+  `_alsa_reopen`, a `obs_shutdown` czeka na `alsa_destroy`. Wczytanie innej kolekcji zawieszało silnik tak samo.
+- **Poprawka (`sources/alsa.rs`):** tuż przed zniszczeniem źródło dostaje urządzenie `null`, co kończy ten wątek.
+  Drugi wyścig wtyczki (wątek przechwytywania cofa zatrzymanie) omija czekanie, aż nowy wątek zacznie pracować.
+  Dodatkowo `obs_shutdown` ma limit 20 s.
+- **Sprawdzone:** zamknięcie, usunięcie i import, także przy procesorze obciążonym w całości. Bez zawieszeń.
+- **Zostaje:** zgłosić błąd autorom OBS.
 
-### REL-02 (P0) Import kolekcji OBS jest niepełny
-- Filtry źródeł znikają [T]: OBS trzyma je przy źródle jako `id` i `settings`, a import szuka ich przy elemencie sceny jako `kind` i `params`.
-- Lista plików pokazu slajdów znika [T], bo import pomija tablice.
-- **Propozycja:** wczytać oba formaty i wypisać użytkownikowi, czego nie udało się przenieść.
+### REL-02 [T] Import kolekcji OBS był niepełny — NAPRAWIONE
+- Przenoszone są filtry (także wyłączone), listy plików, fonty, grupy, ramki dopasowania oraz głośność, balans,
+  opóźnienie i ścieżki dźwięku.
+- Czego nie da się przenieść (sceny w scenach, brakujące wtyczki i filtry, globalne urządzenia audio), program wypisuje w oknie.
+- Sprawdzone na kolekcji przygotowanej do testu, nie na dużej prawdziwej kolekcji.
 
 ### REL-03 (P0) Wydanie nie jest sprawdzone poza komputerem deweloperskim
 Z listy w `README.md` pozostają: instalacja paczek na czystym Linuksie, Windows i macOS, przechwytywanie na sprzęcie
@@ -110,17 +106,14 @@ Obiekty zagnieżdżone inne niż `font` są pomijane, więc wtyczka, która ich 
 Do ustawień źródeł tekstowych trafiają też parametry położenia (`pos_x`, `scale_x`, `crop_*`).
 **Propozycja:** zapisywać pełny JSON z `obs_data_get_json`, a stary format tylko odczytywać.
 
-### REL-05 (P1) [T] Zalew logu przez ALSA
-Przy nieotwierającym się urządzeniu `snd_pcm_hw_params failed` powtarza się bez końca. **Propozycja:** ograniczyć
-powtórzenia w logu i pokazać przy źródle „urządzenie niedostępne”.
+### REL-05 [T] Zalew logu przez ALSA — NAPRAWIONE
+Powtarzające się błędy są zapisywane trzy razy, potem raz na 5 minut z liczbą powtórzeń.
 
-### REL-06 (P2) [T] Nieprzywrócone źródła są widoczne tylko w logu
-Na kopii kolekcji nie wróciły 2 źródła; oryginał został zachowany jako `*.unrestored-*`. Jednym jest
-prawdopodobnie źródło z wtyczki `obs_dvd_screensaver`, której kopia nie miała [W]; drugiego nie ustalono.
-**Propozycja:** okno z nazwami i brakującą wtyczką.
+### REL-06 [K] Nieprzywrócone źródła były widoczne tylko w logu — NAPRAWIONE
+Program wypisuje ich nazwy w oknie.
 
-### REL-07 (P2) [T] Rodzaj filtra wyostrzania zmienia nazwę po restarcie
-`sharpness` wraca jako `sharpness_filter_v2`, bo mapowanie nie zna wersji `_v2`. Wartości są zachowane.
+### REL-07 [T] Filtr wyostrzania po restarcie — NAPRAWIONE
+Było gorzej, niż zapisano: po restarcie zmiany tego filtra, a także filtrów z wtyczek, były po cichu pomijane.
 
 ### REL-08 (P2) Podgląd na procesorze
 Karta w tym komputerze (Quadro K2000, sterownik 470) nie ma `VK_KHR_dynamic_rendering`, więc UI rysuje programowo [T].
@@ -135,8 +128,25 @@ Karta w tym komputerze (Quadro K2000, sterownik 470) nie ma `VK_KHR_dynamic_rend
 - Move Transition: próba z prawdziwą wtyczką oraz `libobs-frontend-api.so.30` w paczkach.
 - Dostępność, IME i ekrany o dużej gęstości: niesprawdzone.
 
+---
+
+## 5. Znalezione 23.12.2026, NAPRAWIONE
+
+| Błąd | Skutek |
+|---|---|
+| Balans, opóźnienie, ścieżki i odsłuch nie były zapisywane ze scenami [T] | po restarcie wracały wartości domyślne |
+| Pasek stanu był rysowany tylko w wersji debug [K] | w wydaniu nie było widać błędów silnika ani wyniku cofania |
+| Wyniki importu, eksportu i zapisu ustawień były odrzucane [K] | nieudana operacja wyglądała na udaną |
+| Import scen zastępował wszystko bez pytania [K] | łatwo było stracić sceny; kopia powstawała, ale nikt o niej nie mówił |
+| „Go live” poza oknem przy małej szerokości [T] | brak dostępu do transmisji, np. przy skali UI 150% |
+| W trybie Studio podpisy nachodziły na nagłówek [T] | nieczytelny nagłówek |
+| Escape nie zamykał miksera, historii, potwierdzeń ani menu; Ctrl+Z nie działał w głównym oknie [T] | obsługa tylko myszą |
+| Undo i Redo zawsze wyglądały na aktywne [T] | przyciski bez skutku |
+| Przyciski z samą ikoną nie miały nazw [T] | trzeba było zgadywać |
+| Przyciski wystawały z okienka „Reset all settings?” [K] | wygląd |
+
 ## Minimum dla wersji stabilnej
 
-1. REL-01, REL-02 i REL-03 zamknięte.
-2. Opcje bez skutku z SET-01 usunięte albo oznaczone.
+1. REL-03 zamknięte.
+2. REL-04 rozwiązane.
 3. Kilkugodzinna próba nagrania i transmisji na każdej wspieranej platformie, na zainstalowanej paczce.
