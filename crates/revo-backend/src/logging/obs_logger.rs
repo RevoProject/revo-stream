@@ -48,6 +48,53 @@ fn format_message(msg: *const c_char, args: VaListParam, buf: &mut [u8]) -> Stri
     formatted
 }
 
+/// How often a message was logged since it was last let through.
+struct Repeats {
+    seen: u32,
+    since: std::time::Instant,
+}
+
+type Seen = std::collections::HashMap<String, Repeats>;
+
+/// A message is logged this many times before repetitions are held back.
+const FREE_REPEATS: u32 = 3;
+const REPEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Some plugins report the same failure with every retry, once a second.
+/// `None` means to leave the message out for now.
+fn without_repeats(message: String) -> Option<String> {
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    // Called from the audio and render threads: rather log than wait.
+    let Ok(mut seen) = SEEN.try_lock() else {
+        return Some(message);
+    };
+    let now = std::time::Instant::now();
+    throttle(seen.get_or_insert_with(Seen::new), message, now)
+}
+
+fn throttle(seen: &mut Seen, message: String, now: std::time::Instant) -> Option<String> {
+    if seen.len() > 256 {
+        seen.clear();
+    }
+    let entry = seen.entry(message.clone()).or_insert(Repeats {
+        seen: 0,
+        since: now,
+    });
+    entry.seen += 1;
+    if entry.seen <= FREE_REPEATS {
+        return Some(message);
+    }
+    if now.duration_since(entry.since) < REPEAT_INTERVAL {
+        return None;
+    }
+    let held_back = entry.seen - FREE_REPEATS;
+    *entry = Repeats {
+        seen: FREE_REPEATS,
+        since: now,
+    };
+    Some(format!("{message} (repeated {held_back} times)"))
+}
+
 pub unsafe extern "C" fn obs_log_handler(
     lvl: c_int,
     msg: *const c_char,
@@ -84,6 +131,15 @@ pub unsafe extern "C" fn obs_log_handler(
         return;
     }
 
+    let retried = level == "error" || level == "warning" || message.starts_with("alsa-input:");
+    let message = match retried {
+        true => match without_repeats(message) {
+            Some(message) => message,
+            None => return,
+        },
+        false => message,
+    };
+
     // Never `eprintln!` here: it panics once the parent's stderr is gone, and a
     // panic inside this callback would abort the engine mid-recording.
     let _ = std::io::Write::write_fmt(
@@ -98,4 +154,22 @@ pub unsafe extern "C" fn obs_log_handler(
             "message": message,
         })),
     );
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_messages_are_summed_up() {
+    let mut seen = Seen::new();
+    let start = std::time::Instant::now();
+    let mut log = |text: &str, seconds| {
+        let now = start + std::time::Duration::from_secs(seconds);
+        throttle(&mut seen, text.to_string(), now)
+    };
+    for second in 0..3 {
+        assert_eq!(log("busy", second).as_deref(), Some("busy"));
+    }
+    assert_eq!(log("busy", 4), None);
+    assert_eq!(log("other", 4).as_deref(), Some("other"));
+    assert_eq!(log("busy", 400).as_deref(), Some("busy (repeated 2 times)"));
+    assert_eq!(log("busy", 401), None);
 }
