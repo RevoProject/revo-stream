@@ -846,7 +846,7 @@ impl Render for InteractWindow {
                             .flex_1()
                             .min_w(px(0.))
                             .text_color(theme.text_muted)
-                            .text_size(px(12.))
+                            .text_size(crate::theme::text_px(12.))
                             .child(SharedString::from(summary)),
                     )
                     .child(
@@ -859,7 +859,7 @@ impl Render for InteractWindow {
                             .border_1()
                             .border_color(theme.border)
                             .text_color(theme.text)
-                            .text_size(px(12.))
+                            .text_size(crate::theme::text_px(12.))
                             .child("Reapply code")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reapply(cx);

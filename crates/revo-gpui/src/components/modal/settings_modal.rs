@@ -220,6 +220,8 @@ pub struct SettingsModal {
     pub output_active: bool,
     /// Dismissal asks before losing a dirty draft (plan §13.2).
     discard_confirm: bool,
+    /// An import waiting for the user to agree that it replaces all scenes.
+    import_confirm: Option<(TransferIntent, String)>,
 }
 
 /// Font size and left padding the settings value boxes render at; caret
@@ -273,6 +275,7 @@ impl SettingsModal {
             content_scroll: ScrollHandle::new(),
             output_active: false,
             discard_confirm: false,
+            import_confirm: None,
         }
     }
 
@@ -349,7 +352,7 @@ impl SettingsModal {
                 self.theme.border_strong
             })
             .bg(self.theme.surface_elevated)
-            .text_size(px(FIELD_FONT_PX))
+            .text_size(crate::theme::text_px(FIELD_FONT_PX))
             .text_color(if value.is_empty() {
                 self.theme.text_muted
             } else {
@@ -510,7 +513,7 @@ impl SettingsModal {
             .children(issue.map(|message| {
                 div()
                     .text_color(self.theme.danger)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child(message)
             }))
     }
@@ -560,7 +563,7 @@ impl SettingsModal {
             } else {
                 color
             })
-            .text_size(px(size))
+            .text_size(crate::theme::text_px(size))
             .child(label.to_string())
             .when(inactive, |row| {
                 row.child(
@@ -569,7 +572,7 @@ impl SettingsModal {
                         .rounded_sm()
                         .border_1()
                         .border_color(self.theme.border)
-                        .text_size(px(10.))
+                        .text_size(crate::theme::text_px(10.))
                         .child("no effect yet"),
                 )
             })
@@ -712,7 +715,7 @@ impl SettingsModal {
                     .border_color(self.theme.border_strong)
                     .bg(self.theme.surface_active)
                     .text_color(self.theme.text)
-                    .text_size(px(13.))
+                    .text_size(crate::theme::text_px(13.))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -977,13 +980,13 @@ impl SettingsModal {
                     } else {
                         self.theme.text
                     })
-                    .text_size(px(13.))
+                    .text_size(crate::theme::text_px(13.))
                     .child(SharedString::from(label.clone()))
                     .when(selected_row, |row| {
                         row.child(
                             div()
                                 .text_color(self.theme.text_muted)
-                                .text_size(px(11.))
+                                .text_size(crate::theme::text_px(11.))
                                 .child("✓"),
                         )
                     })
@@ -1237,7 +1240,7 @@ impl SettingsModal {
             .child(
                 div()
                     .text_color(self.theme.text)
-                    .text_size(px(14.))
+                    .text_size(crate::theme::text_px(14.))
                     .child(label),
             )
             .child(
@@ -1262,7 +1265,7 @@ impl SettingsModal {
                             } else {
                                 self.theme.text_muted
                             })
-                            .text_size(px(12.))
+                            .text_size(crate::theme::text_px(12.))
                             .child(display)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_shortcut_capture(key, cx);
@@ -1279,7 +1282,7 @@ impl SettingsModal {
                             .border_color(self.theme.border)
                             .bg(self.theme.surface_active)
                             .text_color(self.theme.text)
-                            .text_size(px(12.))
+                            .text_size(crate::theme::text_px(12.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_shortcut_capture(key, cx);
                             }))
@@ -1297,7 +1300,7 @@ impl SettingsModal {
                             } else {
                                 self.theme.border_strong
                             })
-                            .text_size(px(13.))
+                            .text_size(crate::theme::text_px(13.))
                             .child("×")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.draft.set_profile_value(key, String::new());
@@ -1367,7 +1370,7 @@ impl SettingsModal {
                         .py_1()
                         .bg(palette.surface)
                         .text_color(palette.text)
-                        .text_size(px(11.5))
+                        .text_size(crate::theme::text_px(11.5))
                         .truncate()
                         .child(name),
                 )
@@ -1389,7 +1392,7 @@ impl SettingsModal {
                         .rounded_sm()
                         .bg(palette.surface)
                         .text_color(palette.text_muted)
-                        .text_size(px(11.))
+                        .text_size(crate::theme::text_px(11.))
                         .hover(move |style| style.text_color(danger))
                         .child("✕")
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1486,11 +1489,23 @@ impl SettingsModal {
         div()
             .pt_2()
             .text_color(self.theme.text_strong)
-            .text_size(px(14.))
+            .text_size(crate::theme::text_px(14.))
             .child(label.to_string())
     }
 
-    /// Emits the chosen scene-transfer event for a concrete path.
+    /// Starts a scene transfer for a concrete path. Imports ask first.
+    fn begin_transfer(&mut self, intent: TransferIntent, path: String, cx: &mut Context<Self>) {
+        match intent {
+            TransferIntent::ImportRevo | TransferIntent::ImportObs => {
+                self.import_confirm = Some((intent, path));
+            }
+            TransferIntent::ExportRevo | TransferIntent::ExportObs => {
+                self.emit_transfer(intent, path, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn emit_transfer(&mut self, intent: TransferIntent, path: String, cx: &mut Context<Self>) {
         let event = match intent {
             TransferIntent::ExportRevo => SettingsEvent::ExportRevoSceneCollection { path },
@@ -1508,8 +1523,7 @@ impl SettingsModal {
     fn run_transfer(&mut self, intent: TransferIntent, cx: &mut Context<Self>) {
         let typed = self.draft.import_export_path.trim().to_owned();
         if !typed.is_empty() {
-            self.emit_transfer(intent, typed, cx);
-            cx.notify();
+            self.begin_transfer(intent, typed, cx);
             return;
         }
         let suggested: &'static str = match intent {
@@ -1528,8 +1542,7 @@ impl SettingsModal {
                 let Some(path) = path else { return };
                 let _ = modal.update(cx, move |this, cx| {
                     this.draft.import_export_path = path.to_string_lossy().into_owned();
-                    this.emit_transfer(intent, this.draft.import_export_path.clone(), cx);
-                    cx.notify();
+                    this.begin_transfer(intent, this.draft.import_export_path.clone(), cx);
                 });
             })
         } else {
@@ -1548,8 +1561,7 @@ impl SettingsModal {
                 let Some(path) = picked else { return };
                 let _ = modal.update(cx, move |this, cx| {
                     this.draft.import_export_path = path.to_string_lossy().into_owned();
-                    this.emit_transfer(intent, this.draft.import_export_path.clone(), cx);
-                    cx.notify();
+                    this.begin_transfer(intent, this.draft.import_export_path.clone(), cx);
                 });
             })
         };
@@ -1665,7 +1677,7 @@ impl SettingsModal {
                                         .border_color(self.theme.border)
                                         .bg(self.theme.surface_active)
                                         .text_color(self.theme.text)
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::text_px(11.))
                                         .child("RevoStream — Export scenes")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.run_transfer(TransferIntent::ExportRevo, cx);
@@ -1682,7 +1694,7 @@ impl SettingsModal {
                                         .border_color(self.theme.border)
                                         .bg(self.theme.surface_active)
                                         .text_color(self.theme.text)
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::text_px(11.))
                                         .child("RevoStream — Import scenes")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.run_transfer(TransferIntent::ImportRevo, cx);
@@ -1699,7 +1711,7 @@ impl SettingsModal {
                                         .border_color(self.theme.border)
                                         .bg(self.theme.surface_active)
                                         .text_color(self.theme.text)
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::text_px(11.))
                                         .child("OBS Studio — Export as OBS scenes")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.run_transfer(TransferIntent::ExportObs, cx);
@@ -1716,7 +1728,7 @@ impl SettingsModal {
                                         .border_color(self.theme.border)
                                         .bg(self.theme.surface_active)
                                         .text_color(self.theme.text)
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::text_px(11.))
                                         .child("OBS Studio — Import scenes")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.run_transfer(TransferIntent::ImportObs, cx);
@@ -1775,7 +1787,7 @@ impl SettingsModal {
                             "",
                             div()
                                 .text_color(self.theme.text_muted)
-                                .text_size(px(11.))
+                                .text_size(crate::theme::text_px(11.))
                                 .child(SharedString::from(format!("OBS: {}", self.obs_status))),
                         ),
                     );
@@ -1983,7 +1995,7 @@ impl SettingsModal {
                     }
                 }
                 OutputTab::Audio => {
-                    body = body.child(self.extra("", div().text_color(self.theme.text_muted).text_size(px(11.)).child("Track 1 is streamed and always recorded. Tracks 2 to 5 are recorded when they have a name.")));
+                    body = body.child(self.extra("", div().text_color(self.theme.text_muted).text_size(crate::theme::text_px(11.)).child("Track 1 is streamed and always recorded. Tracks 2 to 5 are recorded when they have a name.")));
                     for (channel, (bitrate, name)) in (1..).zip(AUDIO_CHANNEL_KEYS) {
                         body = body
                             .child(self.group_label(&format!("Channel {channel}")))
@@ -2021,7 +2033,7 @@ impl SettingsModal {
                                         .border_color(self.theme.border)
                                         .bg(self.theme.surface_active)
                                         .text_color(self.theme.text)
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::text_px(11.))
                                         .child(name)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.draft
@@ -2041,7 +2053,7 @@ impl SettingsModal {
                             "",
                             div()
                                 .text_color(self.theme.text_muted)
-                                .text_size(px(10.))
+                                .text_size(crate::theme::text_px(10.))
                                 .child("Protocols: RTMP · RTMPS · SRT · WHIP".to_string()),
                         ),
                     )
@@ -2086,7 +2098,7 @@ impl SettingsModal {
                                     .rounded_md()
                                     .bg(self.theme.surface_active)
                                     .text_color(self.theme.text)
-                                    .text_size(px(11.))
+                                    .text_size(crate::theme::text_px(11.))
                                     .child(if self.key_visible {
                                         "Hide key"
                                     } else {
@@ -2118,7 +2130,7 @@ impl SettingsModal {
                         cx,
                     ))
                     .child(self.group_label("Global Audio Devices"))
-.child(self.extra("", div().text_color(self.theme.text_muted).text_size(px(11.)).child("Recorded and streamed in every scene. Nothing is captured while a device is disabled.")))
+.child(self.extra("", div().text_color(self.theme.text_muted).text_size(crate::theme::text_px(11.)).child("Recorded and streamed in every scene. Nothing is captured while a device is disabled.")))
                     .child(self.device_row("Desktop Audio", "audio_desktop_device", |options| &options.audio_output_devices, ("disabled", "Disabled"), cx))
                     .child(self.device_row("Mic Audio", "audio_mic_device", |options| &options.audio_input_devices, ("disabled", "Disabled"), cx))
                     .child(self.group_label("Monitoring device"))
@@ -2136,7 +2148,7 @@ impl SettingsModal {
                             "",
                             div()
                                 .text_color(self.theme.warning)
-                                .text_size(px(12.))
+                                .text_size(crate::theme::text_px(12.))
                                 .child(
                                 "Recording or streaming is running. Video changes are saved, but \
  take effect the next time you save with nothing running.",
@@ -2250,7 +2262,7 @@ impl SettingsModal {
                                 .child(
                                     div()
                                         .text_color(self.theme.text_muted)
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::text_px(11.))
                                         .child(
                                             "Saves a .revotheme file. It is a ZIP archive: edit \
                                              the colors in theme.css and install it again.",
@@ -2265,7 +2277,7 @@ impl SettingsModal {
                         "",
                         div()
                             .text_color(self.theme.text_muted)
-                            .text_size(px(10.))
+                            .text_size(crate::theme::text_px(10.))
                             .child(if cfg!(target_os = "linux") {
                                 "Choose a row to set its keys. On X11 they also work while \
                                      RevoStream is in the background."
@@ -2345,7 +2357,7 @@ impl SettingsModal {
                                         .border_color(self.theme.border)
                                         .bg(self.theme.surface_active)
                                         .text_color(self.theme.text)
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::text_px(11.))
                                         .child("OBS Studio profile — Export profile")
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             let starting_dir = std::env::current_dir()
@@ -2384,7 +2396,7 @@ impl SettingsModal {
                                         .border_color(self.theme.border)
                                         .bg(self.theme.surface_active)
                                         .text_color(self.theme.text)
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::text_px(11.))
                                         .child("Import profile")
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -2423,7 +2435,7 @@ impl SettingsModal {
                             "",
                             div()
                                 .text_color(self.theme.text_muted)
-                                .text_size(px(11.))
+                                .text_size(crate::theme::text_px(11.))
                                 .child("Profiles persist in data/profiles."),
                         ),
                     )
@@ -2467,23 +2479,12 @@ impl SettingsModal {
                             "",
                             div()
                                 .text_color(self.theme.text_muted)
-                                .text_size(px(10.))
+                                .text_size(crate::theme::text_px(10.))
                                 .child(
                                 "nvenc_legacy uses the legacy H.264 NVENC path (Maxwell/Optimus); "
                                     .to_string()
                                     + "falls back to x264 when unavailable.",
                             ),
-                        ),
-                    )
-                    .child(
-                        self.toggle_row(
-                            "DEMO mode",
-                            self.draft
-                                .profile_value("demo_mode")
-                                .eq_ignore_ascii_case("true"),
-                            "other-demo-mode",
-                            |draft| draft.toggle_profile("demo_mode"),
-                            cx,
                         ),
                     )
                     .child(self.toggle_row(
@@ -2537,11 +2538,37 @@ impl SettingsModal {
                     button("settings-keep-editing", "Keep editing", ButtonKind::Plain).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.discard_confirm = false;
+                            this.import_confirm = None;
                             cx.notify();
                         }),
                     ),
                     button("settings-discard", "Discard", ButtonKind::Danger)
                         .on_click(cx.listener(|this, _, _, cx| this.discard_edits(cx))),
+                ],
+            ));
+        }
+        if self.import_confirm.is_some() {
+            return Some(prompt_layer(
+                "settings-import-layer",
+                "Replace all scenes?",
+                "The import takes the place of every scene and source there is now. A copy of \
+                 them is kept next to the scene collection as collection.before-import.",
+                theme,
+                [
+                    button("settings-import-cancel", "Cancel", ButtonKind::Plain).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.import_confirm = None;
+                            cx.notify();
+                        }),
+                    ),
+                    button("settings-import-confirm", "Replace", ButtonKind::Danger).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some((intent, path)) = this.import_confirm.take() {
+                                this.emit_transfer(intent, path, cx);
+                            }
+                            cx.notify();
+                        }),
+                    ),
                 ],
             ));
         }
@@ -2616,7 +2643,7 @@ impl SettingsModal {
                     .child(
                         div()
                             .text_color(self.theme.text_strong)
-                            .text_size(px(14.))
+                            .text_size(crate::theme::text_px(14.))
                             .child(title),
                     )
                     .child(body);
@@ -2757,7 +2784,7 @@ impl Render for SettingsModal {
                         } else {
                             self.theme.text_muted
                         })
-                        .text_size(px(11.))
+                        .text_size(crate::theme::text_px(11.))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.draft.select_output_tab(tab);
                             this.content_scroll.set_offset(Default::default());
@@ -2773,7 +2800,7 @@ impl Render for SettingsModal {
             content = content.child(
                 div()
                     .text_color(self.theme.warning)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child(SharedString::from(notice)),
             );
         }
@@ -2904,8 +2931,9 @@ impl Render for SettingsModal {
                 && !keystroke.modifiers.alt
                 && !keystroke.modifiers.platform
             {
-                if this.discard_confirm || this.reset_confirm {
+                if this.discard_confirm || this.reset_confirm || this.import_confirm.is_some() {
                     this.discard_confirm = false;
+                    this.import_confirm = None;
                     this.reset_confirm = false;
                     cx.notify();
                 } else if !this.draft.search.is_empty() {
@@ -2917,7 +2945,7 @@ impl Render for SettingsModal {
                 return;
             }
             // The prompt owns the keyboard: typing must not reach the form.
-            if this.discard_confirm || this.reset_confirm {
+            if this.discard_confirm || this.reset_confirm || this.import_confirm.is_some() {
                 return;
             }
             if keystroke.modifiers.control && !keystroke.modifiers.alt {

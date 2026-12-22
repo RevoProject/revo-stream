@@ -17,6 +17,7 @@ pub mod quick_modal;
 pub mod scroll_area;
 pub mod slider;
 pub mod text_field;
+pub mod tooltip;
 
 use gpui::{div, prelude::*, Div};
 

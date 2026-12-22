@@ -560,20 +560,25 @@ impl Render for DebugConsoleWindow {
                             .flex_row()
                             .gap_2()
                             .items_center()
-                            .child(div().text_color(theme.accent).text_size(px(11.)).child(
-                                SharedString::from(format_time_of_day(row.entry.timestamp_ms)),
-                            ))
+                            .child(
+                                div()
+                                    .text_color(theme.accent)
+                                    .text_size(crate::theme::text_px(11.))
+                                    .child(SharedString::from(format_time_of_day(
+                                        row.entry.timestamp_ms,
+                                    ))),
+                            )
                             .child(
                                 div()
                                     .text_color(level_color)
-                                    .text_size(px(11.))
+                                    .text_size(crate::theme::text_px(11.))
                                     .child(row.parsed.level.label()),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .text_color(theme.text)
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::text_px(12.))
                                     .child(SharedString::from(row.parsed.message.clone())),
                             )
                             .child(
@@ -589,7 +594,7 @@ impl Render for DebugConsoleWindow {
                                     .border_1()
                                     .border_color(theme.border_subtle)
                                     .text_color(theme.text_secondary)
-                                    .text_size(px(10.))
+                                    .text_size(crate::theme::text_px(10.))
                                     .hover(|style| {
                                         style.bg(theme.surface_active).text_color(theme.text)
                                     })
@@ -611,7 +616,7 @@ impl Render for DebugConsoleWindow {
                             .border_1()
                             .border_color(theme.border_subtle)
                             .text_color(theme.text_secondary)
-                            .text_size(px(10.))
+                            .text_size(crate::theme::text_px(10.))
                             .child(SharedString::from(detail)),
                     );
                 }
@@ -635,7 +640,7 @@ impl Render for DebugConsoleWindow {
                     .child(
                         div()
                             .text_color(theme.text_strong)
-                            .text_size(px(14.))
+                            .text_size(crate::theme::text_px(14.))
                             .child("Debug Console"),
                     )
                     .child(

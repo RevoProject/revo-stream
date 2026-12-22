@@ -709,6 +709,8 @@ struct OutputError {
     /// The output whose settings are to blame, `true` for the stream.
     stream: Option<bool>,
     reason: String,
+    /// Nothing failed; the user only has to know.
+    info: bool,
 }
 
 impl OutputError {
@@ -807,6 +809,10 @@ pub struct Workspace {
     square_corners: bool,
     /// Shown in a dialog until it is closed.
     output_errors: Vec<OutputError>,
+    toast: Option<Toast>,
+    /// The status `toast` was made from; a new one replaces it.
+    toast_status: String,
+    toast_timer: Option<gpui::Task<()>>,
     shortcuts: Vec<crate::services::hotkeys::Binding>,
     /// Counts changes of `shortcuts`; an older watcher ends.
     hotkeys_watch: u64,
@@ -856,6 +862,52 @@ fn output_status(snapshot: &BackendSnapshot) -> Option<String> {
     }
     describe("stream", &snapshot.stream_state)
         .or_else(|| describe("recording", &snapshot.record_state))
+}
+
+/// How long a message stays on screen, and one about a problem.
+const TOAST_TIME: Duration = Duration::from_secs(4);
+const TOAST_PROBLEM_TIME: Duration = Duration::from_secs(10);
+
+/// A status message shown over the workspace for a moment.
+#[derive(Clone, Debug, PartialEq)]
+struct Toast {
+    text: String,
+    problem: bool,
+}
+
+/// The toast for a status. Statuses that only repeat what the window shows
+/// anyway have none.
+fn toast_for(status: &str) -> Option<Toast> {
+    const EVIDENT: [&str; 8] = [
+        "Backend state synced",
+        "Backend command: ",
+        "Native libobs",
+        "Opening ",
+        "Adding ",
+        "Preview: ",
+        "Program: ",
+        "Preview window",
+    ];
+    if status.is_empty()
+        || EVIDENT.iter().any(|start| status.starts_with(start))
+        || status.ends_with(" opened")
+        || status.ends_with(" focused")
+    {
+        return None;
+    }
+    let text = ["Backend error: ", "Backend: ", "Output: "]
+        .iter()
+        .find_map(|prefix| status.strip_prefix(prefix))
+        .unwrap_or(status);
+    let mut letters = text.chars();
+    let text = letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default();
+    Some(Toast {
+        text,
+        problem: status.starts_with("Backend") || status.contains("could not"),
+    })
 }
 
 /// Commands whose effect is seen in a scene but not in the snapshot.
@@ -1048,8 +1100,6 @@ impl Workspace {
         let header = cx.new(|_| HeaderBar {
             state: HeaderBarState {
                 demo_mode: !use_obs_backend,
-                can_undo: true,
-                can_redo: true,
                 version: format!("v{}", env!("CARGO_PKG_VERSION")),
                 ..HeaderBarState::default()
             },
@@ -1255,6 +1305,9 @@ impl Workspace {
             tray_wanted: false,
             square_corners: false,
             output_errors: Vec::new(),
+            toast: None,
+            toast_status: String::new(),
+            toast_timer: None,
             shortcuts: Vec::new(),
             hotkeys_watch: 0,
             #[cfg(feature = "obs-backend")]
@@ -1434,6 +1487,20 @@ impl Workspace {
             cx.notify();
         });
         self.state.apply_snapshot(&snapshot);
+        let notice = &snapshot.notice;
+        // The count starts over with a new engine.
+        if notice.count > 0 && *notice != self.last_snapshot.notice {
+            if notice.important {
+                self.output_errors.push(OutputError {
+                    title: "Scenes",
+                    stream: None,
+                    reason: notice.text.clone(),
+                    info: true,
+                });
+            } else {
+                self.state.status = notice.text.clone();
+            }
+        }
         // What failed before this window opened is not news.
         if !first {
             self.notice_output_failures(&snapshot);
@@ -1679,6 +1746,72 @@ impl Workspace {
         true
     }
 
+    /// Keys with a fixed meaning in the main window. The dialogs that have
+    /// fields of their own take Escape themselves.
+    fn fixed_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<'_, Self>) -> bool {
+        let modifiers = keystroke.modifiers;
+        let key = keystroke.key.as_str();
+        if !modifiers.modified() {
+            if key == "escape" && self.close_popup(cx) {
+                return true;
+            }
+            return match (key, &self.state.active_modal) {
+                (
+                    "escape",
+                    ActiveModal::History
+                    | ActiveModal::AudioMixer
+                    | ActiveModal::AudioMixerAdvanced(_)
+                    | ActiveModal::Confirm,
+                ) => {
+                    self.close_active_modal(cx);
+                    true
+                }
+                ("enter", ActiveModal::Confirm) => {
+                    self.accept_pending_confirm(cx);
+                    true
+                }
+                _ => false,
+            };
+        }
+        // Text fields have an undo of their own.
+        let free = self.state.active_modal == ActiveModal::None
+            && self.scenes.read(cx).rename_draft.is_none();
+        if !free || !modifiers.secondary() || modifiers.alt {
+            return false;
+        }
+        let event = match (key, modifiers.shift) {
+            ("z", false) => ComponentEvent::Undo,
+            ("z", true) | ("y", false) => ComponentEvent::Redo,
+            _ => return false,
+        };
+        self.route_event(event, cx);
+        true
+    }
+
+    /// Closes the topmost popup. Returns whether there was one.
+    fn close_popup(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        macro_rules! close {
+            ($($popup:ident: $open:expr),*) => {
+                $(if $open(self.$popup.read(cx)) {
+                    self.$popup.update(cx, |popup, cx| {
+                        popup.close();
+                        cx.notify();
+                    });
+                    cx.notify();
+                    return true;
+                })*
+            };
+        }
+        close!(
+            color_picker: |popup: &ColorPickerPopup| popup.open,
+            dropdown_picker: |popup: &DropdownPickerPopup| popup.open,
+            mixer_menu: |menu: &AudioMixerContextMenu| menu.open,
+            context_menu: |menu: &WorkspaceContextMenu| menu.open,
+            mixer_advanced: |modal: &AudioMixerAdvancedModal| modal.open_id.is_some()
+        );
+        false
+    }
+
     /// What one shortcut does now; `None` when it has nothing to do.
     fn shortcut_event(&self, action: &str, cx: &App) -> Option<ComponentEvent> {
         let header = &self.header.read(cx).state;
@@ -1880,6 +2013,7 @@ impl Workspace {
         }
         self.applied_theme_style = Some(key);
         self.state.accessibility = a11y;
+        crate::theme::set_text_scale(a11y.font_size.scale());
         self.ui_font = a11y.font_family.resolve(&cx.text_system().all_font_names());
         self.square_corners = look.square;
         self.apply_theme_to_views(look.theme.with_accessibility(look.kind, a11y), cx);
@@ -2124,6 +2258,7 @@ impl Workspace {
                     title: "Template",
                     stream: None,
                     reason: reason.clone(),
+                    info: false,
                 });
                 cx.notify();
             }
@@ -2154,6 +2289,7 @@ impl Workspace {
                 reason: "RevoStream opens .revotemplate and .revotheme files, and adds pictures, \
                          video and audio as sources"
                     .into(),
+                info: false,
             });
             cx.notify();
             return;
@@ -2201,6 +2337,7 @@ impl Workspace {
                 title: "The template was not opened",
                 stream: None,
                 reason: "Close the dialog that is open first".into(),
+                info: false,
             });
             cx.notify();
             return;
@@ -2258,6 +2395,13 @@ impl Workspace {
             BackendCommand::RemoveTheme(_) => "The theme was not removed",
             BackendCommand::ImportTemplate(_) => "The template was not imported",
             BackendCommand::SetTransition { .. } => "The transition was not applied",
+            BackendCommand::SaveSettings { .. } => "The settings were not saved",
+            BackendCommand::ExportRevoSceneCollection { .. }
+            | BackendCommand::ExportObsSceneCollection { .. } => "The scenes were not exported",
+            BackendCommand::ImportRevoSceneCollection { .. }
+            | BackendCommand::ImportObsSceneCollection { .. } => "The scenes were not imported",
+            BackendCommand::ExportProfile { .. } => "The profile was not exported",
+            BackendCommand::ImportProfile { .. } => "The profile was not imported",
             BackendCommand::SetTransitionProfiles(_) => "The transitions were not saved",
             _ => return,
         };
@@ -2280,6 +2424,7 @@ impl Workspace {
             title,
             stream,
             reason,
+            info: false,
         });
         self.header.update(cx, |header, cx| {
             match stream {
@@ -2319,6 +2464,7 @@ impl Workspace {
                     },
                     stream: Some(stream),
                     reason,
+                    info: false,
                 });
             }
         }
@@ -2336,6 +2482,105 @@ impl Workspace {
     }
 
     /// The error dialog, above everything else that is open.
+    /// Turns a new status into a toast. What happened before the first
+    /// snapshot is shown by the start screen.
+    fn update_toast(&mut self, cx: &mut Context<'_, Self>) {
+        if self.toast_status == self.state.status {
+            return;
+        }
+        self.toast_status = self.state.status.clone();
+        self.toast_timer = None;
+        self.toast = toast_for(&self.toast_status).filter(|_| self.state.booted);
+        let Some(toast) = &self.toast else { return };
+        // A lasting state, such as a paused recording, stays until it ends.
+        if self.toast_status.starts_with("Output: ") {
+            return;
+        }
+        let time = match toast.problem {
+            true => TOAST_PROBLEM_TIME,
+            false => TOAST_TIME,
+        };
+        self.toast_timer = Some(cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(time).await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.toast = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn toast_layer(&self, cx: &mut Context<'_, Self>) -> Option<gpui::AnyElement> {
+        // A dialog that says the same is enough.
+        let toast = self
+            .toast
+            .as_ref()
+            .filter(|_| self.output_errors.is_empty())?;
+        let color = match toast.problem {
+            true => self.theme.danger,
+            false => self.theme.accent,
+        };
+        let card = div()
+            .id("toast")
+            .occlude()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_2()
+            .max_w(px(560.))
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(self.theme.border_strong)
+            .bg(self.theme.surface_elevated)
+            .text_color(self.theme.text)
+            .shadow_lg()
+            .child(icon(
+                color,
+                match toast.problem {
+                    true => "error",
+                    false => "info",
+                },
+                16.,
+            ))
+            .child(div().min_w_0().child(toast.text.clone()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toast = None;
+                this.toast_timer = None;
+                cx.notify();
+            }));
+        let place = div()
+            .absolute()
+            .bottom(px(20.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(card);
+        Some(place.into_any_element())
+    }
+
+    /// Keeps the header in line with what only the workspace knows.
+    fn update_header(&mut self, cx: &mut Context<'_, Self>) {
+        let can_undo = !self.state.history.undo_stack.is_empty();
+        let can_redo = !self.state.history.redo_stack.is_empty();
+        let canvas = self
+            .state
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.scene_resolution.as_deref())
+            .and_then(revo_core::planner::parse_resolution);
+        let state = &self.header.read(cx).state;
+        if (state.can_undo, state.can_redo, state.canvas) != (can_undo, can_redo, canvas) {
+            self.header.update(cx, |header, cx| {
+                header.state.can_undo = can_undo;
+                header.state.can_redo = can_redo;
+                header.state.canvas = canvas;
+                cx.notify();
+            });
+        }
+    }
+
     fn output_error_layer(&self, cx: &mut Context<'_, Self>) -> Option<gpui::AnyElement> {
         let theme = self.theme;
         let last = self.output_errors.last()?;
@@ -2347,7 +2592,10 @@ impl Workspace {
                 div()
                     .flex()
                     .gap_3()
-                    .child(icon(theme.danger, "error", 24.))
+                    .child(match error.info {
+                        true => icon(theme.accent, "info", 24.),
+                        false => icon(theme.danger, "error", 24.),
+                    })
                     .child(
                         div()
                             .flex()
@@ -2358,7 +2606,7 @@ impl Workspace {
                             .child(div().text_color(theme.text_strong).child(title))
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(crate::theme::text_px(13.))
                                     .text_color(theme.text_secondary)
                                     .child(error.text()),
                             ),
@@ -2400,7 +2648,13 @@ impl Workspace {
             .into_any_element();
         let config = ModalConfig {
             show_close: false,
-            ..ModalConfig::standard("Error", ModalSize::Medium)
+            ..ModalConfig::standard(
+                match self.output_errors.iter().all(|error| error.info) {
+                    true => "Notice",
+                    false => "Error",
+                },
+                ModalSize::Medium,
+            )
         };
         let shell = modal_shell_with_body(&config, theme, body, Some(footer), None);
         Some(div().absolute().inset_0().child(shell).into_any_element())
@@ -3434,36 +3688,20 @@ impl Workspace {
             }
             SettingsEvent::Cancelled => this.close_settings_modal(cx),
             SettingsEvent::ExportRevoSceneCollection { path } => {
-                if let Err(error) = this
-                    .backend
-                    .try_dispatch(BackendCommand::ExportRevoSceneCollection { path: path.clone() })
-                {
-                    this.state.status = format!("Backend error: {error}");
-                }
+                let path = path.clone();
+                this.dispatch([BackendCommand::ExportRevoSceneCollection { path }], cx);
             }
             SettingsEvent::ImportRevoSceneCollection { path } => {
-                if let Err(error) = this
-                    .backend
-                    .try_dispatch(BackendCommand::ImportRevoSceneCollection { path: path.clone() })
-                {
-                    this.state.status = format!("Backend error: {error}");
-                }
+                let path = path.clone();
+                this.dispatch([BackendCommand::ImportRevoSceneCollection { path }], cx);
             }
             SettingsEvent::ExportObsSceneCollection { path } => {
-                if let Err(error) = this
-                    .backend
-                    .try_dispatch(BackendCommand::ExportObsSceneCollection { path: path.clone() })
-                {
-                    this.state.status = format!("Backend error: {error}");
-                }
+                let path = path.clone();
+                this.dispatch([BackendCommand::ExportObsSceneCollection { path }], cx);
             }
             SettingsEvent::ImportObsSceneCollection { path } => {
-                if let Err(error) = this
-                    .backend
-                    .try_dispatch(BackendCommand::ImportObsSceneCollection { path: path.clone() })
-                {
-                    this.state.status = format!("Backend error: {error}");
-                }
+                let path = path.clone();
+                this.dispatch([BackendCommand::ImportObsSceneCollection { path }], cx);
             }
             SettingsEvent::ImportTheme { path } => {
                 let path = path.clone();
@@ -3476,24 +3714,15 @@ impl Workspace {
                 path,
                 include_stream_key,
             } => {
-                if let Err(error) = this.backend.try_dispatch(BackendCommand::ExportProfile {
+                let command = BackendCommand::ExportProfile {
                     path: path.clone(),
                     include_stream_key: *include_stream_key,
-                }) {
-                    this.state.status = format!("Backend error: {error}");
-                } else {
-                    this.state.status = format!("Profile exported to {path}");
-                }
+                };
+                this.dispatch([command], cx);
             }
             SettingsEvent::ImportProfile { path } => {
-                if let Err(error) = this
-                    .backend
-                    .try_dispatch(BackendCommand::ImportProfile { path: path.clone() })
-                {
-                    this.state.status = format!("Backend error: {error}");
-                } else {
-                    this.state.status = format!("Profile imported from {path}");
-                }
+                let path = path.clone();
+                this.dispatch([BackendCommand::ImportProfile { path }], cx);
             }
         });
         self._subscriptions.push(subscription);
@@ -4592,7 +4821,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .text_color(self.theme.text_muted)
                     .child(self.state.status.clone())
             }))
@@ -4642,14 +4871,14 @@ impl Workspace {
                     .overflow_hidden()
                     .child(
                         div()
-                            .text_size(px(11.2))
+                            .text_size(crate::theme::text_px(11.2))
                             .font_weight(gpui::FontWeight(500.))
                             .child(label),
                     )
                     .child(
                         div()
                             .text_color(self.theme.text_muted)
-                            .text_size(px(9.2))
+                            .text_size(crate::theme::text_px(9.2))
                             .truncate()
                             .child(desc),
                     ),
@@ -4703,7 +4932,7 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .text_color(self.theme.text_muted)
-                .text_size(px(11.))
+                .text_size(crate::theme::text_px(11.))
                 .child(waiting_label.to_string())
                 .into_any_element(),
         })
@@ -4763,7 +4992,7 @@ impl Workspace {
         let waiting_label = if waiting {
             "waiting for frame…"
         } else {
-            "no capture"
+            "Click a scene to preview it"
         };
         // The probe measures the whole column (absolute overlay), so the
         // caption and its frame centre as one group and the caption stays a
@@ -4780,7 +5009,7 @@ impl Workspace {
             .child(
                 div()
                     .text_color(self.theme.text_secondary)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child(label),
             )
             .child(self.capture_frame(
@@ -4902,6 +5131,8 @@ impl Workspace {
                     .gap_3()
                     .w_full()
                     .flex_1()
+                    // The frames follow the height, not the other way round.
+                    .min_h_0()
                     .max_w(px(960.))
                     .child(self.preview_column(
                         "Preview",
@@ -5117,7 +5348,7 @@ impl Workspace {
                                 div()
                                     .px_1()
                                     .text_color(self.theme.text_muted)
-                                    .text_size(px(11.))
+                                    .text_size(crate::theme::text_px(11.))
                                     .child(format!("-{}", depth)),
                             )
                             .child(
@@ -5156,7 +5387,7 @@ impl Workspace {
                                     div()
                                         .px_1()
                                         .text_color(self.theme.text_muted)
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::text_px(11.))
                                         .child(format!("+{}", depth)),
                                 )
                                 .child(
@@ -5216,7 +5447,8 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_active_modal(cx);
                     }))
-                    .child("Cancel"),
+                    // What these dialogs change is changed at once.
+                    .child("Close"),
             )
             .into_any_element()
     }
@@ -5283,7 +5515,7 @@ impl Workspace {
                     .border_1()
                     .border_color(color)
                     .text_color(color)
-                    .text_size(px(10.))
+                    .text_size(crate::theme::text_px(10.))
                     .child(label),
             );
         }
@@ -5307,14 +5539,14 @@ impl Workspace {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(12.8))
+                            .text_size(crate::theme::text_px(12.8))
                             .font_weight(gpui::FontWeight(600.))
                             .text_color(self.theme.text_strong)
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_size(px(11.2))
+                            .text_size(crate::theme::text_px(11.2))
                             .text_color(self.theme.text_muted)
                             .child(desc),
                     ),
@@ -5466,12 +5698,12 @@ impl Workspace {
 
         let note = if self.state.permissions_just_granted && status.screen_capture {
             div()
-                .text_size(px(11.2))
+                .text_size(crate::theme::text_px(11.2))
                 .text_color(self.theme.success)
                 .child("Access granted. Restart RevoStream so the change takes effect.")
         } else {
             div()
-                .text_size(px(11.2))
+                .text_size(crate::theme::text_px(11.2))
                 .text_color(self.theme.text_muted)
                 .child(
                     "After granting a permission, macOS may require restarting RevoStream \
@@ -5499,14 +5731,14 @@ impl Workspace {
             .text_color(self.theme.text)
             .child(
                 div()
-                    .text_size(px(18.))
+                    .text_size(crate::theme::text_px(18.))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(self.theme.text_strong)
                     .child("macOS permissions"),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(crate::theme::text_px(11.5))
                     .text_color(self.theme.text_secondary)
                     .child(
                         "RevoStream needs a one-time system permission to capture your \
@@ -5620,6 +5852,8 @@ impl Render for Workspace {
                 }
             });
         }
+        self.update_toast(cx);
+        self.update_header(cx);
         let mode = LayoutMode::for_width(f32::from(window.viewport_size().width));
         #[cfg(feature = "obs-backend")]
         {
@@ -5666,14 +5900,14 @@ impl Render for Workspace {
                         .child(
                             div()
                                 .text_color(self.theme.text_strong)
-                                .text_size(px(21.6))
+                                .text_size(crate::theme::text_px(21.6))
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .child("RevoStream"),
                         )
                         .child(
                             div()
                                 .text_color(self.theme.text_muted)
-                                .text_size(px(14.4))
+                                .text_size(crate::theme::text_px(14.4))
                                 .child(SharedString::from(self.state.status.clone())),
                         )
                         .child(
@@ -5689,6 +5923,7 @@ impl Render for Workspace {
         }
 
         let mut root = div()
+            .capture_any_mouse_down(|_, _, _| crate::components::tooltip::clicked())
             .relative()
             .flex()
             .flex_col()
@@ -5696,11 +5931,10 @@ impl Render for Workspace {
             .size_full()
             .bg(self.theme.background)
             .text_color(self.theme.text)
-            // Plan §10: font family and the base text size come from the
-            // accessibility profile; inherited text picks them up, while
-            // components with an explicit `text_size()` keep their own.
+            // Plan §10: font family and text size come from the accessibility
+            // profile; explicit sizes go through `text_px`.
             .font_family(self.ui_font)
-            .text_size(px(BASE_TEXT_PX * self.state.accessibility.font_size.scale()))
+            .text_size(crate::theme::text_px(BASE_TEXT_PX))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if let Some(start) = this.divider_drag_start {
                     // Incremental deltas keep the drag stable at fast moves.
@@ -6141,6 +6375,7 @@ impl Render for Workspace {
             }
         }));
         root = root.children(self.output_error_layer(cx));
+        root = root.children(self.toast_layer(cx));
 
         // First-run macOS permission onboarding is the final, topmost layer:
         // it explains a missing TCC grant and never blocks preview startup.
@@ -6203,9 +6438,12 @@ pub fn run_native_app() {
                     let workspace = cx.new(Workspace::new);
                     let weak = workspace.downgrade();
                     let keys = weak.clone();
-                    cx.intercept_keystrokes(move |event, _, cx| {
+                    let main = window.window_handle();
+                    cx.intercept_keystrokes(move |event, window, cx| {
+                        let in_main = window.window_handle() == main;
                         let taken = keys.update(cx, |workspace, cx| {
                             workspace.shortcut_key(&event.keystroke, cx)
+                                || (in_main && workspace.fixed_key(&event.keystroke, cx))
                         });
                         if matches!(taken, Ok(true)) {
                             cx.stop_propagation();

@@ -395,7 +395,7 @@ impl AddSourceModal {
                 theme.border_strong
             })
             .bg(theme.surface_elevated)
-            .text_size(px(FIELD_FONT_PX))
+            .text_size(crate::theme::text_px(FIELD_FONT_PX))
             .text_color(if value.is_empty() {
                 theme.text_muted
             } else {
@@ -481,7 +481,7 @@ impl AddSourceModal {
                 theme.border_strong
             })
             .bg(theme.surface_elevated)
-            .text_size(px(FIELD_FONT_PX))
+            .text_size(crate::theme::text_px(FIELD_FONT_PX))
             .child(div().min_w_0().truncate().child(label))
             .child(icon(theme.text_muted, "chevron-down", 14.))
             .on_mouse_down(
@@ -533,14 +533,14 @@ impl AddSourceModal {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(crate::theme::text_px(12.5))
                             .text_color(theme.text)
                             .truncate()
                             .child(item.label.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(crate::theme::text_px(10.))
                             .text_color(theme.text_muted)
                             .truncate()
                             .child(item.plugin.clone()),
@@ -574,7 +574,7 @@ impl AddSourceModal {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(crate::theme::text_px(11.))
                             .text_color(theme.text_secondary)
                             .child(category.label()),
                     )
@@ -582,13 +582,16 @@ impl AddSourceModal {
             );
         }
         if ordered.is_empty() {
-            list = list.child(div().text_size(px(13.)).text_color(theme.text_muted).child(
-                if self.source_types.is_empty() {
-                    "There are no source types yet. Start OBS to load them."
-                } else {
-                    "No source type matches. Change the search or the plugin."
-                },
-            ));
+            list = list.child(
+                div()
+                    .text_size(crate::theme::text_px(13.))
+                    .text_color(theme.text_muted)
+                    .child(if self.source_types.is_empty() {
+                        "There are no source types yet. Start OBS to load them."
+                    } else {
+                        "No source type matches. Change the search or the plugin."
+                    }),
+            );
         }
         let placeholder = "Search source types…".to_string();
         let search = self.text_field(Field::Search, "add-source-search", placeholder, window, cx);
@@ -663,14 +666,14 @@ impl AddSourceModal {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(crate::theme::text_px(12.5))
                     .text_color(theme.text)
                     .truncate()
                     .child(source.name.clone()),
             )
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(crate::theme::text_px(10.))
                     .text_color(theme.text_muted)
                     .truncate()
                     .child(format!("In {}", source.scenes.join(", "))),
@@ -703,7 +706,7 @@ impl AddSourceModal {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(13.))
+                    .text_size(crate::theme::text_px(13.))
                     .child(icon(theme.text, "plus", 14.))
                     .child("Create new"),
             )
@@ -727,11 +730,11 @@ impl AddSourceModal {
                             .flex()
                             .flex_col()
                             .flex_none()
-                            .text_size(px(13.))
+                            .text_size(crate::theme::text_px(13.))
                             .child("Use one you already have")
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(crate::theme::text_px(11.))
                                     .text_color(theme.text_muted)
                                     .child("It stays one source: changes show everywhere it is."),
                             ),
@@ -745,7 +748,7 @@ impl AddSourceModal {
             None => {
                 body = body.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::text_px(12.))
                         .text_color(theme.text_muted)
                         .child("Looking for existing sources…"),
                 );

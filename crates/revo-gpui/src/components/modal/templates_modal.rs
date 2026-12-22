@@ -533,7 +533,7 @@ impl TemplatesModal {
                 theme.border_strong
             })
             .bg(theme.surface_elevated)
-            .text_size(px(FIELD_FONT_PX))
+            .text_size(crate::theme::text_px(FIELD_FONT_PX))
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,
@@ -573,7 +573,7 @@ impl TemplatesModal {
             .w(px(350.))
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(crate::theme::text_px(11.5))
                     .text_color(self.theme.text_secondary)
                     .child(label),
             )
@@ -582,7 +582,7 @@ impl TemplatesModal {
 
     fn muted(&self, text: impl Into<SharedString>) -> Div {
         div()
-            .text_size(px(12.))
+            .text_size(crate::theme::text_px(12.))
             .text_color(self.theme.text_muted)
             .child(text.into())
     }
@@ -603,7 +603,7 @@ impl TemplatesModal {
                 _ => theme.border,
             })
             .when(on, |check| check.bg(theme.accent))
-            .text_size(px(11.))
+            .text_size(crate::theme::text_px(11.))
             .text_color(theme.on_accent)
             .children(on.then_some("✓"))
     }
@@ -626,10 +626,10 @@ impl TemplatesModal {
                 .bg(theme.surface_elevated)
                 .hover(move |style| style.border_color(theme.accent))
                 .child(icon(theme.accent, icon_name, 26.))
-                .child(div().text_size(px(15.)).child(title))
+                .child(div().text_size(crate::theme::text_px(15.)).child(title))
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::text_px(12.))
                         .text_color(theme.text_muted)
                         .child(text),
                 )
@@ -700,7 +700,7 @@ impl TemplatesModal {
                     .cursor_pointer()
                     .rounded_md()
                     .hover(move |row| row.bg(theme.surface_active))
-                    .text_size(px(13.))
+                    .text_size(crate::theme::text_px(13.))
                     .child(self.check_box(on, true))
                     .child(icon(theme.text_secondary, icon_name, 15.))
                     .child(div().min_w_0().truncate().child(label))
@@ -805,7 +805,7 @@ impl TemplatesModal {
         let info = &review.opened.info;
         let mut heading = div().flex().flex_col().flex_none().gap_1().child(
             div()
-                .text_size(px(16.))
+                .text_size(crate::theme::text_px(16.))
                 .text_color(theme.text_strong)
                 .child(info.name.clone()),
         );
@@ -815,7 +815,7 @@ impl TemplatesModal {
         if !info.description.is_empty() {
             heading = heading.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::theme::text_px(13.))
                     .text_color(theme.text_secondary)
                     .child(info.description.clone()),
             );
@@ -839,7 +839,7 @@ impl TemplatesModal {
                 .rounded_md()
                 .border_1()
                 .border_color(theme.warning)
-                .text_size(px(12.5))
+                .text_size(crate::theme::text_px(12.5))
                 .child(
                     div()
                         .flex()
@@ -884,7 +884,7 @@ impl TemplatesModal {
                     .h(px(32.))
                     .px_2()
                     .cursor_pointer()
-                    .text_size(px(13.5))
+                    .text_size(crate::theme::text_px(13.5))
                     .text_color(theme.text_strong)
                     .child(self.check_box(all, !items.is_empty()))
                     .child(icon(theme.text_secondary, "layers", 15.))
@@ -964,7 +964,7 @@ impl TemplatesModal {
             .pr_2()
             .min_h(px(30.))
             .rounded_md()
-            .text_size(px(13.))
+            .text_size(crate::theme::text_px(13.))
             .text_color(if possible {
                 theme.text
             } else {
@@ -978,7 +978,7 @@ impl TemplatesModal {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.5))
+                    .text_size(crate::theme::text_px(11.5))
                     .text_color(if possible {
                         theme.text_muted
                     } else {
@@ -1119,7 +1119,7 @@ impl Render for TemplatesModal {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .text_color(note.1)
                     .child(note.0),
             )

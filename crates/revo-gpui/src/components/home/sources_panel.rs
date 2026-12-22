@@ -211,6 +211,7 @@ impl Render for SourcesPanel {
             let up_id = id.clone();
             let down_id = id.clone();
             let menu_id = id.clone();
+            let id_name = id.clone();
             let row = div()
                 .id(SharedString::from(format!("source-row-{id}")))
                 .cursor_pointer()
@@ -268,6 +269,12 @@ impl Render for SourcesPanel {
                 ))
                 .child(
                     div()
+                        .id(SharedString::from(format!("source-name-{id_name}")))
+                        // The name rarely fits beside the buttons.
+                        .tooltip(crate::components::tooltip::tip(
+                            source.name.clone(),
+                            self.theme,
+                        ))
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -276,6 +283,7 @@ impl Render for SourcesPanel {
                 .child(
                     div()
                         .id(SharedString::from(format!("source-up-{up_id}")))
+                        .tooltip(crate::components::tooltip::tip("Move up", self.theme))
                         .when(!source.locked, |control| control.cursor_pointer())
                         .px_2()
                         .py_1()
@@ -308,6 +316,7 @@ impl Render for SourcesPanel {
                 .child(
                     div()
                         .id(SharedString::from(format!("source-down-{down_id}")))
+                        .tooltip(crate::components::tooltip::tip("Move down", self.theme))
                         .when(!source.locked, |control| control.cursor_pointer())
                         .px_2()
                         .py_1()
@@ -341,6 +350,10 @@ impl Render for SourcesPanel {
                 .child(
                     div()
                         .id(SharedString::from(format!("source-visible-{visible_id}")))
+                        .tooltip(crate::components::tooltip::tip(
+                            if source.visible { "Hide" } else { "Show" },
+                            self.theme,
+                        ))
                         .cursor_pointer()
                         .px_2()
                         .py_1()
@@ -365,6 +378,10 @@ impl Render for SourcesPanel {
                 .child(
                     div()
                         .id(SharedString::from(format!("source-lock-{lock_id}")))
+                        .tooltip(crate::components::tooltip::tip(
+                            if source.locked { "Unlock" } else { "Lock" },
+                            self.theme,
+                        ))
                         .cursor_pointer()
                         .px_2()
                         .py_1()
@@ -389,6 +406,7 @@ impl Render for SourcesPanel {
                 .child(
                     div()
                         .id(SharedString::from(format!("source-edit-{edit_id}")))
+                        .tooltip(crate::components::tooltip::tip("Edit source", self.theme))
                         .cursor_pointer()
                         .px_2()
                         .py_1()

@@ -862,3 +862,48 @@ fn outputs_that_do_not_start_show_an_error(cx: &mut TestAppContext) {
         assert_eq!(w.output_errors[0].stream, Some(true));
     });
 }
+
+#[test]
+fn statuses_worth_reading_become_toasts() {
+    for silent in [
+        "",
+        "Backend state synced",
+        "Preview window opened",
+        "Program: A",
+    ] {
+        assert_eq!(toast_for(silent), None, "{silent}");
+    }
+    let error = toast_for("Backend error: failed to read").unwrap();
+    assert_eq!(error.text, "Failed to read");
+    assert!(error.problem);
+    let undo = toast_for("Undo: Move").unwrap();
+    assert_eq!(undo.text, "Undo: Move");
+    assert!(!undo.problem);
+}
+
+#[gpui::test]
+fn escape_closes_dialogs_and_undo_has_its_usual_keys(cx: &mut TestAppContext) {
+    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));
+    let keystroke = |text: &str| gpui::Keystroke::parse(text).unwrap();
+    workspace.update(cx, |w, cx| {
+        for modal in [
+            ActiveModal::AudioMixer,
+            ActiveModal::History,
+            ActiveModal::Confirm,
+        ] {
+            w.state.active_modal = modal;
+            assert!(w.fixed_key(&keystroke("escape"), cx));
+            assert_eq!(w.state.active_modal, ActiveModal::None);
+        }
+        // Settings asks about unsaved changes itself.
+        w.state.active_modal = ActiveModal::Settings;
+        assert!(!w.fixed_key(&keystroke("escape"), cx));
+        assert!(!w.fixed_key(&keystroke("ctrl-z"), cx));
+        w.state.active_modal = ActiveModal::None;
+        assert!(!w.fixed_key(&keystroke("z"), cx));
+        assert!(w.fixed_key(&keystroke("ctrl-z"), cx));
+        assert_eq!(w.state.status, "Nothing to undo");
+        assert!(w.fixed_key(&keystroke("ctrl-shift-z"), cx));
+        assert_eq!(w.state.status, "Nothing to redo");
+    });
+}

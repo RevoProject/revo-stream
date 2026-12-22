@@ -425,7 +425,7 @@ pub fn caret_prefix_width(window: &Window, value: &str, cursor: usize, font_size
 /// the field's pixel font size.
 pub fn field_style(window: &Window, font_size_px: f32) -> gpui::TextStyle {
     let mut style = window.text_style();
-    style.font_size = gpui::AbsoluteLength::Pixels(px(font_size_px));
+    style.font_size = gpui::AbsoluteLength::Pixels(crate::theme::text_px(font_size_px));
     style
 }
 
@@ -470,7 +470,12 @@ pub fn render_caret_value(
                 .bottom_0()
                 .flex()
                 .items_center()
-                .child(gpui::div().w(px(1.)).h(px(font_size_px + 2.)).bg(accent)),
+                .child(
+                    gpui::div()
+                        .w(px(1.))
+                        .h(crate::theme::text_px(font_size_px + 2.))
+                        .bg(accent),
+                ),
         )
         .into_any_element()
 }

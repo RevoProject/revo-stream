@@ -286,7 +286,7 @@ impl Render for WorkspaceContextMenu {
                         .flex()
                         .items_center()
                         .text_color(self.theme.danger)
-                        .text_size(px(11.2))
+                        .text_size(crate::theme::text_px(11.2))
                         .child(question),
                 )
                 .child(
@@ -304,7 +304,7 @@ impl Render for WorkspaceContextMenu {
                             self.theme.surface_elevated
                         })
                         .text_color(self.theme.danger)
-                        .text_size(px(11.2))
+                        .text_size(crate::theme::text_px(11.2))
                         .child("Yes, remove")
                         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                             if *hovered && this.selected_index != Some(0) {
@@ -334,7 +334,7 @@ impl Render for WorkspaceContextMenu {
                             self.theme.surface_elevated
                         })
                         .text_color(self.theme.text)
-                        .text_size(px(11.2))
+                        .text_size(crate::theme::text_px(11.2))
                         .child("Cancel")
                         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                             if *hovered && this.selected_index != Some(1) {
@@ -359,7 +359,7 @@ impl Render for WorkspaceContextMenu {
                                     self.theme.surface_elevated
                                 })
                                 .text_color(self.theme.text)
-                                .text_size(px(11.2))
+                                .text_size(crate::theme::text_px(11.2))
                                 .truncate()
                                 .child(label)
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -390,7 +390,7 @@ impl Render for WorkspaceContextMenu {
                                     self.theme.surface_elevated
                                 })
                                 .text_color(self.theme.text)
-                                .text_size(px(11.2))
+                                .text_size(crate::theme::text_px(11.2))
                                 .flex()
                                 .justify_between()
                                 .child(label)
@@ -466,7 +466,7 @@ impl Render for WorkspaceContextMenu {
                             self.theme.surface_elevated
                         })
                         .text_color(self.theme.text_secondary)
-                        .text_size(px(11.2))
+                        .text_size(crate::theme::text_px(11.2))
                         .truncate()
                         .child(child_label)
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {

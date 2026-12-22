@@ -186,7 +186,7 @@ impl ShortcutCaptureModal {
                 self.theme.accent
             })
             .bg(self.theme.surface_elevated)
-            .text_size(px(19.))
+            .text_size(crate::theme::text_px(19.))
             .text_color(if empty {
                 self.theme.text_muted
             } else {
@@ -234,7 +234,7 @@ impl Render for ShortcutCaptureModal {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child(match warning {
                         Some((message, color)) => div().text_color(color).child(message),
                         None => div()
@@ -321,7 +321,7 @@ impl Render for ShortcutCaptureModal {
                 .child(
                     div()
                         .text_color(theme.text_secondary)
-                        .text_size(px(12.))
+                        .text_size(crate::theme::text_px(12.))
                         .child(
                             "Press Ctrl, Alt, Shift, or Super with another key. F1–F24 work alone.",
                         ),
@@ -337,7 +337,7 @@ impl Render for ShortcutCaptureModal {
                         .child(
                             div()
                                 .text_color(theme.text_muted)
-                                .text_size(px(11.))
+                                .text_size(crate::theme::text_px(11.))
                                 .child("Escape cancels. Enter accepts."),
                         )
                         .child(
@@ -351,7 +351,7 @@ impl Render for ShortcutCaptureModal {
                                 .border_color(theme.border)
                                 .bg(theme.surface_active)
                                 .text_color(theme.text)
-                                .text_size(px(11.))
+                                .text_size(crate::theme::text_px(11.))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.clear();
                                     cx.notify();

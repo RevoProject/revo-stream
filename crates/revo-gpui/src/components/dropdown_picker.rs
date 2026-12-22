@@ -110,13 +110,13 @@ impl Render for DropdownPickerPopup {
                     } else {
                         theme.text
                     })
-                    .text_size(px(11.2))
+                    .text_size(crate::theme::text_px(11.2))
                     .child(SharedString::from(label.clone()))
                     .when(selected, |row| {
                         row.child(
                             div()
                                 .text_color(theme.text_muted)
-                                .text_size(px(10.))
+                                .text_size(crate::theme::text_px(10.))
                                 .child("✓"),
                         )
                     })

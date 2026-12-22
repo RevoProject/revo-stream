@@ -1141,7 +1141,7 @@ impl GraphicPlannerPanel {
                     .px_2()
                     .h(px(32.))
                     .rounded_md()
-                    .text_size(px(13.))
+                    .text_size(crate::theme::text_px(13.))
                     .border_1()
                     .border_color(if selected {
                         theme.border_selected
@@ -1169,7 +1169,7 @@ impl GraphicPlannerPanel {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(crate::theme::text_px(11.))
                             .text_color(theme.text_muted)
                             .child(note),
                     )
@@ -1222,7 +1222,7 @@ impl GraphicPlannerPanel {
                         theme.border_strong
                     })
                     .bg(theme.surface_elevated)
-                    .text_size(px(13.))
+                    .text_size(crate::theme::text_px(13.))
                     .child(div().text_color(theme.text_muted).child(label))
                     .child(
                         div()
@@ -1309,7 +1309,7 @@ impl GraphicPlannerPanel {
             column = column
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(crate::theme::text_px(11.))
                         .text_color(theme.text_muted)
                         .child(title),
                 )
@@ -1331,7 +1331,7 @@ impl GraphicPlannerPanel {
             .items_center()
             .gap_2()
             .p_3()
-            .text_size(px(13.))
+            .text_size(crate::theme::text_px(13.))
             .child(
                 history("planner-undo", "Undo", !self.undo.is_empty()).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -1532,7 +1532,7 @@ impl Render for GraphicPlannerPanel {
                 div()
                     .w_full()
                     .text_color(theme.text_strong)
-                    .text_size(px(13.))
+                    .text_size(crate::theme::text_px(13.))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(name),
@@ -1571,7 +1571,7 @@ impl Render for GraphicPlannerPanel {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(11.))
+                            .text_size(crate::theme::text_px(11.))
                             .text_color(theme.text_muted)
                             .child(hint),
                     ),

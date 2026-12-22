@@ -229,7 +229,7 @@ impl PluginsModal {
             .child(
                 div()
                     .text_color(self.theme.text_secondary)
-                    .text_size(gpui::px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .child("Save as new profile"),
             )
             .child(value_box.child(self.name_caret.bounds_probe()))
@@ -239,7 +239,7 @@ impl PluginsModal {
         let mut list = div().flex().flex_col().child(
             div()
                 .text_color(self.theme.text_secondary)
-                .text_size(gpui::px(12.))
+                .text_size(crate::theme::text_px(12.))
                 .pb_1()
                 .child(SharedString::from(format!(
                     "Discovered modules ({})",
@@ -288,7 +288,7 @@ impl Render for PluginsModal {
         rail = rail.child(
             div()
                 .text_color(self.theme.text_secondary)
-                .text_size(gpui::px(12.))
+                .text_size(crate::theme::text_px(12.))
                 .child("Profiles"),
         );
         for profile in self.draft.profiles.clone() {

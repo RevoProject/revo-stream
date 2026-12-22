@@ -412,7 +412,7 @@ impl Render for QuickActionModal {
         body = body.child(
             div()
                 .text_color(theme.text_secondary)
-                .text_size(px(11.))
+                .text_size(crate::theme::text_px(11.))
                 .child(SharedString::from(self.source_name.clone())),
         );
         match self.action {
@@ -420,7 +420,7 @@ impl Render for QuickActionModal {
                 body = body.child(
                     div()
                         .text_color(theme.text_secondary)
-                        .text_size(px(11.))
+                        .text_size(crate::theme::text_px(11.))
                         .child(
                             "Opens the browser interaction window for this source (mouse and "
                                 .to_string()
@@ -433,7 +433,7 @@ impl Render for QuickActionModal {
                     body = body.child(
                         div()
                             .text_color(theme.text_secondary)
-                            .text_size(px(11.))
+                            .text_size(crate::theme::text_px(11.))
                             .child(
                                 "No device catalog was reported for this source type; capture "
                                     .to_string()
@@ -471,7 +471,7 @@ impl Render for QuickActionModal {
                                 } else {
                                     theme.text
                                 })
-                                .text_size(px(11.5))
+                                .text_size(crate::theme::text_px(11.5))
                                 .child(SharedString::from(label))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.value = value.clone();
@@ -513,7 +513,7 @@ impl Render for QuickActionModal {
                                 .border_color(theme.border_strong)
                                 .bg(theme.surface_active)
                                 .text_color(theme.text)
-                                .text_size(px(11.))
+                                .text_size(crate::theme::text_px(11.))
                                 .child("Pick…")
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -571,7 +571,7 @@ impl Render for QuickActionModal {
                     .child(
                         div()
                             .text_color(theme.text_muted)
-                            .text_size(px(10.))
+                            .text_size(crate::theme::text_px(10.))
                             .child("Recent"),
                     )
                     .children(recent),
@@ -581,7 +581,7 @@ impl Render for QuickActionModal {
             body = body.child(
                 div()
                     .text_color(theme.danger)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child(SharedString::from(error_note)),
             );
         }

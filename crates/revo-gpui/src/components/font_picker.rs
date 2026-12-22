@@ -153,7 +153,7 @@ impl Render for FontPickerPopup {
             } else {
                 theme.text
             })
-            .text_size(px(11.2))
+            .text_size(crate::theme::text_px(11.2))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
@@ -195,7 +195,7 @@ impl Render for FontPickerPopup {
                     .px_2()
                     .py_1()
                     .text_color(theme.text_muted)
-                    .text_size(px(11.2))
+                    .text_size(crate::theme::text_px(11.2))
                     .child("Loading system fonts…"),
             );
         } else {
@@ -206,7 +206,7 @@ impl Render for FontPickerPopup {
                         .px_2()
                         .py_1()
                         .text_color(theme.text_muted)
-                        .text_size(px(11.2))
+                        .text_size(crate::theme::text_px(11.2))
                         .child("No fonts match the filter"),
                 );
             }
@@ -228,7 +228,7 @@ impl Render for FontPickerPopup {
                         .bg(theme.surface_elevated)
                         .hover(|style| style.bg(theme.surface_selected))
                         .text_color(theme.text)
-                        .text_size(px(11.2))
+                        .text_size(crate::theme::text_px(11.2))
                         .child(SharedString::from(font_name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(event) = this.pick(font_name.clone()) {

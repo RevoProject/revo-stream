@@ -101,7 +101,7 @@ pub fn action_button(
         .h(px(30.))
         .px_3()
         .rounded_md()
-        .text_size(px(13.))
+        .text_size(crate::theme::text_px(13.))
         .map(|button| {
             if enabled {
                 button
@@ -171,17 +171,18 @@ pub fn prompt_layer(
                 .flex_col()
                 .gap_3()
                 .p_4()
-                .max_w(px(360.))
+                // A fixed width: text that wraps is measured too low without.
+                .w(px(360.))
                 .rounded_md()
                 .border_1()
                 .border_color(theme.border_strong)
                 .bg(theme.surface)
                 .text_color(theme.text)
-                .child(div().text_size(px(14.)).child(title))
+                .child(div().text_size(crate::theme::text_px(14.)).child(title))
                 .child(
                     div()
                         .text_color(theme.text_muted)
-                        .text_size(px(12.))
+                        .text_size(crate::theme::text_px(12.))
                         .child(text),
                 )
                 .child(div().flex().justify_end().gap_2().children(buttons)),

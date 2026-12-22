@@ -179,7 +179,7 @@ pub fn level_meter(sides: [Ballistics; 2], theme: RevoTheme) -> gpui::Div {
             .absolute()
             .top_0()
             .w(px(width))
-            .text_size(px(8.))
+            .text_size(crate::theme::text_px(8.))
             .text_color(theme.text_muted)
             .child(SharedString::from(db.to_string()));
         scale = scale.child(match db {
@@ -213,7 +213,7 @@ pub fn level_meter(sides: [Ballistics; 2], theme: RevoTheme) -> gpui::Div {
             div()
                 .w(px(44.))
                 .flex_none()
-                .text_size(px(10.))
+                .text_size(crate::theme::text_px(10.))
                 .text_right()
                 .text_color(if level >= percent_of_db(DANGER_DB) {
                     theme.danger

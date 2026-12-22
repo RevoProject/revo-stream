@@ -220,7 +220,7 @@ impl ScenesPanel {
                 // Plan §10: the focus ring, not the accent.
                 .border_color(self.theme.focus_ring)
                 .bg(self.theme.surface_elevated)
-                .text_size(px(STUDIO_DURATION_FONT_PX))
+                .text_size(crate::theme::text_px(STUDIO_DURATION_FONT_PX))
                 .child(caret)
                 .child(self.studio_duration_field.bounds_probe())
                 .on_mouse_down(
@@ -253,7 +253,7 @@ impl ScenesPanel {
                 .border_1()
                 .border_color(self.theme.border_strong)
                 .bg(self.theme.surface_elevated)
-                .text_size(px(STUDIO_DURATION_FONT_PX))
+                .text_size(crate::theme::text_px(STUDIO_DURATION_FONT_PX))
                 .text_color(if self.studio_duration_ms.trim().is_empty() {
                     self.theme.text_muted
                 } else {
@@ -301,7 +301,7 @@ impl ScenesPanel {
                 .px_3()
                 .py_1()
                 .rounded_md()
-                .text_size(px(11.5))
+                .text_size(crate::theme::text_px(11.5))
                 .bg(if primary {
                     this.theme.accent
                 } else {
@@ -328,7 +328,7 @@ impl ScenesPanel {
                 .child(
                     div()
                         .text_color(self.theme.text_muted)
-                        .text_size(px(10.))
+                        .text_size(crate::theme::text_px(10.))
                         .child(SharedString::from(format!("Studio transition → {scene}"))),
                 )
                 .child(
@@ -371,7 +371,7 @@ impl ScenesPanel {
                         .child(
                             div()
                                 .text_color(self.theme.text_muted)
-                                .text_size(px(10.))
+                                .text_size(crate::theme::text_px(10.))
                                 .child("ms"),
                         ),
                 ),

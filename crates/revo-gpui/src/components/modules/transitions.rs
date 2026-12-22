@@ -682,21 +682,21 @@ impl TransitionsPanel {
                         div()
                             .flex()
                             .justify_between()
-                            .text_size(px(13.))
+                            .text_size(crate::theme::text_px(13.))
                             .child(kind.label())
                             .children(in_use.then(|| {
                                 div()
                                     .px_1()
                                     .rounded_sm()
                                     .bg(theme.success_active)
-                                    .text_size(px(10.))
+                                    .text_size(crate::theme::text_px(10.))
                                     .text_color(theme.on_accent)
                                     .child("In use")
                             })),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(crate::theme::text_px(10.5))
                             .text_color(theme.text_muted)
                             .child(kind.description()),
                     ),
@@ -762,21 +762,21 @@ impl TransitionsPanel {
                         div()
                             .flex()
                             .justify_between()
-                            .text_size(px(13.))
+                            .text_size(crate::theme::text_px(13.))
                             .child(div().min_w_0().truncate().child(profile.name.clone()))
                             .children(in_use.then(|| {
                                 div()
                                     .px_1()
                                     .rounded_sm()
                                     .bg(theme.success_active)
-                                    .text_size(px(10.))
+                                    .text_size(crate::theme::text_px(10.))
                                     .text_color(theme.on_accent)
                                     .child("In use")
                             })),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(crate::theme::text_px(10.5))
                             .text_color(theme.text_muted)
                             .truncate()
                             .child(details),
@@ -787,7 +787,7 @@ impl TransitionsPanel {
                     .id(("transition-remove", index))
                     .flex_none()
                     .px_1()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .text_color(theme.text_muted)
                     .hover(move |style| style.text_color(theme.danger))
                     .child("✕")
@@ -886,7 +886,7 @@ impl TransitionsPanel {
                 div()
                     .w(px(130.))
                     .flex_none()
-                    .text_size(px(12.5))
+                    .text_size(crate::theme::text_px(12.5))
                     .text_color(self.theme.text_secondary)
                     .child(label),
             )
@@ -914,7 +914,7 @@ impl TransitionsPanel {
             } else {
                 theme.surface_elevated
             })
-            .text_size(px(12.))
+            .text_size(crate::theme::text_px(12.))
             .hover(move |style| style.border_color(theme.border_selected))
             .child(label)
     }
@@ -963,7 +963,7 @@ impl TransitionsPanel {
                 theme.border_strong
             })
             .bg(theme.surface_elevated)
-            .text_size(px(FIELD_FONT_PX))
+            .text_size(crate::theme::text_px(FIELD_FONT_PX))
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1013,7 +1013,7 @@ impl TransitionsPanel {
         }
         controls = controls.child(field).child(
             div()
-                .text_size(px(12.))
+                .text_size(crate::theme::text_px(12.))
                 .text_color(self.theme.text_muted)
                 .child("ms"),
         );
@@ -1085,7 +1085,11 @@ impl TransitionsPanel {
                         ),
                 )
                 .child(up)
-                .child(div().text_size(px(12.)).child(format!("{value}%"))),
+                .child(
+                    div()
+                        .text_size(crate::theme::text_px(12.))
+                        .child(format!("{value}%")),
+                ),
         )
     }
 
@@ -1173,7 +1177,7 @@ impl TransitionsPanel {
                 .border_1()
                 .border_color(theme.border_strong)
                 .bg(theme.surface_elevated)
-                .text_size(px(FIELD_FONT_PX))
+                .text_size(crate::theme::text_px(FIELD_FONT_PX))
                 .child(label)
                 .child(icon(theme.text_muted, "chevron-down", 14.))
                 .on_mouse_down(
@@ -1206,7 +1210,7 @@ impl TransitionsPanel {
             TransitionKind::Cut => {
                 rows = rows.child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(crate::theme::text_px(12.5))
                         .text_color(self.theme.text_muted)
                         .child("A cut has no options."),
                 );
@@ -1223,7 +1227,7 @@ impl TransitionsPanel {
                 };
                 rows = rows.child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(crate::theme::text_px(12.5))
                         .text_color(self.theme.text_muted)
                         .child(note),
                 );
@@ -1285,7 +1289,7 @@ impl TransitionsPanel {
                                 .items_center()
                                 .gap_2()
                                 .child(point)
-                                .child(div().text_size(px(12.)).child("ms")),
+                                .child(div().text_size(crate::theme::text_px(12.)).child("ms")),
                         ),
                     );
             }
@@ -1361,7 +1365,7 @@ impl StageLook {
         match label {
             true => scene
                 .text_color(theme.text_strong)
-                .text_size(px(22.))
+                .text_size(crate::theme::text_px(22.))
                 .child(text),
             false => scene,
         }
@@ -1442,7 +1446,7 @@ impl StageLook {
                     .children(label.then(|| {
                         div()
                             .text_color(gpui::rgb(0))
-                            .text_size(px(22.))
+                            .text_size(crate::theme::text_px(22.))
                             .child("Video")
                     }));
                 let x = if label { 1. - 2. * t } else { 0.5 };
@@ -1468,7 +1472,7 @@ impl Render for TransitionsPanel {
         cards = cards.child(
             div()
                 .pt_2()
-                .text_size(px(12.))
+                .text_size(crate::theme::text_px(12.))
                 .text_color(theme.text_secondary)
                 .child("Custom"),
         );
@@ -1489,7 +1493,7 @@ impl Render for TransitionsPanel {
                 .border_1()
                 .border_dashed()
                 .border_color(theme.border_strong)
-                .text_size(px(13.))
+                .text_size(crate::theme::text_px(13.))
                 .text_color(theme.text_secondary)
                 .hover(move |style| style.border_color(theme.accent))
                 .child(icon(theme.text_secondary, "plus", 14.))
@@ -1552,7 +1556,7 @@ impl Render for TransitionsPanel {
             .p_3()
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .text_color(theme.warning)
                     .child(note),
             )

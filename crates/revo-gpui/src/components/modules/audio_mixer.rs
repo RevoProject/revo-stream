@@ -368,7 +368,11 @@ impl Render for AudioMixerPanel {
                     "volume-x",
                     28.,
                 ))
-                .child(div().text_size(px(12.)).child("No audio sources available"));
+                .child(
+                    div()
+                        .text_size(crate::theme::text_px(12.))
+                        .child("No audio sources available"),
+                );
         }
         let mut list = div().flex().flex_col().gap_2();
         for channel_zero in 0..self.channels.len() {
@@ -433,6 +437,10 @@ impl Render for AudioMixerPanel {
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("mixer-mute-{id}")))
+                                        .tooltip(crate::components::tooltip::tip(
+                                            if channel.muted { "Unmute" } else { "Mute" },
+                                            self.theme,
+                                        ))
                                         .cursor_pointer()
                                         .px_2()
                                         .py_1()
@@ -460,6 +468,14 @@ impl Render for AudioMixerPanel {
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("mixer-lock-{id}")))
+                                        .tooltip(crate::components::tooltip::tip(
+                                            if channel.locked {
+                                                "Unlock volume"
+                                            } else {
+                                                "Lock volume"
+                                            },
+                                            self.theme,
+                                        ))
                                         .cursor_pointer()
                                         .px_2()
                                         .py_1()
@@ -487,6 +503,10 @@ impl Render for AudioMixerPanel {
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("mixer-menu-{id}")))
+                                        .tooltip(crate::components::tooltip::tip(
+                                            "More options",
+                                            self.theme,
+                                        ))
                                         .cursor_pointer()
                                         .px_2()
                                         .py_1()
@@ -711,7 +731,7 @@ impl AudioMixerPanel {
                             ..self.theme.success
                         })
                         .text_color(self.theme.text)
-                        .text_size(px(9.5))
+                        .text_size(crate::theme::text_px(9.5))
                         .child(SharedString::from(label))
                 }))
                 // Hover reveals the full filter list as a small overlay.
@@ -729,7 +749,7 @@ impl AudioMixerPanel {
                         .border_color(self.theme.border_strong)
                         .bg(self.theme.surface_elevated)
                         .text_color(self.theme.text)
-                        .text_size(px(10.))
+                        .text_size(crate::theme::text_px(10.))
                         .opacity(0.)
                         .group_hover(SharedString::from(format!("mixer-filters-{id}")), |style| {
                             style.opacity(1.)

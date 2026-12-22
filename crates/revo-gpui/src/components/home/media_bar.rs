@@ -150,7 +150,7 @@ impl Render for MediaBar {
             .max_w(px(960.))
             .h(px(BAR_HEIGHT_PX))
             .flex_none()
-            .text_size(px(11.))
+            .text_size(crate::theme::text_px(11.))
             .text_color(theme.text_secondary)
             .children(previous)
             .child(play)

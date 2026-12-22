@@ -17,6 +17,8 @@ pub struct HeaderBarState {
     pub studio_mode: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// Size of the scenes, once known.
+    pub canvas: Option<(u32, u32)>,
     pub version: String,
 }
 
@@ -34,6 +36,7 @@ fn ghost_button(
     icon_name: &'static str,
     enabled: bool,
     id: &'static str,
+    name: &'static str,
 ) -> gpui::Stateful<gpui::Div> {
     let color = if enabled {
         theme.text_muted
@@ -42,6 +45,7 @@ fn ghost_button(
     };
     div()
         .id(SharedString::from(id))
+        .tooltip(crate::components::tooltip::tip(name, theme))
         .when(enabled, |button| button.cursor_pointer())
         .flex()
         .items_center()
@@ -56,7 +60,7 @@ fn ghost_button(
 
 fn button(
     theme: RevoTheme,
-    label: &'static str,
+    label: impl Into<SharedString>,
     enabled: bool,
     icon_name: Option<&'static str>,
     filled: Option<Rgba>,
@@ -84,42 +88,77 @@ fn button(
     if let Some(icon_name) = icon_name {
         row = row.child(icon(color, icon_name, 13.));
     }
-    row.child(label)
+    let label = label.into();
+    // Without a label only the icon is left.
+    match label.is_empty() {
+        true => row,
+        false => row.child(label),
+    }
 }
 
 impl Render for HeaderBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // Labels give way to icons, least needed first, so that recording and
+        // streaming stay in reach. The widths fit the longest labels.
+        let width = window.viewport_size().width / crate::theme::text_px(1.);
+        let short_history = width < 1160.;
+        let short_view = width < 960.;
+        let short_brand = width < 800.;
+        let theme = self.theme;
+        let tip = move |name: &'static str| crate::components::tooltip::tip(name, theme);
+        let label = |short: bool, label: String| if short { String::new() } else { label };
         let busy = self.state.busy;
         let can_undo = self.state.can_undo && !busy;
         let can_redo = self.state.can_redo && !busy;
         let recording = self.state.recording;
         let streaming = self.state.streaming;
-        let undo = button(self.theme, "Undo", can_undo, Some("undo"), None)
-            .id("header-undo")
-            .when(can_undo, |button| {
-                button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::Undo)))
-            });
-        let redo = button(self.theme, "Redo", can_redo, Some("redo"), None)
-            .id("header-redo")
-            .when(can_redo, |button| {
-                button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::Redo)))
-            });
-        let history = ghost_button(self.theme, "history", true, "header-history")
+        let undo = button(
+            self.theme,
+            label(short_history, "Undo".into()),
+            can_undo,
+            Some("undo"),
+            None,
+        )
+        .id("header-undo")
+        .when(short_history, |button| button.tooltip(tip("Undo")))
+        .when(can_undo, |button| {
+            button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::Undo)))
+        });
+        let redo = button(
+            self.theme,
+            label(short_history, "Redo".into()),
+            can_redo,
+            Some("redo"),
+            None,
+        )
+        .id("header-redo")
+        .when(short_history, |button| button.tooltip(tip("Redo")))
+        .when(can_redo, |button| {
+            button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::Redo)))
+        });
+        let history = ghost_button(self.theme, "history", true, "header-history", "History")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::OpenHistory)));
-        let info = ghost_button(self.theme, "info", true, "header-info")
+        let info = ghost_button(self.theme, "info", true, "header-info", "Debug console")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::OpenDebugConsoleWindow)));
-        let settings = ghost_button(self.theme, "settings", true, "header-settings")
+        let settings = ghost_button(self.theme, "settings", true, "header-settings", "Settings")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::OpenSettings)));
         // The resolution button opens the floating preview window (the
         // resolution label describes what the window shows).
         let preview = button(
             self.theme,
-            "1920x1080 Preview",
+            label(
+                short_view,
+                match self.state.canvas {
+                    Some((width, height)) => format!("{width}x{height} Preview"),
+                    None => "Preview".to_string(),
+                },
+            ),
             !busy,
             Some("monitor"),
             None,
         )
         .id("header-open-preview")
+        .when(short_view, |button| button.tooltip(tip("Preview window")))
         .when(!busy, |button| {
             button.on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(ComponentEvent::OpenPreviewInWindow { target_id: None })
@@ -127,12 +166,13 @@ impl Render for HeaderBar {
         });
         let studio = button(
             self.theme,
-            "Studio",
+            label(short_view, "Studio".into()),
             !busy,
             Some("layers"),
             self.state.studio_mode.then_some(self.theme.accent_pressed),
         )
         .id("header-studio-toggle")
+        .when(short_view, |button| button.tooltip(tip("Studio mode")))
         .when(!busy, |button| {
             button.on_click(cx.listener(|this, _, _, cx| {
                 this.state.studio_mode = !this.state.studio_mode;
@@ -230,9 +270,13 @@ impl Render for HeaderBar {
                                     .flex_none()
                                     .text_color(self.theme.accent),
                             )
-                            .child(div().text_color(self.theme.text_strong).child("RevoStream")),
+                            .when(!short_brand, |brand| {
+                                brand.child(
+                                    div().text_color(self.theme.text_strong).child("RevoStream"),
+                                )
+                            }),
                     )
-                    .child(self.state.version.clone())
+                    .when(!short_history, |row| row.child(self.state.version.clone()))
                     .child(undo)
                     .child(redo)
                     .child(history)

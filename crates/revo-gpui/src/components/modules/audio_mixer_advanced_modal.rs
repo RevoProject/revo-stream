@@ -227,7 +227,7 @@ impl Render for AudioMixerAdvancedModal {
                         .w(px(96.))
                         .flex_none()
                         .text_color(theme.text_secondary)
-                        .text_size(px(11.))
+                        .text_size(crate::theme::text_px(11.))
                         .child(label),
                 )
                 .child(control)
@@ -340,7 +340,7 @@ impl Render for AudioMixerAdvancedModal {
             .child(
                 div()
                     .text_color(theme.text_secondary)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child(SharedString::from(self.source_name.clone())),
             )
             .child(row(

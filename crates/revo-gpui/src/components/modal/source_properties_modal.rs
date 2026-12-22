@@ -1205,7 +1205,7 @@ impl SourcePropertiesModal {
         };
         let caption = |text: &'static str| {
             div()
-                .text_size(px(11.))
+                .text_size(crate::theme::text_px(11.))
                 .text_color(theme.text_muted)
                 .child(text)
         };
@@ -1236,7 +1236,7 @@ impl SourcePropertiesModal {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .text_color(theme.text_secondary)
                     .child(icon(theme.text_secondary, icon_name, 16.))
                     .child(self.source_type.clone()),
@@ -1245,7 +1245,7 @@ impl SourcePropertiesModal {
             let active = filters.iter().filter(|filter| filter.enabled).count();
             column = column.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .text_color(theme.text_muted)
                     .child(format!("{active} of {} filters on", filters.len())),
             );
@@ -1289,7 +1289,7 @@ impl SourcePropertiesModal {
                     .cursor_pointer()
                     .border_b_2()
                     .border_color(if active { theme.accent } else { theme.surface })
-                    .text_size(px(13.))
+                    .text_size(crate::theme::text_px(13.))
                     .text_color(color)
                     .hover(move |style| style.bg(theme.surface_elevated))
                     .child(icon(color, icon_name, 14.))
@@ -1371,7 +1371,7 @@ impl SourcePropertiesModal {
             .w(px(190.))
             .flex_none()
             .text_color(self.theme.text_secondary)
-            .text_size(px(12.))
+            .text_size(crate::theme::text_px(12.))
             .child(SharedString::from(spec.label.clone()));
         let kind = spec.kind.as_str();
         let mut row = div().flex().flex_row().items_center().gap_2().flex_1();
@@ -1534,7 +1534,7 @@ impl SourcePropertiesModal {
                             .border_color(self.theme.border_strong)
                             .bg(self.theme.surface_active)
                             .text_color(self.theme.text)
-                            .text_size(px(11.2))
+                            .text_size(crate::theme::text_px(11.2))
                             .child(if kind == "font" {
                                 "Fonts…"
                             } else {
@@ -1585,7 +1585,7 @@ impl SourcePropertiesModal {
             wrapper = wrapper.child(
                 div()
                     .text_color(self.theme.text_muted)
-                    .text_size(px(10.))
+                    .text_size(crate::theme::text_px(10.))
                     .child(SharedString::from(spec.hint.clone())),
             );
         }
@@ -1730,7 +1730,7 @@ impl SourcePropertiesModal {
             .child(
                 div()
                     .text_color(self.theme.text_secondary)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child(label.to_string()),
             )
             .child(box_)
@@ -1742,7 +1742,7 @@ impl SourcePropertiesModal {
             rows = rows.child(
                 div()
                     .text_color(self.theme.text_muted)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child(if self.editor {
                         "Loading properties…"
                     } else {
@@ -1774,7 +1774,7 @@ impl SourcePropertiesModal {
                 rows = rows.child(
                     div()
                         .text_color(self.theme.text_muted)
-                        .text_size(px(10.))
+                        .text_size(crate::theme::text_px(10.))
                         .child(SharedString::from(spec.label.clone())),
                 );
                 continue;
@@ -1968,14 +1968,14 @@ impl SourcePropertiesModal {
             return body.child(
                 div()
                     .text_color(self.theme.text_muted)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child("Loading filters…"),
             );
         };
         if filters.is_empty() {
             body = body.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .text_color(self.theme.text_muted)
                     .child("No filters yet. A filter changes how the source looks or sounds."),
             );
@@ -2009,7 +2009,7 @@ impl SourcePropertiesModal {
                 .child(
                     div()
                         .text_color(self.theme.text_muted)
-                        .text_size(px(10.))
+                        .text_size(crate::theme::text_px(10.))
                         .child(filter_label(&item.kind)),
                 )
                 .child(
@@ -2037,7 +2037,7 @@ impl SourcePropertiesModal {
                         } else {
                             self.theme.text_muted
                         })
-                        .text_size(px(11.))
+                        .text_size(crate::theme::text_px(11.))
                         .child(if expanded {
                             "Settings ▴"
                         } else {
@@ -2101,7 +2101,7 @@ impl SourcePropertiesModal {
             .child(
                 div()
                     .text_color(self.theme.text_secondary)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child("Add filter"),
             )
             .child(
@@ -2119,7 +2119,7 @@ impl SourcePropertiesModal {
                             .rounded_md()
                             .bg(self.theme.surface_active)
                             .text_color(self.theme.text)
-                            .text_size(px(11.2))
+                            .text_size(crate::theme::text_px(11.2))
                             .flex()
                             .items_center()
                             .gap_1()
@@ -2199,7 +2199,7 @@ impl SourcePropertiesModal {
                             .rounded_md()
                             .bg(self.theme.accent)
                             .text_color(self.theme.on_accent)
-                            .text_size(px(11.2))
+                            .text_size(crate::theme::text_px(11.2))
                             .child("Add")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let name = if this.new_filter_name.trim().is_empty() {
@@ -2256,7 +2256,7 @@ impl SourcePropertiesModal {
             return body.child(
                 div()
                     .text_color(self.theme.text_muted)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child(SharedString::from(format!(
                         "Loading the settings of '{}'…",
                         item.name
@@ -2267,7 +2267,7 @@ impl SourcePropertiesModal {
             return body.child(
                 div()
                     .text_color(self.theme.text_muted)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child("Filter settings are unavailable for this build."),
             );
         }
@@ -2277,7 +2277,7 @@ impl SourcePropertiesModal {
                 body = body.child(
                     div()
                         .text_color(self.theme.text_muted)
-                        .text_size(px(10.))
+                        .text_size(crate::theme::text_px(10.))
                         .child(SharedString::from(spec.label.clone())),
                 );
                 continue;
@@ -2294,7 +2294,7 @@ impl SourcePropertiesModal {
                             .w(px(190.))
                             .flex_none()
                             .text_color(self.theme.text_secondary)
-                            .text_size(px(11.))
+                            .text_size(crate::theme::text_px(11.))
                             .child(SharedString::from(spec.label.clone())),
                     )
                     .child(field),
@@ -2304,7 +2304,7 @@ impl SourcePropertiesModal {
             body = body.child(
                 div()
                     .text_color(self.theme.text_muted)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .child("This filter exposes no typed properties."),
             );
         }
@@ -2434,7 +2434,7 @@ impl SourcePropertiesModal {
                                 .border_color(self.theme.border_strong)
                                 .bg(self.theme.surface_active)
                                 .text_color(self.theme.text)
-                                .text_size(px(11.2))
+                                .text_size(crate::theme::text_px(11.2))
                                 .child("Pick…")
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -2566,7 +2566,7 @@ impl Render for SourcePropertiesModal {
                 div()
                     .flex()
                     .items_center()
-                    .text_size(px(11.))
+                    .text_size(crate::theme::text_px(11.))
                     .text_color(theme.text_muted)
                     .child(format!("The canvas is {}", self.canvas)),
             );
@@ -2619,7 +2619,7 @@ impl Render for SourcePropertiesModal {
             .child(
                 div()
                     .min_w_0()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .text_color(note_color)
                     .child(note),
             )

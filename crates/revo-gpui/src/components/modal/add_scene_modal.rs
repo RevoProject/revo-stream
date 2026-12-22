@@ -164,7 +164,7 @@ impl AddSceneModal {
             .child(
                 div()
                     .text_color(self.theme.text_secondary)
-                    .text_size(gpui::px(12.))
+                    .text_size(crate::theme::text_px(12.))
                     .child("Scene name"),
             )
             .child(value_box.child(self.caret.bounds_probe()))

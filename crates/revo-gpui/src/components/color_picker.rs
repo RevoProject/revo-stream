@@ -437,7 +437,7 @@ impl Render for ColorPickerPopup {
             .child(
                 div()
                     .text_color(theme.text)
-                    .text_size(px(11.2))
+                    .text_size(crate::theme::text_px(11.2))
                     .child(SharedString::from(draft.clone())),
             );
 
@@ -482,7 +482,7 @@ impl Render for ColorPickerPopup {
                     .rounded_md()
                     .bg(theme.surface_active)
                     .text_color(theme.text)
-                    .text_size(px(11.2))
+                    .text_size(crate::theme::text_px(11.2))
                     .child("Cancel")
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(event) = this.choose(ColorPick::Cancel) {
@@ -500,7 +500,7 @@ impl Render for ColorPickerPopup {
                     .rounded_md()
                     .bg(theme.accent)
                     .text_color(theme.on_accent)
-                    .text_size(px(11.2))
+                    .text_size(crate::theme::text_px(11.2))
                     .child("Apply")
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(event) = this.choose(ColorPick::Apply) {

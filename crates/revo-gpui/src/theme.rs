@@ -112,6 +112,20 @@ impl FontSize {
     }
 }
 
+/// Factor of the "Font size" option, as the bits of an `f32`.
+static TEXT_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+pub fn set_text_scale(scale: f32) {
+    TEXT_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A text size with the "Font size" option applied. Everything that draws or
+/// measures text takes its size from here.
+pub fn text_px(size: f32) -> gpui::Pixels {
+    let scale = f32::from_bits(TEXT_SCALE.load(std::sync::atomic::Ordering::Relaxed));
+    gpui::px(size * scale)
+}
+
 /// Ships with the application.
 pub const BUNDLED_FONT: &str = "Space Grotesk";
 
