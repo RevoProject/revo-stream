@@ -1,3 +1,4 @@
+pub mod alsa;
 pub mod browser;
 pub mod browser_interact;
 pub mod cdp;

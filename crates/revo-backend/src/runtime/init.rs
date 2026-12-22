@@ -487,6 +487,7 @@ pub fn start_with_platform(
     platform.startup(&locale, &conf)?;
     runtime.core_started = true;
     eprintln!("[init] obs_startup ok");
+    crate::sources::alsa::guard_destruction();
 
     let setup_result = (|| -> Result<(), String> {
         unsafe {
