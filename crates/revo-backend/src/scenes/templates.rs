@@ -94,7 +94,7 @@ unsafe fn describe_type(saved: &serde_json::Value) -> TemplateType {
     }
 }
 
-fn canvas(runtime: &crate::ObsRuntime) -> Result<(u32, u32), String> {
+pub(super) fn canvas(runtime: &crate::ObsRuntime) -> Result<(u32, u32), String> {
     // Without libobs even asking for the resolution crashes.
     if !runtime.initialized {
         return Err("OBS is not running. Start it first.".into());
@@ -349,11 +349,23 @@ fn source_exists(name: &str) -> bool {
     }
 }
 
+/// Names of the filters `Created::load` leaves out for lack of a plugin.
+pub(super) fn unavailable_filters(saved: &serde_json::Value) -> Vec<String> {
+    let filters = saved["filters"].as_array().into_iter().flatten();
+    filters
+        .filter(|filter| {
+            !filter["versioned_id"].as_str().is_some_and(type_available)
+                && newest_filter_type(source_type(filter)).is_none()
+        })
+        .map(|filter| filter["name"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
 /// A source this import created, with the reference creation returns.
-struct Created {
+pub(super) struct Created {
     source: *mut obs::obs_source_t,
     name: String,
-    browser: bool,
+    pub(super) browser: bool,
 }
 
 impl Drop for Created {
@@ -364,7 +376,7 @@ impl Drop for Created {
 }
 
 impl Created {
-    fn load(saved: &serde_json::Value, name: &str) -> Result<Self, String> {
+    pub(super) fn load(saved: &serde_json::Value, name: &str) -> Result<Self, String> {
         let id = source_type(saved).to_string();
         // A template may have been made with a newer OBS.
         let latest = CString::new(id.as_str())
@@ -415,7 +427,7 @@ impl Created {
     }
 }
 
-fn place(
+pub(super) fn place(
     runtime: &mut crate::ObsRuntime,
     created: &Created,
     item: &TemplateItem,
@@ -452,6 +464,7 @@ fn place(
         obs::obs_sceneitem_set_visible(placed, item.visible && !created.browser);
         obs::obs_sceneitem_set_locked(placed, item.locked);
         obs::obs_sceneitem_defer_update_end(placed);
+        super::bounds::settle(placed);
         scene.custom_items.insert(id, placed);
         crate::devices::levels::attach_volmeter(created.source);
     }

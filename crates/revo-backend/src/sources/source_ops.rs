@@ -405,6 +405,7 @@ pub fn collect_sources(runtime: &crate::ObsRuntime) -> Vec<crate::SourceInfo> {
             if item.is_null() {
                 continue;
             }
+            crate::scenes::bounds::settle(item);
             let source = revo_lib::obs::obs_sceneitem_get_source(item);
             if source.is_null() {
                 continue;
@@ -1417,21 +1418,25 @@ pub fn update_source(
     Ok("updated".to_string())
 }
 
-fn resolve_filter_source_ids(kind: &str) -> &'static [&'static str] {
-    match kind.trim().to_ascii_lowercase().as_str() {
+/// Types that may implement a kind, best first. Kinds without a name of their
+/// own, such as those of plugins, are types.
+fn resolve_filter_source_ids(kind: &str) -> Vec<&str> {
+    let ids: &[&str] = match kind.trim() {
         "color_correction" => &["color_filter_v2", "color_filter"],
         "chroma_key" => &["chroma_key_filter_v2", "chroma_key_filter"],
         "crop_pad" => &["crop_filter"],
         "gain" => &["gain_filter"],
-        "sharpness" => &["sharpness_filter"],
+        "sharpness" => &["sharpness_filter_v2", "sharpness_filter"],
         "scroll" => &["scroll_filter"],
         "noise_suppression" => &["noise_suppress_filter"],
         "noise_gate" => &["noise_gate_filter"],
         "compressor" => &["compressor_filter"],
         "limiter" => &["limiter_filter"],
         "expander" => &["expander_filter"],
-        _ => &[],
-    }
+        "custom" | "" => &[],
+        other => return vec![other],
+    };
+    ids.to_vec()
 }
 
 unsafe extern "C" fn collect_filter_names_cb(
@@ -1619,8 +1624,12 @@ pub fn set_source_filters(
             crate::apply_source_params(settings, primary_filter_source_id, &filter.params, None);
 
             let mut filter_source: *mut revo_lib::obs::obs_source_t = std::ptr::null_mut();
-            for source_id in filter_source_ids {
-                let Ok(filter_id_c) = std::ffi::CString::new(*source_id) else {
+            for source_id in filter_source_ids.iter().copied() {
+                // libobs would make a placeholder for a type it does not have.
+                if !crate::scenes::templates::type_available(source_id) {
+                    continue;
+                }
+                let Ok(filter_id_c) = std::ffi::CString::new(source_id) else {
                     continue;
                 };
                 filter_source = revo_lib::obs::obs_source_create(
@@ -1712,7 +1721,11 @@ pub fn get_filter_settings(
                 return Err(format!("unknown filter kind '{kind}'"));
             }
             for candidate in default_ids {
-                let Ok(candidate_c) = std::ffi::CString::new(*candidate) else {
+                // libobs would make a placeholder for a type it does not have.
+                if !crate::scenes::templates::type_available(candidate) {
+                    continue;
+                }
+                let Ok(candidate_c) = std::ffi::CString::new(candidate) else {
                     continue;
                 };
                 filter_source = revo_lib::obs::obs_source_create(

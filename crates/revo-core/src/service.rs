@@ -439,6 +439,9 @@ pub struct BackendSnapshot {
     pub source_transforms: Vec<PlacedSource>,
     pub audio_levels: Vec<(String, StereoLevel)>,
     pub last_error: Option<String>,
+    /// Outcome of the last import or export.
+    #[serde(default)]
+    pub notice: Notice,
     /// Persisted application settings as most recently loaded/saved by the
     /// runtime. `None` while the runtime has not read settings yet.
     pub settings: Option<crate::models::AppSettings>,
@@ -464,6 +467,16 @@ pub struct BackendSnapshot {
     /// Playback of the sources that have any.
     #[serde(default)]
     pub media: Vec<MediaStatus>,
+}
+
+/// Something to tell the user that is not a failure.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    /// Rises with every notice.
+    pub count: u32,
+    pub text: String,
+    /// Part of the work was not done, so the status line is not enough.
+    pub important: bool,
 }
 
 impl Default for BackendSnapshot {
@@ -502,6 +515,7 @@ impl Default for BackendSnapshot {
             source_transforms: Vec::new(),
             audio_levels: Vec::new(),
             last_error: None,
+            notice: Notice::default(),
             settings: None,
             plugins: Vec::new(),
             plugin_profiles: Vec::new(),

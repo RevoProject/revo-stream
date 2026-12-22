@@ -24,7 +24,7 @@ use revo_core::service::{
 use crate::runtime::lifecycle::ObsPlatform;
 use crate::runtime::preview::{CapturedScreenshot, ScreenshotCapture};
 use crate::runtime::{recording, streaming};
-use crate::scenes::scene_ops;
+use crate::scenes::{collection_io, scene_ops};
 use crate::sources::{source_flags, source_ops};
 use crate::ObsRuntime;
 
@@ -71,6 +71,23 @@ fn changes_collection(command: &BackendCommand) -> bool {
     )
 }
 
+/// Whether the user waits for the outcome, good or bad.
+fn tells_outcome(command: &BackendCommand) -> bool {
+    use BackendCommand::*;
+    matches!(
+        command,
+        ExportRevoSceneCollection { .. }
+            | ImportRevoSceneCollection { .. }
+            | ExportObsSceneCollection { .. }
+            | ImportObsSceneCollection { .. }
+            | ExportProfile { .. }
+            | ImportProfile { .. }
+    )
+}
+
+/// Below the time the UI waits for the engine.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(20);
+
 /// Platform hooks without a GUI framework: libobs startup/shutdown run
 /// directly on the calling thread. Used by the native engine process; on
 /// macOS the engine wires its own main-thread dispatch before enabling the
@@ -94,7 +111,25 @@ impl ObsPlatform for NativeObsPlatform {
     fn shutdown(&self) -> Result<(), String> {
         // SAFETY: The caller established that the libobs core is active, and
         // teardown runs on the same serialized lifecycle.
+        // By now outputs are finished and the scenes are saved. A plugin that
+        // hangs in its cleanup must not keep the process around for ever.
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished = done.clone();
+        let _ = std::thread::Builder::new()
+            .name("revo-shutdown".into())
+            .spawn(move || {
+                std::thread::sleep(SHUTDOWN_LIMIT);
+                if !finished.load(std::sync::atomic::Ordering::Acquire) {
+                    crate::logging::debug::push_debug_log_entry(
+                        "libobs did not shut down in time; ending the engine".into(),
+                        None,
+                    );
+                    crate::logging::debug::flush();
+                    std::process::abort();
+                }
+            });
         unsafe { revo_lib::obs::obs_shutdown() };
+        done.store(true, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 }
@@ -134,6 +169,7 @@ pub struct ObsBackendRuntime {
     themes: RefCell<Option<Vec<revo_core::models::ThemePackage>>>,
     imported_theme: (u32, String),
     imported_template: (u32, String),
+    notice: revo_core::service::Notice,
     obs_was_stopped: bool,
     /// Whether the recording was started by the stream and ends with it.
     recording_follows_stream: bool,
@@ -331,6 +367,7 @@ impl ObsBackendRuntime {
             themes: RefCell::new(None),
             imported_theme: Default::default(),
             imported_template: Default::default(),
+            notice: Default::default(),
             obs_was_stopped: false,
             recording_follows_stream: false,
             started: Instant::now(),
@@ -492,6 +529,7 @@ impl BackendRuntime for ObsBackendRuntime {
     fn execute(&mut self, command: BackendCommand) -> Result<(), BackendError> {
         let collection_changed = changes_collection(&command);
         let catalog_changed = changes_catalog(&command);
+        let told = tells_outcome(&command);
         let result = self.apply(command);
         if catalog_changed {
             *self.catalog.borrow_mut() = None;
@@ -499,10 +537,16 @@ impl BackendRuntime for ObsBackendRuntime {
         if collection_changed && result.is_ok() && self.runtime.initialized {
             self.collection_dirty_since.get_or_insert_with(Instant::now);
         }
-        if let Err(message) = &result {
-            self.last_error = Some(message.clone());
-        } else {
-            self.last_error = None;
+        match &result {
+            Err(message) => self.last_error = Some(message.clone()),
+            Ok(message) => {
+                self.last_error = None;
+                if told {
+                    let complete = !message.contains(collection_io::INCOMPLETE)
+                        && !message.contains(collection_io::HELD_BACK);
+                    self.tell(message.clone(), !complete);
+                }
+            }
         }
         result.map(|_| ()).map_err(BackendError::Runtime)
     }
@@ -587,6 +631,7 @@ impl BackendRuntime for ObsBackendRuntime {
                 .clone(),
             imported_theme: self.imported_theme.clone(),
             imported_template: self.imported_template.clone(),
+            notice: self.notice.clone(),
             transition_duration_ms: runtime.program_transition_duration_ms,
             transition_params: runtime.program_transition_params.clone(),
             transition_profiles: runtime.transition_profiles.clone(),
@@ -1104,11 +1149,19 @@ impl ObsBackendRuntime {
         }
     }
 
+    /// Puts a message in front of the user with the next snapshot.
+    fn tell(&mut self, text: String, important: bool) {
+        self.notice = revo_core::service::Notice {
+            count: self.notice.count.wrapping_add(1),
+            text,
+            important,
+        };
+    }
+
     /// Restores the autosaved collection after startup. A collection that does
     /// not restore completely (a missing plugin, for example) is copied aside
     /// first, because the next autosave would drop what could not be loaded.
     fn restore_collection(&mut self) {
-        use crate::scenes::collection_io;
         self.autosave_allowed = true;
         self.collection_dirty_since = None;
         let Ok(path) = collection_io::autosave_path() else {
@@ -1121,17 +1174,32 @@ impl ObsBackendRuntime {
             .map_err(|e| format!("failed to read scene collection: {e}"))
             .and_then(|json| collection_io::restore_scene_collection(&mut self.runtime, json));
         let problem = match restored {
-            Ok(0) => return,
-            Ok(skipped) => format!("{skipped} sources could not be restored"),
+            Ok(skipped) if skipped.is_empty() => return,
+            Ok(skipped) => format!("sources not restored: {}", collection_io::listed(&skipped)),
             Err(error) => error,
         };
         match crate::utils::atomic::preserve(&path, "unrestored") {
             Ok(copy) => {
                 eprintln!("[scenes] {problem}; original kept as {}", copy.display());
+                self.tell(
+                    format!(
+                        "Your scenes were not restored completely: {problem}. The original is \
+                         kept as {}.",
+                        copy.display()
+                    ),
+                    true,
+                );
             }
             Err(error) => {
                 self.autosave_allowed = false;
                 eprintln!("[scenes] {problem}; autosave disabled, backup failed: {error}");
+                self.tell(
+                    format!(
+                        "Your scenes were not restored completely: {problem}. They could not be \
+                         backed up either ({error}), so changes are not saved."
+                    ),
+                    true,
+                );
             }
         }
     }

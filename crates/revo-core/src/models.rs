@@ -265,7 +265,7 @@ pub fn filter_kind_from_libobs_id(source_id: &str) -> String {
         "chroma_key_filter_v2" | "chroma_key_filter" => "chroma_key",
         "crop_filter" => "crop_pad",
         "gain_filter" => "gain",
-        "sharpness_filter" => "sharpness",
+        "sharpness_filter_v2" | "sharpness_filter" => "sharpness",
         "scroll_filter" => "scroll",
         "noise_suppress_filter" => "noise_suppression",
         "noise_gate_filter" => "noise_gate",

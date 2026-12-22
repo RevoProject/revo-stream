@@ -46,7 +46,7 @@ fn export_filter_kind_from_source_id(source_id: &str) -> String {
         "chroma_key_filter_v2" | "chroma_key_filter" => "chroma_key".to_string(),
         "crop_filter" => "crop_pad".to_string(),
         "gain_filter" => "gain".to_string(),
-        "sharpness_filter" => "sharpness".to_string(),
+        "sharpness_filter_v2" | "sharpness_filter" => "sharpness".to_string(),
         "scroll_filter" => "scroll".to_string(),
         other => other.to_string(),
     }
@@ -261,6 +261,18 @@ fn apply_imported_item_state(
         if let Some(muted) = src.get("muted").and_then(|v| v.as_bool()) {
             revo_lib::obs::obs_source_set_muted(source, muted);
         }
+        if let Some(balance) = src.get("balance").and_then(|v| v.as_f64()) {
+            revo_lib::obs::obs_source_set_balance_value(source, balance.clamp(0., 1.) as f32);
+        }
+        if let Some(sync) = src.get("sync").and_then(|v| v.as_i64()) {
+            revo_lib::obs::obs_source_set_sync_offset(source, sync);
+        }
+        if let Some(mixers) = src.get("mixers").and_then(|v| v.as_u64()) {
+            revo_lib::obs::obs_source_set_audio_mixers(source, (mixers & 0x3F) as u32);
+        }
+        if let Some(kind) = src.get("monitoring_type").and_then(|v| v.as_u64()) {
+            revo_lib::obs::obs_source_set_monitoring_type(source, kind.min(2) as _);
+        }
     }
 }
 
@@ -335,6 +347,7 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
                         "right": crop.right, "bottom": crop.bottom
                     })
                 };
+                super::bounds::settle(item);
                 let mut pos: revo_lib::obs::vec2 = std::mem::zeroed();
                 let mut scale: revo_lib::obs::vec2 = std::mem::zeroed();
                 revo_lib::obs::obs_sceneitem_get_pos(item, &mut pos as *mut _);
@@ -356,6 +369,10 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
                     "filters": filters_json,
                     "volume": revo_lib::obs::obs_source_get_volume(source),
                     "muted": revo_lib::obs::obs_source_muted(source),
+                    "balance": revo_lib::obs::obs_source_get_balance_value(source),
+                    "sync": revo_lib::obs::obs_source_get_sync_offset(source),
+                    "mixers": revo_lib::obs::obs_source_get_audio_mixers(source),
+                    "monitoring_type": revo_lib::obs::obs_source_get_monitoring_type(source),
                     "visible": revo_lib::obs::obs_sceneitem_visible(item),
                     "locked": revo_lib::obs::obs_sceneitem_locked(item),
                     "volume_locked": crate::sources::source_flags::volume_locked(source),
@@ -538,33 +555,49 @@ pub fn import_scene_collection(
     if let Ok(path) = autosave_path() {
         let _ = crate::utils::atomic::write_private(path.with_extension("before-import"), backup);
     }
-    let mut message = "scene collection imported".to_string();
-    if skipped > 0 {
-        message = format!("{message} with {skipped} skipped sources");
+    let mut message = "Scene collection imported".to_string();
+    if !skipped.is_empty() {
+        message = format!("{message}, {INCOMPLETE}{}", listed(&skipped));
     }
     if held_back > 0 {
         message = format!(
-            "{message}; {held_back} browser sources are hidden until you check their address and show them"
+            "{message}. Browser sources ({held_back}) are {HELD_BACK} their address and show them"
         );
     }
     Ok(message)
 }
 
+/// The first few names, so that they fit a status line.
+pub fn listed(names: &[String]) -> String {
+    const SHOWN: usize = 6;
+    let mut text = names[..names.len().min(SHOWN)].join(", ");
+    if names.len() > SHOWN {
+        text += &format!(" and {} more", names.len() - SHOWN);
+    }
+    text
+}
+
+/// Phrases of an import's message when it needs the user's attention.
+pub const INCOMPLETE: &str = "but without: ";
+pub const HELD_BACK: &str = "hidden until you check";
+
 /// Loads an autosaved collection, which unlike an import may legitimately hold
-/// no sources. Returns how many sources could not be recreated.
+/// no sources. Returns the sources that could not be recreated.
 pub fn restore_scene_collection(
     runtime: &mut crate::ObsRuntime,
     json: String,
-) -> Result<usize, String> {
+) -> Result<Vec<String>, String> {
     load_collection(runtime, json, false).map(|loaded| loaded.skipped)
 }
 
 /// Sources handled while loading a collection.
-struct Loaded {
-    created: usize,
-    skipped: usize,
+#[derive(Default)]
+pub(super) struct Loaded {
+    pub(super) created: usize,
+    /// What could not be loaded, for the user.
+    pub(super) skipped: Vec<String>,
     /// Browser sources left hidden.
-    held_back: usize,
+    pub(super) held_back: usize,
 }
 
 /// Replaces all scenes with the ones in `json`. An `untrusted` collection comes
@@ -583,7 +616,6 @@ fn load_collection(
 struct Plan {
     doc: serde_json::Value,
     scenes: Vec<serde_json::Value>,
-    source_catalog: std::collections::HashMap<String, (String, serde_json::Value)>,
 }
 
 /// Reads and checks a collection without touching anything.
@@ -633,33 +665,13 @@ fn parse_collection(json: &str) -> Result<Plan, String> {
         serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
     let mut scenes: Vec<serde_json::Value> = Vec::new();
 
-    let mut source_catalog: std::collections::HashMap<String, (String, serde_json::Value)> =
-        std::collections::HashMap::new();
-    if let Some(arr) = doc.get("sources").and_then(|v| v.as_array()) {
-        for src in arr {
-            let id = src.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let name = src.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let settings = src
-                .get("settings")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            if !name.is_empty() {
-                source_catalog.insert(name.to_string(), (id.to_string(), settings));
-            }
-            if id == "scene" {
-                let scene_name = if name.is_empty() { "Scene" } else { name };
-                let items = src
-                    .get("settings")
-                    .and_then(|s| s.get("items"))
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                scenes.push(serde_json::json!({
-                    "name": scene_name,
-                    "sources": items
-                }));
-            }
-        }
+    if super::obs_import::recognizes(&doc) {
+        // Its sources are read when it is applied; here only the names matter.
+        let names = super::obs_import::scene_names(&doc);
+        scenes = names
+            .iter()
+            .map(|name| serde_json::json!({ "name": name }))
+            .collect();
     }
 
     if scenes.is_empty() {
@@ -687,26 +699,36 @@ fn parse_collection(json: &str) -> Result<Plan, String> {
             return Err(format!("two scenes are called '{name}'"));
         }
     }
-    Ok(Plan {
-        doc,
-        scenes,
-        source_catalog,
-    })
+    Ok(Plan { doc, scenes })
 }
 
-/// The `font` object of a collection made by OBS, as Revo's flat params.
-fn font_params(font: &serde_json::Value) -> Vec<(String, String)> {
-    ["face", "size", "flags", "style"]
-        .into_iter()
-        .filter_map(|member| {
-            let text = match font.get(member)? {
-                serde_json::Value::String(text) => text.clone(),
-                serde_json::Value::Number(number) => number.to_string(),
-                _ => return None,
-            };
-            Some((format!("font_{member}"), text))
-        })
-        .collect()
+/// Creates a scene without making it the current one.
+pub(super) fn add_empty_scene(runtime: &mut crate::ObsRuntime, name: &str) -> Result<(), String> {
+    let name_c = std::ffi::CString::new(name).map_err(|_| "scene name invalid".to_string())?;
+    // SAFETY: libobs copies the name; the scene state takes over the reference.
+    let scene = unsafe { revo_lib::obs::obs_scene_create(name_c.as_ptr()) };
+    if scene.is_null() {
+        return Err("failed to create scene".to_string());
+    }
+    // SAFETY: just created.
+    let source = unsafe { revo_lib::obs::obs_scene_get_source(scene) };
+    let state = crate::SceneState::new(name.to_string(), scene, source);
+    runtime.scenes.insert(name.to_string(), state);
+    runtime.scene_order.push(name.to_string());
+    Ok(())
+}
+
+/// Shows the scene that was current when the collection was saved.
+fn select_scene(runtime: &mut crate::ObsRuntime, doc: &serde_json::Value, first: Option<String>) {
+    let selected = doc
+        .get("current_scene")
+        .and_then(|v| v.as_str())
+        .filter(|name| runtime.scenes.contains_key(*name))
+        .map(str::to_string)
+        .or(first);
+    if let Some(selected) = selected {
+        let _ = crate::set_current_scene_internal(runtime, selected.as_str());
+    }
 }
 
 /// Replaces all scenes. A failure leaves a partial state for the caller to roll
@@ -716,17 +738,19 @@ fn apply_collection(
     plan: Plan,
     untrusted: bool,
 ) -> Result<Loaded, String> {
-    let Plan {
-        doc,
-        scenes,
-        source_catalog,
-    } = plan;
+    let Plan { doc, scenes } = plan;
     reset_scenes(runtime);
     runtime.scene_order.clear();
+    if super::obs_import::recognizes(&doc) {
+        let loaded = super::obs_import::apply(runtime, &doc)?;
+        let first = runtime.scene_order.first().cloned();
+        select_scene(runtime, &doc, first);
+        return Ok(loaded);
+    }
 
     let mut first_scene_name: Option<String> = None;
     let mut created = 0;
-    let mut skipped = 0;
+    let mut skipped = Vec::new();
     let mut held_back = 0;
     // Sources of this collection by the name libobs gave them, so that one used
     // in several places stays one source.
@@ -742,16 +766,7 @@ fn apply_collection(
             first_scene_name = Some(scene_name.clone());
         }
 
-        let scene_name_c = std::ffi::CString::new(scene_name.as_str())
-            .map_err(|_| "scene name invalid".to_string())?;
-        let scene_ptr = unsafe { revo_lib::obs::obs_scene_create(scene_name_c.as_ptr()) };
-        if scene_ptr.is_null() {
-            return Err("failed to create scene".to_string());
-        }
-        let scene_source = unsafe { revo_lib::obs::obs_scene_get_source(scene_ptr) };
-        let state = crate::SceneState::new(scene_name.clone(), scene_ptr, scene_source);
-        runtime.scenes.insert(scene_name.clone(), state);
-        runtime.scene_order.push(scene_name.clone());
+        add_empty_scene(runtime, &scene_name)?;
         if scene_val.get("locked").and_then(|v| v.as_bool()) == Some(true) {
             runtime.locked_scenes.insert(scene_name.clone());
         }
@@ -770,24 +785,18 @@ fn apply_collection(
                 .unwrap_or("Source")
                 .to_string();
 
-            let (source_type, settings) =
-                if let Some((id, settings)) = source_catalog.get(&item_name) {
-                    (id.clone(), settings.clone())
-                } else {
-                    let source_type = src
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| src.get("source_type").and_then(|v| v.as_str()))
-                        .or_else(|| src.get("type").and_then(|v| v.as_str()))
-                        .unwrap_or("color_source")
-                        .to_string();
-                    let settings = src
-                        .get("settings")
-                        .cloned()
-                        .or_else(|| src.get("params").cloned())
-                        .unwrap_or(serde_json::Value::Null);
-                    (source_type, settings)
-                };
+            let source_type = src
+                .get("id")
+                .and_then(|v| v.as_str())
+                .or_else(|| src.get("source_type").and_then(|v| v.as_str()))
+                .or_else(|| src.get("type").and_then(|v| v.as_str()))
+                .unwrap_or("color_source")
+                .to_string();
+            let settings = src
+                .get("settings")
+                .cloned()
+                .or_else(|| src.get("params").cloned())
+                .unwrap_or(serde_json::Value::Null);
             let source_type = match source_type.as_str() {
                 "color_source" => "color_source_v2".to_string(),
                 "text_ft2_source" => "text_ft2_source_v2".to_string(),
@@ -800,9 +809,6 @@ fn apply_collection(
 
             let mut params = std::collections::HashMap::new();
             if let serde_json::Value::Object(map) = settings {
-                if let Some(font) = map.get("font") {
-                    params.extend(font_params(font));
-                }
                 for (k, v) in map {
                     if let Some(s) = v.as_str() {
                         params.insert(k, s.to_string());
@@ -902,7 +908,7 @@ fn apply_collection(
                         held_back += usize::from(hold_back);
                         apply_imported_item_state(runtime, &id, &src, hold_back);
                     }
-                    Err(_) => skipped += 1,
+                    Err(_) => skipped.push(name),
                 }
                 continue;
             }
@@ -939,20 +945,15 @@ fn apply_collection(
                         }
                     }
                 }
-                Err(_) => skipped += 1,
+                Err(error) => {
+                    eprintln!("[scenes] {}: {error}", create.name);
+                    skipped.push(create.name);
+                }
             }
         }
     }
 
-    let selected = doc
-        .get("current_scene")
-        .and_then(|v| v.as_str())
-        .filter(|name| runtime.scenes.contains_key(*name))
-        .map(str::to_string)
-        .or(first_scene_name);
-    if let Some(selected) = selected {
-        let _ = crate::set_current_scene_internal(runtime, selected.as_str());
-    }
+    select_scene(runtime, &doc, first_scene_name);
 
     let profiles = doc.get("transition_profiles").cloned().unwrap_or_default();
     let profiles: Vec<revo_core::models::TransitionProfile> =
@@ -997,16 +998,5 @@ mod tests {
             assert!(error.contains(reason), "{json}: {error}");
             assert_eq!(runtime.scene_order, ["mine"]);
         }
-    }
-
-    #[test]
-    fn the_font_of_an_obs_collection_is_kept() {
-        let font = serde_json::json!({"face": "Arial", "size": 88, "flags": 1, "style": "Bold"});
-        let params: std::collections::HashMap<_, _> = font_params(&font).into_iter().collect();
-        assert_eq!(params["font_face"], "Arial");
-        assert_eq!(params["font_size"], "88");
-        assert_eq!(params["font_flags"], "1");
-        assert_eq!(params["font_style"], "Bold");
-        assert!(font_params(&serde_json::json!("Arial 12")).is_empty());
     }
 }
