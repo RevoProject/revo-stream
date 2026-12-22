@@ -694,6 +694,21 @@ fn parse_collection(json: &str) -> Result<Plan, String> {
     })
 }
 
+/// The `font` object of a collection made by OBS, as Revo's flat params.
+fn font_params(font: &serde_json::Value) -> Vec<(String, String)> {
+    ["face", "size", "flags", "style"]
+        .into_iter()
+        .filter_map(|member| {
+            let text = match font.get(member)? {
+                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::Number(number) => number.to_string(),
+                _ => return None,
+            };
+            Some((format!("font_{member}"), text))
+        })
+        .collect()
+}
+
 /// Replaces all scenes. A failure leaves a partial state for the caller to roll
 /// back.
 fn apply_collection(
@@ -776,12 +791,18 @@ fn apply_collection(
             let source_type = match source_type.as_str() {
                 "color_source" => "color_source_v2".to_string(),
                 "text_ft2_source" => "text_ft2_source_v2".to_string(),
-                "text_gdiplus" => "text_ft2_source_v2".to_string(),
+                // The Windows text source; elsewhere this is its counterpart.
+                "text_gdiplus" | "text_gdiplus_v2" | "text_gdiplus_v3" if !cfg!(windows) => {
+                    "text_ft2_source_v2".to_string()
+                }
                 other => other.to_string(),
             };
 
             let mut params = std::collections::HashMap::new();
             if let serde_json::Value::Object(map) = settings {
+                if let Some(font) = map.get("font") {
+                    params.extend(font_params(font));
+                }
                 for (k, v) in map {
                     if let Some(s) = v.as_str() {
                         params.insert(k, s.to_string());
@@ -976,5 +997,16 @@ mod tests {
             assert!(error.contains(reason), "{json}: {error}");
             assert_eq!(runtime.scene_order, ["mine"]);
         }
+    }
+
+    #[test]
+    fn the_font_of_an_obs_collection_is_kept() {
+        let font = serde_json::json!({"face": "Arial", "size": 88, "flags": 1, "style": "Bold"});
+        let params: std::collections::HashMap<_, _> = font_params(&font).into_iter().collect();
+        assert_eq!(params["font_face"], "Arial");
+        assert_eq!(params["font_size"], "88");
+        assert_eq!(params["font_flags"], "1");
+        assert_eq!(params["font_style"], "Bold");
+        assert!(font_params(&serde_json::json!("Arial 12")).is_empty());
     }
 }
