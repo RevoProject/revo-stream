@@ -687,6 +687,87 @@ pub fn abgr_to_hex(abgr: u32) -> String {
     format!("#{:02x}{:02x}{:02x}", r, g, b)
 }
 
+/// The members of a source's `font` object, as they travel in the flat params.
+const FONT_PARAMS: [&str; 4] = ["font_face", "font_size", "font_flags", "font_style"];
+
+/// Whether a type reads its font from a nested `font` object. A plugin may also
+/// have a plain setting that happens to be called `font_size`.
+unsafe fn keeps_font_object(settings: *mut revo_lib::obs::obs_data, source_type: &str) -> bool {
+    if source_type.starts_with("text_") || has_font_object(settings) {
+        return true;
+    }
+    let Ok(id) = std::ffi::CString::new(source_type) else {
+        return false;
+    };
+    if !revo_lib::obs::obs_initialized() {
+        return false;
+    }
+    let defaults = revo_lib::obs::obs_get_source_defaults(id.as_ptr());
+    if defaults.is_null() {
+        return false;
+    }
+    let nested = has_font_object(defaults);
+    revo_lib::obs::obs_data_release(defaults);
+    nested
+}
+
+unsafe fn has_font_object(settings: *mut revo_lib::obs::obs_data) -> bool {
+    let font = revo_lib::obs::obs_data_get_obj(settings, c"font".as_ptr());
+    if font.is_null() {
+        return false;
+    }
+    revo_lib::obs::obs_data_release(font);
+    true
+}
+
+/// Rebuilds the `font` object. Members without a param keep their value, so a
+/// new size does not reset the face or the weight. `aliases` also accepts the
+/// short names older collections used for the text source.
+unsafe fn apply_font_params(
+    settings: *mut revo_lib::obs::obs_data,
+    params: &std::collections::HashMap<String, String>,
+    aliases: bool,
+) {
+    let param = |key: &str, alias: &str| {
+        params
+            .get(key)
+            .or_else(|| params.get(alias).filter(|_| aliases))
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+    };
+    let face = param("font_face", "face");
+    let size = param("font_size", "size")
+        .and_then(|value| value.parse::<f64>().ok())
+        .map(|value| value.round() as i64)
+        .filter(|size| *size > 0);
+    let flags = param("font_flags", "font_flags").and_then(|value| value.parse::<i64>().ok());
+    let style = param("font_style", "font_style");
+    if face.is_none() && size.is_none() && flags.is_none() && style.is_none() {
+        return;
+    }
+
+    let mut current = std::collections::HashMap::new();
+    extract_source_params(settings, &mut current);
+    let kept = |key: &str| current.get(key).map(String::as_str);
+    let font = revo_lib::obs::obs_data_create();
+    if font.is_null() {
+        return;
+    }
+    let face = crate::utils::cstr::lossy(face.or(kept("font_face")).unwrap_or("DejaVu Sans"));
+    revo_lib::obs::obs_data_set_string(font, c"face".as_ptr(), face.as_ptr());
+    let size = size.or_else(|| kept("font_size")?.parse().ok());
+    revo_lib::obs::obs_data_set_int(font, c"size".as_ptr(), size.unwrap_or(24));
+    if let Some(flags) = flags.or_else(|| kept("font_flags")?.parse().ok()) {
+        revo_lib::obs::obs_data_set_int(font, c"flags".as_ptr(), flags);
+    }
+    if let Some(style) = style.or(kept("font_style")) {
+        let style = crate::utils::cstr::lossy(style);
+        revo_lib::obs::obs_data_set_string(font, c"style".as_ptr(), style.as_ptr());
+    }
+    revo_lib::obs::obs_data_set_obj(settings, c"font".as_ptr(), font);
+    revo_lib::obs::obs_data_release(font);
+}
+
 pub fn apply_source_params(
     settings: *mut revo_lib::obs::obs_data,
     source_type: &str,
@@ -726,122 +807,7 @@ pub fn apply_source_params(
                     let key = std::ffi::CString::new("color1").unwrap();
                     revo_lib::obs::obs_data_set_int(settings, key.as_ptr(), color as i64);
                 }
-                if params.contains_key("font_size")
-                    || params.contains_key("font_face")
-                    || params.contains_key("size")
-                    || params.contains_key("face")
-                {
-                    let font_key = std::ffi::CString::new("font").unwrap();
-
-                    let mut current_face = "DejaVu Sans".to_string();
-                    let mut current_size: i64 = 24;
-                    let mut current_flags: Option<i64> = None;
-                    let mut current_style: Option<String> = None;
-                    let current_font = revo_lib::obs::obs_data_get_obj(settings, font_key.as_ptr());
-                    if !current_font.is_null() {
-                        if let Ok(face_key) = std::ffi::CString::new("face") {
-                            let face_ptr =
-                                revo_lib::obs::obs_data_get_string(current_font, face_key.as_ptr());
-                            if !face_ptr.is_null() {
-                                current_face = std::ffi::CStr::from_ptr(face_ptr)
-                                    .to_string_lossy()
-                                    .to_string();
-                            }
-                        }
-                        if let Ok(size_key) = std::ffi::CString::new("size") {
-                            let size =
-                                revo_lib::obs::obs_data_get_int(current_font, size_key.as_ptr());
-                            if size > 0 {
-                                current_size = size;
-                            }
-                        }
-                        if let Ok(flags_key) = std::ffi::CString::new("flags") {
-                            let flags =
-                                revo_lib::obs::obs_data_get_int(current_font, flags_key.as_ptr());
-                            current_flags = Some(flags);
-                        }
-                        if let Ok(style_key) = std::ffi::CString::new("style") {
-                            let style_ptr = revo_lib::obs::obs_data_get_string(
-                                current_font,
-                                style_key.as_ptr(),
-                            );
-                            if !style_ptr.is_null() {
-                                let style = std::ffi::CStr::from_ptr(style_ptr)
-                                    .to_string_lossy()
-                                    .to_string();
-                                if !style.is_empty() {
-                                    current_style = Some(style);
-                                }
-                            }
-                        }
-                        revo_lib::obs::obs_data_release(current_font);
-                    }
-
-                    let font_settings = revo_lib::obs::obs_data_create();
-                    if !font_settings.is_null() {
-                        let face_key = std::ffi::CString::new("face").unwrap();
-                        let face_val = std::ffi::CString::new(
-                            params
-                                .get("font_face")
-                                .or_else(|| params.get("face"))
-                                .map(|v| v.as_str())
-                                .unwrap_or(current_face.as_str()),
-                        )
-                        .unwrap();
-                        revo_lib::obs::obs_data_set_string(
-                            font_settings,
-                            face_key.as_ptr(),
-                            face_val.as_ptr(),
-                        );
-                        if let Some(size) = params
-                            .get("font_size")
-                            .or_else(|| params.get("size"))
-                            .or_else(|| params.get("fontsize"))
-                            .and_then(|v| v.parse::<i64>().ok())
-                        {
-                            let size_key = std::ffi::CString::new("size").unwrap();
-                            revo_lib::obs::obs_data_set_int(font_settings, size_key.as_ptr(), size);
-                        } else {
-                            let size_key = std::ffi::CString::new("size").unwrap();
-                            revo_lib::obs::obs_data_set_int(
-                                font_settings,
-                                size_key.as_ptr(),
-                                current_size,
-                            );
-                        }
-                        // Preserve the font weight/italic flags (and style string)
-                        // across every update that only carries face/size — without
-                        // this the rebuilt font object reset bold/italic text.
-                        if let Some(flags) = params
-                            .get("font_flags")
-                            .and_then(|v| v.trim().parse::<i64>().ok())
-                            .or(current_flags)
-                        {
-                            let flags_key = std::ffi::CString::new("flags").unwrap();
-                            revo_lib::obs::obs_data_set_int(
-                                font_settings,
-                                flags_key.as_ptr(),
-                                flags,
-                            );
-                        }
-                        if let Some(style) = params
-                            .get("font_style")
-                            .cloned()
-                            .or_else(|| current_style.clone())
-                            .filter(|style| !style.is_empty())
-                        {
-                            let style_key = std::ffi::CString::new("style").unwrap();
-                            let style_val = crate::utils::cstr::lossy(style);
-                            revo_lib::obs::obs_data_set_string(
-                                font_settings,
-                                style_key.as_ptr(),
-                                style_val.as_ptr(),
-                            );
-                        }
-                        revo_lib::obs::obs_data_set_obj(settings, font_key.as_ptr(), font_settings);
-                        revo_lib::obs::obs_data_release(font_settings);
-                    }
-                }
+                apply_font_params(settings, params, true);
 
                 for (key, value) in params {
                     let normalized_key = key
@@ -1068,7 +1034,14 @@ pub fn apply_source_params(
                 }
             }
             _ => {
+                let nested_font = keeps_font_object(settings, source_type);
+                if nested_font {
+                    apply_font_params(settings, params, false);
+                }
                 for (key, value) in params {
+                    if nested_font && FONT_PARAMS.contains(&key.as_str()) {
+                        continue;
+                    }
                     if let Ok(key_c) = std::ffi::CString::new(key.as_str()) {
                         if editable_list_keys.is_some_and(|keys| keys.contains(key)) {
                             let items = parse_list_entries(value);
@@ -1222,6 +1195,61 @@ mod color_tests {
         assert_eq!(parse_color_abgr("2149486847"), Some(2_149_486_847));
         for bad in ["", "#12345", "9999999999", "żółć", "#1234567"] {
             assert_eq!(parse_color_abgr(bad), None, "{bad}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::{apply_source_params, extract_source_params};
+    use std::collections::HashMap;
+
+    fn params(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn every_text_type_stores_its_font_where_libobs_reads_it() {
+        for kind in ["text_ft2_source_v2", "text_gdiplus_v3", "text_pango_source"] {
+            // SAFETY: obs_data needs no running libobs; the object is ours.
+            unsafe {
+                let settings = revo_lib::obs::obs_data_create();
+                let first = params(&[
+                    ("font_face", "Arial"),
+                    ("font_size", "40"),
+                    ("font_flags", "1"),
+                    ("font_style", "Bold"),
+                ]);
+                apply_source_params(settings, kind, &first, None);
+                apply_source_params(settings, kind, &params(&[("font_size", "72")]), None);
+                apply_source_params(settings, kind, &params(&[("font_size", "0")]), None);
+                apply_source_params(settings, kind, &params(&[("font_face", "A\0b")]), None);
+
+                let flat = revo_lib::obs::obs_data_has_user_value(settings, c"font_size".as_ptr());
+                assert!(!flat, "{kind}");
+                let mut read = HashMap::new();
+                extract_source_params(settings, &mut read);
+                revo_lib::obs::obs_data_release(settings);
+                assert_eq!(read["font_size"], "72", "{kind}");
+                assert_eq!(read["font_flags"], "1", "{kind}");
+                assert_eq!(read["font_style"], "Bold", "{kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_plain_font_size_setting_stays_plain() {
+        // SAFETY: as above.
+        unsafe {
+            let settings = revo_lib::obs::obs_data_create();
+            let size = params(&[("font_size", "18")]);
+            apply_source_params(settings, "some_plugin_clock", &size, None);
+            let flat = revo_lib::obs::obs_data_get_int(settings, c"font_size".as_ptr());
+            revo_lib::obs::obs_data_release(settings);
+            assert_eq!(flat, 18);
         }
     }
 }
