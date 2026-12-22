@@ -1663,8 +1663,13 @@ impl SourcePropertiesModal {
         let Some((spec, ParamDraft::Text(value))) = self.params.get_mut(param_index) else {
             return;
         };
-        let Ok(number) = value.trim().parse::<f64>() else {
-            return;
+        // libobs reports no value for a number still at its default of zero.
+        let number = match value.trim() {
+            "" => 0.,
+            text => match text.parse::<f64>() {
+                Ok(number) => number,
+                Err(_) => return,
+            },
         };
         *value = match spec.kind.as_str() {
             "int" => format!("{}", (number + by).round() as i64),
