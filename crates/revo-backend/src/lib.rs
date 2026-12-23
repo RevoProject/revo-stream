@@ -37,7 +37,11 @@ pub struct ObsRuntime {
     pub record_video_encoder: *mut obs::obs_encoder,
     /// One per recorded track.
     pub record_audio_encoders: Vec<*mut obs::obs_encoder>,
+    /// What the recording encoders were made with, so the replay buffer can
+    /// share them.
+    pub record_encoder_config: Option<settings::output_config::EncoderConfig>,
     pub record_paused_at: Option<std::time::Instant>,
+    pub replay: Option<runtime::replay::Replay>,
     /// Captured device by output channel, see `runtime::global_audio`.
     pub global_audio: std::collections::HashMap<u32, String>,
     pub output_stream: *mut obs::obs_output,
@@ -103,7 +107,9 @@ impl Default for ObsRuntime {
             output_record: std::ptr::null_mut(),
             record_video_encoder: std::ptr::null_mut(),
             record_audio_encoders: Vec::new(),
+            record_encoder_config: None,
             record_paused_at: None,
+            replay: None,
             global_audio: Default::default(),
             output_stream: std::ptr::null_mut(),
             record_monitor: None,

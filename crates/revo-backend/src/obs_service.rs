@@ -173,6 +173,7 @@ pub struct ObsBackendRuntime {
     obs_was_stopped: bool,
     /// Whether the recording was started by the stream and ends with it.
     recording_follows_stream: bool,
+    replay_follows_stream: bool,
     started: Instant,
     disk_checked: Instant,
     /// Levels last pushed, by source id.
@@ -370,6 +371,7 @@ impl ObsBackendRuntime {
             notice: Default::default(),
             obs_was_stopped: false,
             recording_follows_stream: false,
+            replay_follows_stream: false,
             started: Instant::now(),
             disk_checked: Instant::now(),
             pushed_levels: HashMap::new(),
@@ -605,6 +607,7 @@ impl BackendRuntime for ObsBackendRuntime {
             record_failures: runtime.record_failures,
             stream_failures: runtime.stream_failures,
             recording_paused: recording::is_paused(runtime),
+            replay_state: crate::runtime::replay::state(runtime),
             stream_state,
             studio_mode: self.studio_mode,
             realtime_refresh: self.realtime_refresh,
@@ -676,9 +679,11 @@ impl ObsBackendRuntime {
     /// revo-backend call; undo/redo history (not yet migrated off the Tauri
     /// command journal) is recorded as a no-op.
     pub(crate) fn apply(&mut self, command: BackendCommand) -> Result<String, String> {
-        use BackendCommand::{StartRecording, StartStreaming};
+        use BackendCommand::{StartRecording, StartReplay, StartStreaming};
         // Without libobs there is nothing to create an output with; it crashes.
-        if matches!(command, StartRecording | StartStreaming) && !self.runtime.initialized {
+        if matches!(command, StartRecording | StartReplay | StartStreaming)
+            && !self.runtime.initialized
+        {
             return Err("OBS is not running. Start it first.".into());
         }
         match command {
@@ -742,6 +747,16 @@ impl ObsBackendRuntime {
             BackendCommand::SetRecordingPaused(paused) => {
                 recording::set_paused(&mut self.runtime, paused)
             }
+            BackendCommand::StartReplay => {
+                let path = self.resolve_record_path();
+                crate::runtime::replay::start(&mut self.runtime, &path)
+            }
+            BackendCommand::StopReplay => {
+                self.replay_follows_stream = false;
+                crate::runtime::replay::stop(&mut self.runtime);
+                Ok("Replay buffer stopped".into())
+            }
+            BackendCommand::SaveReplay => crate::runtime::replay::save(&self.runtime),
             BackendCommand::SetSourcesVisible {
                 visible,
                 all_scenes,
@@ -756,6 +771,13 @@ impl ObsBackendRuntime {
                     streaming::StreamTarget::new(&settings.stream_url, &settings.stream_key)?;
                 let started = streaming::start_streaming_to(&mut self.runtime, &target)?;
                 use crate::settings::output_config::enabled;
+                if enabled(&settings, "replay_on_stream") && self.runtime.replay.is_none() {
+                    let path = self.resolve_record_path();
+                    match crate::runtime::replay::start(&mut self.runtime, &path) {
+                        Ok(_) => self.replay_follows_stream = true,
+                        Err(error) => self.last_error = Some(error),
+                    }
+                }
                 let record = enabled(&settings, "auto_record_on_stream");
                 if !record || !self.runtime.output_record.is_null() {
                     return Ok(started);
@@ -776,7 +798,7 @@ impl ObsBackendRuntime {
             }
             BackendCommand::StopStreaming => {
                 let stopped = streaming::stop_streaming(&mut self.runtime);
-                self.stop_following_recording();
+                self.stop_what_follows_stream();
                 stopped
             }
             BackendCommand::ForcePreviewResolution => {
@@ -1049,9 +1071,12 @@ impl ObsBackendRuntime {
 
     /// Brings a running libobs in line with the saved video settings.
     /// Ends a recording the stream has started, along with the stream.
-    fn stop_following_recording(&mut self) {
+    fn stop_what_follows_stream(&mut self) {
         if std::mem::take(&mut self.recording_follows_stream) {
             let _ = recording::stop_recording(&mut self.runtime);
+        }
+        if std::mem::take(&mut self.replay_follows_stream) {
+            crate::runtime::replay::stop(&mut self.runtime);
         }
     }
 
@@ -1102,12 +1127,24 @@ impl ObsBackendRuntime {
                 messages.get_or_insert_with(Vec::new).push(message);
             }
         }
+        let replay = crate::runtime::replay::poll(&mut self.runtime);
+        let replay_changed = replay != Default::default();
+        if let Some(path) = replay.saved {
+            let text = match path.is_empty() {
+                true => "Replay saved".to_string(),
+                false => format!("Replay saved: {path}"),
+            };
+            self.tell(text, false);
+        }
+        if let Some(failure) = replay.failure {
+            messages.get_or_insert_with(Vec::new).push(failure);
+        }
         let Some(messages) = messages else {
-            return false;
+            return replay_changed;
         };
         // The stream ended on its own.
         if self.runtime.output_stream.is_null() {
-            self.stop_following_recording();
+            self.stop_what_follows_stream();
         }
         if let Some(message) = messages.into_iter().last() {
             self.last_error = Some(message);

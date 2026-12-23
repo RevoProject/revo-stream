@@ -25,7 +25,7 @@ fn poll_until(timeout: std::time::Duration, mut done: impl FnMut() -> bool) -> b
 
 /// Stops an output and waits for it to finish: releasing one that is still
 /// flushing truncates the recording.
-fn stop_output_and_wait(output: *mut revo_lib::obs::obs_output) {
+pub fn stop_output_and_wait(output: *mut revo_lib::obs::obs_output) {
     // SAFETY: the caller owns a reference to `output` for this whole call.
     let stopped = || unsafe { !revo_lib::obs::obs_output_active(output) };
     unsafe { revo_lib::obs::obs_output_stop(output) };
@@ -57,6 +57,7 @@ pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
     }
     runtime.output_record = std::ptr::null_mut();
     runtime.record_video_encoder = std::ptr::null_mut();
+    runtime.record_encoder_config = None;
     runtime.record_paused_at = None;
     runtime.last_record_path = None;
     release_free_memory();
@@ -65,7 +66,7 @@ pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
 /// Hands what an output freed back to the system. Encoders allocate from many
 /// threads, and glibc keeps the holes they leave in each thread's heap, so the
 /// process would grow with every recording.
-fn release_free_memory() {
+pub fn release_free_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: may be called at any time, from any thread.
     unsafe {

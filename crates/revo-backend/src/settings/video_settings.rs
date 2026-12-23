@@ -9,8 +9,14 @@ pub fn apply_video_config(
     if runtime.video_config == Some(config) {
         return Ok(());
     }
-    if !runtime.output_record.is_null() || !runtime.output_stream.is_null() {
-        return Err("Cannot change video settings while recording/streaming".to_string());
+    if !runtime.output_record.is_null()
+        || !runtime.output_stream.is_null()
+        || runtime.replay.is_some()
+    {
+        return Err(
+            "Cannot change video settings while recording, streaming, or keeping a replay"
+                .to_string(),
+        );
     }
     // obs_reset_video frees graphics resources — drop the texrender first so
     // the preview re-creates it lazily instead of using a dangling pointer.

@@ -827,6 +827,25 @@ fn shortcuts_run_what_they_are_bound_to(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replay_shortcuts_follow_the_buffer(cx: &mut TestAppContext) {
+    use revo_core::service::OutputState;
+    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));
+    workspace.update(cx, |w, cx| {
+        let mut snapshot = BackendSnapshot::default();
+        w.apply_snapshot(snapshot.clone(), cx);
+        assert!(w.shortcut_event("shortcut_save_replay", cx).is_none());
+        w.run_shortcut("shortcut_start_replay", cx);
+        assert_eq!(w.state.last_command, Some(BackendCommand::StartReplay));
+
+        snapshot.replay_state = OutputState::Active;
+        w.apply_snapshot(snapshot, cx);
+        assert!(w.shortcut_event("shortcut_start_replay", cx).is_none());
+        w.run_shortcut("shortcut_save_replay", cx);
+        assert_eq!(w.state.last_command, Some(BackendCommand::SaveReplay));
+    });
+}
+
+#[gpui::test]
 fn outputs_that_do_not_start_show_an_error(cx: &mut TestAppContext) {
     use revo_core::service::OutputState;
     let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));

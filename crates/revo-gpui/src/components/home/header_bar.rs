@@ -13,6 +13,8 @@ pub struct HeaderBarState {
     pub demo_mode: bool,
     pub recording: bool,
     pub streaming: bool,
+    /// The replay buffer is running.
+    pub replay: bool,
     pub busy: bool,
     pub studio_mode: bool,
     pub can_undo: bool,
@@ -101,7 +103,10 @@ impl Render for HeaderBar {
         // Labels give way to icons, least needed first, so that recording and
         // streaming stay in reach. The widths fit the longest labels.
         let width = window.viewport_size().width / crate::theme::text_px(1.);
+        let replay = self.state.replay;
         let short_history = width < 1160.;
+        // The running buffer has a wider button; the history has room for it.
+        let width = if replay { width - 60. } else { width };
         let short_view = width < 960.;
         let short_brand = width < 800.;
         let theme = self.theme;
@@ -180,6 +185,38 @@ impl Render for HeaderBar {
                 cx.notify();
             }))
         });
+        let start_replay = ghost_button(
+            self.theme,
+            "replay",
+            !busy,
+            "header-replay-start",
+            "Start the replay buffer",
+        )
+        .when(!busy, |button| {
+            button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::StartReplay)))
+        });
+        let save_replay = button(
+            self.theme,
+            label(short_view, "Save replay".into()),
+            !busy,
+            Some("replay"),
+            Some(self.theme.accent_pressed),
+        )
+        .id("header-replay-save")
+        .when(short_view, |button| button.tooltip(tip("Save replay")))
+        .when(!busy, |button| {
+            button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::SaveReplay)))
+        });
+        let stop_replay = ghost_button(
+            self.theme,
+            "stop",
+            !busy,
+            "header-replay-stop",
+            "Stop the replay buffer",
+        )
+        .when(!busy, |button| {
+            button.on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::StopReplay)))
+        });
         let record = button(
             self.theme,
             if recording {
@@ -236,6 +273,10 @@ impl Render for HeaderBar {
             .child(preview)
             .child(studio)
             .child(settings);
+        actions = match replay {
+            true => actions.child(save_replay).child(stop_replay),
+            false => actions.child(start_replay),
+        };
         actions = actions.child(record).child(stream);
 
         panel(self.theme)

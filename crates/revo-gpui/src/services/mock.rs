@@ -183,6 +183,7 @@ impl BackendRuntime for MockBackendRuntime {
                 self.snapshot.obs_running = false;
                 self.snapshot.recording = false;
                 self.snapshot.streaming = false;
+                self.snapshot.replay_state = revo_core::service::OutputState::Idle;
             }
             BackendCommand::StartRecording => self.snapshot.recording = true,
             BackendCommand::StopRecording => {
@@ -288,6 +289,23 @@ impl BackendRuntime for MockBackendRuntime {
                     return Err(BackendError::Runtime("no recording is running".into()));
                 }
                 self.snapshot.recording_paused = paused;
+            }
+            BackendCommand::StartReplay => {
+                self.snapshot.replay_state = revo_core::service::OutputState::Active
+            }
+            BackendCommand::StopReplay => {
+                self.snapshot.replay_state = revo_core::service::OutputState::Idle
+            }
+            BackendCommand::SaveReplay => {
+                if !self.snapshot.replay_state.is_running() {
+                    return Err(BackendError::Runtime(
+                        "the replay buffer is not running".into(),
+                    ));
+                }
+                let notice = &mut self.snapshot.notice;
+                notice.count += 1;
+                notice.text = "Replay saved".into();
+                notice.important = false;
             }
             BackendCommand::SetSourcesVisible { visible, .. } => {
                 self.snapshot.visible_sources = match visible {

@@ -401,6 +401,23 @@ impl RecordingConfig {
     }
 }
 
+/// The replay buffer: how much of the past it keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayConfig {
+    pub seconds: u32,
+    /// Memory it may take; reached first, it shortens the replay.
+    pub max_mb: u32,
+}
+
+impl ReplayConfig {
+    pub fn from_settings(settings: &AppSettings) -> Self {
+        Self {
+            seconds: number(settings, "replay_seconds", 5..=3600).unwrap_or(30),
+            max_mb: number(settings, "replay_max_mb", 16..=16_384).unwrap_or(512),
+        }
+    }
+}
+
 /// Audio format of the session; takes effect when OBS starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioConfig {
@@ -568,6 +585,19 @@ mod tests {
         let tracks: Vec<_> = tracks.iter().map(|t| (t.mixer, t.kbps)).collect();
         assert_eq!(tracks, [(0, 128), (2, 320)]);
         assert_eq!(EncoderConfig::streaming(&settings).tracks.len(), 1);
+    }
+
+    #[test]
+    fn the_replay_length_is_kept_within_limits() {
+        let config = |profile| {
+            let config = ReplayConfig::from_settings(&settings(profile));
+            (config.seconds, config.max_mb)
+        };
+        assert_eq!(config(serde_json::json!({})), (30, 512));
+        let set = serde_json::json!({"replay_seconds": "90", "replay_max_mb": "1024"});
+        assert_eq!(config(set), (90, 1024));
+        let bad = serde_json::json!({"replay_seconds": "0", "replay_max_mb": "x"});
+        assert_eq!(config(bad), (30, 512));
     }
 
     #[test]

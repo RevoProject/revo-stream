@@ -108,7 +108,9 @@ pub const ENCODER_PREFERENCES: [(&str, &str); 4] = [
 ];
 
 /// Profile values that are whole numbers, with the range the engine accepts.
-const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 7] = [
+const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 9] = [
+    ("replay_seconds", "Replay length", 5..=3600),
+    ("replay_max_mb", "Replay memory", 16..=16_384),
     ("streaming_bitrate", "Bitrate", 100..=100_000),
     ("streaming_keyframe_interval", "Keyframe interval", 1..=20),
     (
@@ -191,6 +193,7 @@ fn profile_key_section(key: &str) -> SettingsSection {
         _ if key.starts_with("shortcut_") => SettingsSection::Shortcuts,
         _ if key.starts_with("streaming_")
             || key.starts_with("record_")
+            || key.starts_with("replay_")
             || key.starts_with("audio_channel_") =>
         {
             SettingsSection::Output

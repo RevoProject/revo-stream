@@ -33,6 +33,10 @@ pub enum BackendCommand {
     StartRecording,
     StopRecording,
     SetRecordingPaused(bool),
+    /// Keeps the last seconds in memory, to be written by `SaveReplay`.
+    StartReplay,
+    StopReplay,
+    SaveReplay,
     StartStreaming,
     StopStreaming,
     ForcePreviewResolution,
@@ -396,6 +400,8 @@ pub struct BackendSnapshot {
     pub record_state: OutputState,
     #[serde(default)]
     pub recording_paused: bool,
+    #[serde(default)]
+    pub replay_state: OutputState,
     /// Grow with each failure, so that the same one twice is noticed.
     #[serde(default)]
     pub record_failures: u32,
@@ -485,6 +491,7 @@ impl Default for BackendSnapshot {
             streaming: false,
             record_state: OutputState::Idle,
             recording_paused: false,
+            replay_state: OutputState::Idle,
             record_failures: 0,
             stream_failures: 0,
             stream_state: OutputState::Idle,

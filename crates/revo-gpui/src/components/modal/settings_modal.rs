@@ -1919,6 +1919,24 @@ impl SettingsModal {
                             "record_custom_audio_bitrate",
                             cx,
                         ))
+                        .child(self.group_label("Replay buffer"))
+                        .child(self.profile_field_row(
+                            window,
+                            "Replay length (seconds, empty: 30)",
+                            "replay_seconds",
+                            cx,
+                        ))
+                        .child(self.profile_field_row(
+                            window,
+                            "Replay memory limit (MB, empty: 512)",
+                            "replay_max_mb",
+                            cx,
+                        ))
+                        .child(self.profile_toggle_row(
+                            "Keep replays automatically while streaming",
+                            "replay_on_stream",
+                            cx,
+                        ))
                         .child(self.profile_toggle_row("Advanced", "record_advanced", cx));
                     if searching
                         || self

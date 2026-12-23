@@ -476,6 +476,9 @@ impl WorkspaceState {
             ComponentEvent::StopObs => BackendCommand::StopObs,
             ComponentEvent::StartRecording => BackendCommand::StartRecording,
             ComponentEvent::StopRecording => BackendCommand::StopRecording,
+            ComponentEvent::StartReplay => BackendCommand::StartReplay,
+            ComponentEvent::StopReplay => BackendCommand::StopReplay,
+            ComponentEvent::SaveReplay => BackendCommand::SaveReplay,
             ComponentEvent::StartStreaming => BackendCommand::StartStreaming,
             ComponentEvent::StopStreaming => BackendCommand::StopStreaming,
             ComponentEvent::ForcePreviewResolution => BackendCommand::ForcePreviewResolution,
@@ -933,6 +936,9 @@ fn is_lifecycle_command(command: &BackendCommand) -> bool {
             | BackendCommand::StopObs
             | BackendCommand::StartRecording
             | BackendCommand::StopRecording
+            | BackendCommand::StartReplay
+            | BackendCommand::StopReplay
+            | BackendCommand::SaveReplay
             | BackendCommand::StartStreaming
             | BackendCommand::StopStreaming
     )
@@ -1488,6 +1494,7 @@ impl Workspace {
         });
         self.header.update(cx, |header, cx| {
             header.state.recording = snapshot.recording;
+            header.state.replay = snapshot.replay_state.is_running();
             header.state.streaming = snapshot.streaming;
             header.state.studio_mode = snapshot.studio_mode;
             cx.notify();
@@ -1520,7 +1527,8 @@ impl Workspace {
         // Keep an open Settings modal on the live catalog (plan §6–8).
         if let Some(modal) = self.settings_modal.clone() {
             modal.update(cx, |modal, cx| {
-                let output_active = snapshot.recording || snapshot.streaming;
+                let output_active =
+                    snapshot.recording || snapshot.streaming || snapshot.replay_state.is_running();
                 if modal.output_active != output_active {
                     modal.output_active = output_active;
                     cx.notify();
@@ -1842,6 +1850,9 @@ impl Workspace {
             "shortcut_resume_record" => header
                 .recording
                 .then_some(ComponentEvent::SetRecordingPaused(false)),
+            "shortcut_start_replay" => (!header.replay).then_some(ComponentEvent::StartReplay),
+            "shortcut_stop_replay" => header.replay.then_some(ComponentEvent::StopReplay),
+            "shortcut_save_replay" => header.replay.then_some(ComponentEvent::SaveReplay),
             "shortcut_show_sources" => visible(true, false),
             "shortcut_hide_sources" => visible(false, false),
             "shortcut_show_scene_items" => visible(true, true),
@@ -2398,6 +2409,8 @@ impl Workspace {
             BackendCommand::StartObs => "OBS did not start",
             BackendCommand::StartStreaming => "Streaming failed",
             BackendCommand::StartRecording => "Recording failed",
+            BackendCommand::StartReplay => "The replay buffer did not start",
+            BackendCommand::SaveReplay => "The replay was not saved",
             BackendCommand::ImportTheme { .. } => "The theme was not installed",
             BackendCommand::RemoveTheme(_) => "The theme was not removed",
             BackendCommand::ImportTemplate(_) => "The template was not imported",
@@ -2748,6 +2761,7 @@ impl Workspace {
                     self.header.update(cx, |header, cx| {
                         header.state.recording = false;
                         header.state.streaming = false;
+                        header.state.replay = false;
                         cx.notify();
                     });
                     self.preview_frame = None;
@@ -4746,6 +4760,8 @@ impl Workspace {
             match event {
                 ComponentEvent::StartRecording => header.state.recording = true,
                 ComponentEvent::StopRecording => header.state.recording = false,
+                ComponentEvent::StartReplay => header.state.replay = true,
+                ComponentEvent::StopReplay => header.state.replay = false,
                 ComponentEvent::StartStreaming => header.state.streaming = true,
                 ComponentEvent::StopStreaming => header.state.streaming = false,
                 ComponentEvent::SetStudioMode(enabled) => header.state.studio_mode = *enabled,

@@ -97,7 +97,7 @@ impl OutputMonitor {
     }
 
     /// The new state, when it differs from the last one returned.
-    fn take_change(&mut self) -> Option<OutputState> {
+    pub fn take_change(&mut self) -> Option<OutputState> {
         let state = self.state();
         (state != self.reported).then(|| {
             self.reported = state.clone();
@@ -106,7 +106,7 @@ impl OutputMonitor {
     }
 
     /// Why the output ended on its own, once it has.
-    fn failure(&self) -> Option<String> {
+    pub fn failure(&self) -> Option<String> {
         if !self.signals.stopped.load(Ordering::Acquire) {
             return None;
         }

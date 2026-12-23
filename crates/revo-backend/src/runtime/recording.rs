@@ -112,7 +112,7 @@ fn start_custom(
 /// full disk truncates the file mid-write.
 pub const MIN_FREE_BYTES: u64 = 256 * 1024 * 1024;
 
-fn check_free_space(path: &std::path::Path) -> Result<(), String> {
+pub fn check_free_space(path: &std::path::Path) -> Result<(), String> {
     match crate::utils::fs::free_space(path) {
         Some(free) if free < MIN_FREE_BYTES => Err(format!(
             "only {} MiB are free on the recording disk",
@@ -188,6 +188,84 @@ fn start_recording_to(
     Ok(())
 }
 
+pub type Encoders = (
+    *mut revo_lib::obs::obs_encoder,
+    Vec<*mut revo_lib::obs::obs_encoder>,
+);
+
+/// Encoders for the first `count` tracks, not started yet. The caller owns them.
+pub fn create_encoders(
+    config: &EncoderConfig,
+    preference: crate::VideoEncoderPreference,
+    count: usize,
+    codec: Option<&str>,
+) -> Result<Encoders, String> {
+    use revo_lib::obs::*;
+    let video = super::encoders::create_configured_video_encoder(config, preference);
+    if video.is_null() {
+        return Err("failed to create the video encoder".to_string());
+    }
+    let mut audio = Vec::new();
+    // SAFETY: the encoders were created here; on failure they are released here.
+    unsafe {
+        config.apply(video);
+        obs_encoder_set_video(video, obs_get_video());
+        for track in &config.tracks[..count] {
+            let encoder = super::encoders::create_track_encoder(config, track, codec);
+            if encoder.is_null() {
+                release_encoders((video, audio));
+                return Err("failed to create an audio encoder".to_string());
+            }
+            obs_encoder_set_audio(encoder, obs_get_audio());
+            audio.push(encoder);
+        }
+    }
+    Ok((video, audio))
+}
+
+/// # Safety
+/// The output and the encoders must be alive.
+pub unsafe fn attach_encoders(
+    output: *mut revo_lib::obs::obs_output,
+    video: *mut revo_lib::obs::obs_encoder,
+    audio: &[*mut revo_lib::obs::obs_encoder],
+) {
+    revo_lib::obs::obs_output_set_video_encoder(output, video);
+    for (index, encoder) in audio.iter().enumerate() {
+        revo_lib::obs::obs_output_set_audio_encoder(output, *encoder, index);
+    }
+}
+
+/// # Safety
+/// The caller gives up its references.
+pub unsafe fn release_encoders((video, audio): Encoders) {
+    for encoder in audio.into_iter().chain([video]) {
+        if !encoder.is_null() {
+            revo_lib::obs::obs_encoder_release(encoder);
+        }
+    }
+}
+
+/// Further references to running encoders, so two outputs encode once.
+///
+/// # Safety
+/// The encoders must be alive.
+pub unsafe fn reference_encoders(
+    video: *mut revo_lib::obs::obs_encoder,
+    audio: &[*mut revo_lib::obs::obs_encoder],
+) -> Option<Encoders> {
+    let get = |encoder| revo_lib::obs::obs_encoder_get_ref(encoder);
+    let encoders = (
+        get(video),
+        audio.iter().map(|e| get(*e)).collect::<Vec<_>>(),
+    );
+    if encoders.0.is_null() || encoders.1.iter().any(|encoder| encoder.is_null()) {
+        release_encoders(encoders);
+        return None;
+    }
+    Some(encoders)
+}
+
 fn try_start(
     runtime: &mut crate::ObsRuntime,
     path: &std::path::Path,
@@ -204,6 +282,7 @@ fn try_start(
     }
     let mut video = std::ptr::null_mut();
     let mut audio = Vec::new();
+    let multi_track;
     // SAFETY: everything used here was created here and is released on failure;
     // the monitor is dropped before the output.
     unsafe {
@@ -214,7 +293,7 @@ fn try_start(
             obs_output_update(output, data);
             obs_data_release(data);
         }
-        let multi_track = obs_output_get_flags(output) & OBS_OUTPUT_MULTI_TRACK != 0;
+        multi_track = obs_output_get_flags(output) & OBS_OUTPUT_MULTI_TRACK != 0;
         let count = if multi_track {
             encoders.tracks.len()
         } else {
@@ -225,28 +304,18 @@ fn try_start(
                 obs_output_set_mixers(output, 1);
                 obs_output_set_media(output, obs_get_video(), obs_get_audio());
             } else {
-                video = super::encoders::create_configured_video_encoder(encoders, preference);
-                if video.is_null() {
-                    return Err("failed to create the video encoder".to_string());
-                }
-                encoders.apply(video);
-                obs_encoder_set_video(video, obs_get_video());
-                obs_output_set_video_encoder(output, video);
                 // FLV carries nothing but AAC.
                 let flv = path.extension().is_some_and(|extension| extension == "flv");
-                for (index, track) in encoders.tracks[..count].iter().enumerate() {
-                    let encoder = super::encoders::create_track_encoder(
-                        encoders,
-                        track,
-                        flv.then_some("aac"),
-                    );
-                    if encoder.is_null() {
-                        return Err("failed to create an audio encoder".to_string());
-                    }
-                    audio.push(encoder);
-                    obs_encoder_set_audio(encoder, obs_get_audio());
-                    obs_output_set_audio_encoder(output, encoder, index);
-                }
+                let shared = runtime
+                    .replay
+                    .as_ref()
+                    .filter(|_| !flv && multi_track)
+                    .and_then(|replay| replay.share_encoders(encoders));
+                (video, audio) = match shared {
+                    Some(encoders) => encoders,
+                    None => create_encoders(encoders, preference, count, flv.then_some("aac"))?,
+                };
+                attach_encoders(output, video, &audio);
             }
             let monitor = super::output_monitor::OutputMonitor::attach(output);
             if obs_output_start(output) {
@@ -263,12 +332,7 @@ fn try_start(
             Ok(monitor) => runtime.record_monitor = Some(monitor),
             Err(error) => {
                 obs_output_release(output);
-                if !video.is_null() {
-                    obs_encoder_release(video);
-                }
-                for encoder in audio {
-                    obs_encoder_release(encoder);
-                }
+                release_encoders((video, audio));
                 return Err(error);
             }
         }
@@ -276,6 +340,7 @@ fn try_start(
     runtime.output_record = output;
     runtime.record_video_encoder = video;
     runtime.record_audio_encoders = audio;
+    runtime.record_encoder_config = multi_track.then(|| encoders.clone());
     runtime.last_record_path = Some(path.to_path_buf());
     Ok(())
 }
