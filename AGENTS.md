@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Application version: `0.5.0-pre3` (`package.json`, `src-tauri/tauri.conf.json`,
+- Application version: `0.5.0` (`package.json`, `src-tauri/tauri.conf.json`,
   and the four Rust manifests are in sync).
 - Migration branch: `feature/gpui-rewrite`.
 - `revo-lib` is pinned to the revision
