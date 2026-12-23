@@ -20,7 +20,7 @@ pub fn install() {
 fn describe(panic: &str, backtrace: &str) -> String {
     let mut report = format!(
         "RevoStream engine {} ({} {})\nthread: {}\n\n{}\n\n{}\n\nRecent log:\n",
-        env!("CARGO_PKG_VERSION"),
+        env!("REVO_BUILD_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
         std::thread::current().name().unwrap_or("unnamed"),

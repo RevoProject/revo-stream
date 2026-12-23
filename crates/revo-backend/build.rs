@@ -1,4 +1,7 @@
+include!("../revo-core/build_version.rs");
+
 fn main() {
+    emit_build_version();
     println!("cargo:rerun-if-env-changed=REVO_OBS_LIB_DIR");
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
 

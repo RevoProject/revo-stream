@@ -131,6 +131,10 @@ are absent from the final architecture.
   several places is one libobs source (`AddExistingSource`). Collections with
   `"format": 2` hold the typed JSON of libobs under `settings`; older ones hold
   flattened text and are only read.
+- The version the program shows comes from `crates/revo-core/build_version.rs`:
+  the tag of a clean commit (`v0.5.0`, `build-...`), else `dev-YYYYMMDD-HHMM`
+  (UTC). The release workflow sets `REVO_BUILD_VERSION`. A release tag must match
+  the Cargo version, which package file names and metadata keep using.
 - libobs starts `obs-ffmpeg-mux` from the directory of `revo-engine`. The engine
   links it there when it is missing, and the Linux packages ship the link.
 

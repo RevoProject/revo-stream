@@ -1104,7 +1104,7 @@ impl Workspace {
         let header = cx.new(|_| HeaderBar {
             state: HeaderBarState {
                 demo_mode: !use_obs_backend,
-                version: format!("v{}", env!("CARGO_PKG_VERSION")),
+                version: env!("REVO_BUILD_VERSION").into(),
                 ..HeaderBarState::default()
             },
             theme,

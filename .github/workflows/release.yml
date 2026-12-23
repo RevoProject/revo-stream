@@ -23,12 +23,51 @@ env:
 # bundler, no frontend toolchain: every package family carries the same staged
 # runtime layout described by scripts/linux/package-gpui.sh.
 jobs:
+  # Decides once what this build is called, so that the program, its packages
+  # and the release agree: the tag, the tag a dev release is about to get, or
+  # the time of a build that is not published.
+  version:
+    name: Build version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Choose the version
+        id: version
+        env:
+          PUBLISH_DEV: ${{ inputs.publish_dev_release }}
+        run: |
+          set -euo pipefail
+          NOW="$(date -u +%Y%m%d-%H%M)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_EVENT_NAME" = push ]; then
+            VERSION="$GITHUB_REF_NAME"
+            CARGO="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/revo-gpui/Cargo.toml | head -n 1)"
+            if [ "${VERSION#v}" != "$CARGO" ]; then
+              echo "::error::Tag $VERSION does not match version $CARGO in the manifests."
+              exit 1
+            fi
+          elif [ "$PUBLISH_DEV" = true ]; then
+            VERSION="build-$NOW"
+            if [ -n "$(git ls-remote --tags origin "refs/tags/$VERSION")" ]; then
+              echo "::error::Tag $VERSION already exists. Run again in a minute."
+              exit 1
+            fi
+          else
+            VERSION="dev-$NOW"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Build version: $VERSION"
+
   linux:
     name: "Linux x64 (GPUI: AppImage, DEB, RPM, portable)"
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    needs: [version]
     env:
       APPIMAGE_EXTRACT_AND_RUN: "1"
+      REVO_BUILD_VERSION: ${{ needs.version.outputs.version }}
     defaults:
       run:
         shell: bash
@@ -72,6 +111,9 @@ jobs:
     name: "Windows x64 (GPUI: portable ZIP, NSIS, MSI)"
     runs-on: windows-2022
     timeout-minutes: 120
+    needs: [version]
+    env:
+      REVO_BUILD_VERSION: ${{ needs.version.outputs.version }}
     defaults:
       run:
         shell: pwsh
@@ -139,7 +181,9 @@ jobs:
     name: "macOS ${{ matrix.arch }} (GPUI: DMG)"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
+    needs: [version]
     env:
+      REVO_BUILD_VERSION: ${{ needs.version.outputs.version }}
       MACOSX_DEPLOYMENT_TARGET: "12.0"
       REVO_TARGET: ${{ matrix.target }}
       REVO_ARCH: ${{ matrix.arch }}
@@ -409,7 +453,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    needs: [linux, windows, macos]
+    needs: [version, linux, windows, macos]
     steps:
       - name: Checkout full history
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -443,9 +487,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="build-$(date -u +%Y%m%d-%H%M)"
+          TAG="${{ needs.version.outputs.version }}"
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
-            echo "::error::Tag ${TAG} already exists in history — refusing to overwrite. Re-run in the next minute for a fresh tag."
+            echo "::error::Tag ${TAG} already exists in history — refusing to overwrite. Start a new run for a fresh tag."
             exit 1
           fi
           REMOTE_TAG_SHA="$(git ls-remote --tags origin "refs/tags/${TAG}" | cut -f1 || true)"
