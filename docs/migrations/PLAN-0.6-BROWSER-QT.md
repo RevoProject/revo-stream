@@ -37,6 +37,9 @@ Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
   własnego i awaryjnego przez FFmpeg; teraz i one zapisują wszystkie. `[K]`
 - **Globalne skróty na Wayland** przez portal `GlobalShortcuts`. System pyta o zgodę i może przydzielić
   inne klawisze. Sprawdzone na atrapie portalu `[T]`; do sprawdzenia na prawdziwym KDE i GNOME.
+- **Dzielenie nagrania na pliki** co podany czas, po osiągnięciu rozmiaru albo skrótem. Nowy plik zaczyna
+  się od klatki kluczowej, więc może być nieco dłuższy lub większy niż limit. `[T]`
+- **Rozdziały** dodawane skrótem; tylko MP4 i MOV, bo w MKV libobs ich nie zapisuje. `[T]`
 
 Do zrobienia:
 - **OBS 32.1.2 → 33.0.x** we wszystkich paczkach (etap 0 niżej), razem z kolejnymi funkcjami z 0.6.x
@@ -50,7 +53,6 @@ Jeśli zakres okaże się za duży, pierwsze odpadają doki.
 ### 0.6.x
 - projektor pełnoekranowy i multiview
 - automatyczny bitrate przy słabym łączu, opóźnienie transmisji
-- dzielenie nagrania na pliki i rozdziały
 - powiadomienie o nowej wersji, kreator pierwszej konfiguracji
 
 ### 0.7
