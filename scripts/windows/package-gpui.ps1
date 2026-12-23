@@ -62,8 +62,7 @@ if (Test-Path "crates\revo-gpui\assets\app-icon\icon.ico") {
 RevoStream (native GPUI build) $Version
 
 revo-gpui.exe    UI process (GPUI renderer, no libobs in this process; mock backend by default)
-revo-engine.exe  libobs runtime, spawned automatically by the UI - located at
-                 revo-root\core\lib\revo-engine.exe in this package
+revo-engine.exe  libobs runtime, spawned automatically by the UI
 revo-root\       OBS runtime: core\lib, core\bin, core\share, data
 launch.cmd       REQUIRED entry point. It puts revo-root\core\lib on PATH so the
                  engine's import of obs.dll resolves, exports REVO_ROOT and
@@ -77,7 +76,7 @@ IMPORTANT
   Environment variables (set by launch.cmd, can be overridden):
     REVO_ROOT        relocate the runtime (default: <app>\revo-root)
     REVO_ENGINE_BIN  path to revo-engine.exe
-                     (default: <app>\revo-root\core\lib\revo-engine.exe)
+                     (default: <app>\revo-engine.exe)
     REVO_ENGINE_SOCK attach to an already running engine instead of spawning it
                      (endpoint string, e.g. tcp:127.0.0.1:5599)
     REVO_ENGINE_TOKEN shared secret (32+ characters) for that engine
@@ -99,8 +98,7 @@ IMPORTANT
 setlocal
 set "APPDIR=%~dp0"
 set "REVO_ROOT=%APPDIR%revo-root"
-rem revo-engine.exe lives inside the runtime directory in this package (not next to the UI).
-if not defined REVO_ENGINE_BIN set "REVO_ENGINE_BIN=%APPDIR%revo-root\core\lib\revo-engine.exe"
+if not defined REVO_ENGINE_BIN set "REVO_ENGINE_BIN=%APPDIR%revo-engine.exe"
 if not defined REVO_DATA_DIR set "REVO_DATA_DIR=%LOCALAPPDATA%\com.klubuntuprojects.revo"
 set "PATH=%APPDIR%revo-root\core\lib;%PATH%"
 if not exist "%REVO_ENGINE_BIN%" echo [revo] WARNING: engine binary not found: "%REVO_ENGINE_BIN%" - OBS runtime will not start.
