@@ -530,14 +530,6 @@ pub fn source_editable_list_keys(
     keys
 }
 
-fn build_obs_string_array_from_json(json_str: &str) -> *mut revo_lib::obs::obs_data_array_t {
-    let entries: Vec<String> = match serde_json::from_str::<Vec<String>>(json_str) {
-        Ok(v) => v,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    build_obs_string_array(&entries)
-}
-
 pub fn parse_f32_param(
     params: &std::collections::HashMap<String, String>,
     key: &str,
@@ -777,6 +769,8 @@ pub fn apply_source_params(
     if settings.is_null() {
         return;
     }
+    // SAFETY: the settings are alive, which is the caller's part.
+    let params = &unsafe { without_flattened(settings, source_type, params, editable_list_keys) };
     unsafe {
         match source_type {
             "color_source" | "color_source_v2" => {
@@ -997,7 +991,7 @@ pub fn apply_source_params(
             "slideshow" => {
                 // Slideshow przechowuje liste plikow jako tablice obiektow {value:"/path"}.
                 if let Some(files_json) = params.get("files") {
-                    let arr = build_obs_string_array_from_json(files_json);
+                    let arr = build_obs_string_array(&parse_list_entries(files_json));
                     if !arr.is_null() {
                         let key = std::ffi::CString::new("files").unwrap();
                         revo_lib::obs::obs_data_set_array(settings, key.as_ptr(), arr);
@@ -1104,6 +1098,67 @@ pub fn apply_source_params(
     }
 }
 
+/// Leaves out nested settings that text cannot replace, and lists nobody
+/// changed: their entries may hold more than the text shows.
+unsafe fn without_flattened(
+    settings: *mut revo_lib::obs::obs_data,
+    source_type: &str,
+    params: &std::collections::HashMap<String, String>,
+    editable_list_keys: Option<&std::collections::HashSet<String>>,
+) -> std::collections::HashMap<String, String> {
+    let mut kept = params.clone();
+    kept.retain(|key, value| {
+        let Ok(key_c) = std::ffi::CString::new(key.as_str()) else {
+            return true;
+        };
+        let kind = setting_type(settings, &key_c);
+        if kind == Some(revo_lib::obs::obs_data_type_OBS_DATA_OBJECT) {
+            return false;
+        }
+        if kind != Some(revo_lib::obs::obs_data_type_OBS_DATA_ARRAY)
+            || (source_type == "slideshow" && key == "files")
+        {
+            return true;
+        }
+        if !editable_list_keys.is_some_and(|keys| keys.contains(key)) {
+            return false;
+        }
+        let list = revo_lib::obs::obs_data_get_array(settings, key_c.as_ptr());
+        let shown = obs_data_array_to_multiline(list);
+        revo_lib::obs::obs_data_array_release(list);
+        parse_list_entries(&shown) != parse_list_entries(value)
+    });
+    kept
+}
+
+/// Whether a param places the item in its scene. Those travel in the same map
+/// as the settings but are none.
+pub fn is_placement(key: &str) -> bool {
+    [
+        "pos_x",
+        "pos_y",
+        "scale_x",
+        "scale_y",
+        "rot",
+        "item_width",
+        "item_height",
+        "dims_ready",
+        "crop_left",
+        "crop_top",
+        "crop_right",
+        "crop_bottom",
+    ]
+    .contains(&key)
+}
+
+/// The params that are settings of the source.
+pub fn setting_params(
+    params: &std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    let settings = params.iter().filter(|(key, _)| !is_placement(key));
+    settings.map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
 /// Settings of the types above that need no special care.
 unsafe fn apply_remaining_params(
     settings: *mut revo_lib::obs::obs_data,
@@ -1123,23 +1178,8 @@ unsafe fn apply_remaining_params(
         _ => return,
     };
     for (key, value) in params {
-        // Placement and audio travel in the same map.
-        let elsewhere = [
-            "pos_x",
-            "pos_y",
-            "scale_x",
-            "scale_y",
-            "rot",
-            "item_width",
-            "item_height",
-            "dims_ready",
-            "volume",
-            "muted",
-        ];
-        if handled.contains(&key.as_str())
-            || elsewhere.contains(&key.as_str())
-            || key.starts_with("crop_")
-        {
+        // Audio travels in the same map.
+        if handled.contains(&key.as_str()) || ["volume", "muted"].contains(&key.as_str()) {
             continue;
         }
         let Ok(key_c) = std::ffi::CString::new(key.as_str()) else {
@@ -1174,13 +1214,20 @@ unsafe fn apply_remaining_params(
 
 /// Whether a setting is text, which may look like a number.
 unsafe fn is_text(settings: *mut revo_lib::obs::obs_data, key: &std::ffi::CStr) -> bool {
+    setting_type(settings, key) == Some(revo_lib::obs::obs_data_type_OBS_DATA_STRING)
+}
+
+unsafe fn setting_type(
+    settings: *mut revo_lib::obs::obs_data,
+    key: &std::ffi::CStr,
+) -> Option<revo_lib::obs::obs_data_type> {
     let mut item = revo_lib::obs::obs_data_item_byname(settings, key.as_ptr());
     if item.is_null() {
-        return false;
+        return None;
     }
     let kind = revo_lib::obs::obs_data_item_gettype(item);
     revo_lib::obs::obs_data_item_release(&mut item);
-    kind == revo_lib::obs::obs_data_type_OBS_DATA_STRING
+    Some(kind)
 }
 
 #[cfg(test)]
@@ -1238,6 +1285,36 @@ mod font_tests {
                 assert_eq!(read["font_style"], "Bold", "{kind}");
             }
         }
+    }
+
+    #[test]
+    fn editing_one_setting_keeps_the_nested_ones() {
+        use crate::utils::obs_data::ObsData;
+        let saved = serde_json::json!({
+            "look": {"face": {"size": 3}}, "steps": [{"at": 1, "to": 2}],
+            "playlist": [{"value": "/a", "hidden": true}, {"value": "/b"}], "speed": 1
+        });
+        let settings = ObsData::from_json(&saved.to_string()).unwrap();
+        let lists = std::collections::HashSet::from(["playlist".to_string()]);
+        let mut shown = HashMap::new();
+        extract_source_params(settings.as_ptr(), &mut shown);
+        shown.insert("speed".into(), "5".into());
+        shown.insert("look".into(), "flat".into());
+        apply_source_params(settings.as_ptr(), "some_plugin", &shown, Some(&lists));
+        let mut expected = saved;
+        expected["speed"] = 5.into();
+        assert_eq!(settings.to_value().unwrap(), expected);
+
+        shown.insert("playlist".into(), "/b".into());
+        apply_source_params(settings.as_ptr(), "some_plugin", &shown, Some(&lists));
+        expected["playlist"] = serde_json::json!([{"value": "/b"}]);
+        assert_eq!(settings.to_value().unwrap(), expected);
+    }
+
+    #[test]
+    fn placement_is_no_setting() {
+        let all = params(&[("pos_x", "1"), ("crop_left", "2"), ("crop_mode", "3")]);
+        assert_eq!(super::setting_params(&all), params(&[("crop_mode", "3")]));
     }
 
     #[test]

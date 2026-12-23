@@ -28,6 +28,21 @@ impl ObsData {
         Self::own(unsafe { obs::obs_data_create_from_json(json.as_ptr()) })
     }
 
+    /// The settings of a source or filter as OBS saves them: typed, nested and
+    /// without defaults.
+    ///
+    /// # Safety
+    /// `source` is alive.
+    pub unsafe fn saved_settings(source: *mut obs::obs_source_t) -> Result<Self, String> {
+        // Some plugins put their state into the settings only when asked.
+        obs::obs_source_save(source);
+        Self::own(obs::obs_source_get_settings(source))
+    }
+
+    pub fn to_value(&self) -> Result<serde_json::Value, String> {
+        serde_json::from_str(&self.to_json()?).map_err(|e| format!("unreadable obs data: {e}"))
+    }
+
     pub fn as_ptr(&self) -> *mut obs::obs_data_t {
         self.0
     }

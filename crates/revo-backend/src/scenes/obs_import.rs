@@ -109,13 +109,21 @@ fn for_this_system(mut source: Value) -> Value {
     }
     source["id"] = "text_ft2_source".into();
     source["versioned_id"] = "text_ft2_source_v2".into();
-    if let Some(settings) = source["settings"].as_object_mut() {
+    settings_for_this_system(WINDOWS_TEXT, &mut source["settings"]);
+    source
+}
+
+/// Settings of the Windows text source under the names its stand-in uses.
+pub(super) fn settings_for_this_system(id: &str, settings: &mut Value) {
+    if cfg!(windows) || !id.starts_with(WINDOWS_TEXT) {
+        return;
+    }
+    if let Some(settings) = settings.as_object_mut() {
         if let Some(color) = settings.remove("color") {
             settings.insert("color1".into(), color.clone());
             settings.insert("color2".into(), color);
         }
     }
-    source
 }
 
 /// Fills the runtime, whose scenes are gone already.

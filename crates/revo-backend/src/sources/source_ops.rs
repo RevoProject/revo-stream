@@ -1,5 +1,7 @@
 use revo_core::planner::{centered_position, fit_scale, stretch_scale};
 
+use crate::utils::obs_data::ObsData;
+
 const OBS_SOURCE_CAP_DISABLED: u32 = 1 << 10;
 
 fn should_expose_source_type(output_flags: u32, debug_build: bool) -> bool {
@@ -817,6 +819,16 @@ pub fn create_source_in_scene(
     runtime: &mut crate::ObsRuntime,
     create: &crate::SourceCreate,
 ) -> Result<String, String> {
+    create_source_with_settings(runtime, create, None)
+}
+
+/// With `saved`, the settings of a source as `ObsData::saved_settings` gave
+/// them, the params only place the source.
+pub fn create_source_with_settings(
+    runtime: &mut crate::ObsRuntime,
+    create: &crate::SourceCreate,
+    saved: Option<&serde_json::Value>,
+) -> Result<String, String> {
     fn input_type_exists(type_id: &str) -> bool {
         let mut idx: usize = 0;
         unsafe {
@@ -910,20 +922,25 @@ pub fn create_source_in_scene(
         if !input_type_exists("browser_source") {
             return Err("Browser snapshots unavailable: no registered browser backend".into());
         }
-        if let Some(url) = create.params.get("url") {
+        let url = match saved {
+            Some(saved) => saved["url"].as_str(),
+            None => create.params.get("url").map(String::as_str),
+        };
+        if let Some(url) = url {
             crate::sources::browser::validate_url(url)?;
         }
     }
+    let settings = match saved {
+        Some(saved) => ObsData::from_json(&saved.to_string())?,
+        None => ObsData::new()?,
+    };
+    let setting_params = match saved {
+        Some(_) => Default::default(),
+        None => crate::sources::helpers::setting_params(&create.params),
+    };
 
     unsafe {
-        let settings = revo_lib::obs::obs_data_create();
-        if settings.is_null() {
-            return Err(format!(
-                "failed to allocate settings for source '{}'",
-                requested_type
-            ));
-        }
-        crate::apply_source_params(settings, create_type.as_str(), &create.params, None);
+        crate::apply_source_params(settings.as_ptr(), &create_type, &setting_params, None);
 
         let source_id = std::ffi::CString::new(create_type.as_str())
             .map_err(|_| "source type invalid".to_string())?;
@@ -932,12 +949,9 @@ pub fn create_source_in_scene(
         let source = revo_lib::obs::obs_source_create(
             source_id.as_ptr(),
             source_name.as_ptr(),
-            settings,
+            settings.as_ptr(),
             std::ptr::null_mut(),
         );
-        if !settings.is_null() {
-            revo_lib::obs::obs_data_release(settings);
-        }
         if source.is_null() {
             return Err(format!("failed to create source '{}'", requested_type));
         }
@@ -950,8 +964,7 @@ pub fn create_source_in_scene(
         }
 
         let editable_list_keys = crate::source_editable_list_keys(source);
-        if create
-            .params
+        if setting_params
             .keys()
             .any(|key| editable_list_keys.contains(key))
         {
@@ -960,12 +973,17 @@ pub fn create_source_in_scene(
                 crate::apply_source_params(
                     live_settings,
                     create_type.as_str(),
-                    &create.params,
+                    &setting_params,
                     Some(&editable_list_keys),
                 );
                 revo_lib::obs::obs_source_update(source, live_settings);
                 revo_lib::obs::obs_data_release(live_settings);
             }
+        }
+
+        if saved.is_some() {
+            // The counterpart of the call in `saved_settings`.
+            revo_lib::obs::obs_source_load(source);
         }
 
         let item = revo_lib::obs::obs_scene_add(scene.scene, source);
@@ -1394,7 +1412,7 @@ pub fn update_source(
         crate::apply_source_params(
             settings,
             chosen_type,
-            &update.params,
+            &crate::sources::helpers::setting_params(&update.params),
             Some(&editable_list_keys),
         );
 

@@ -1,3 +1,5 @@
+use crate::utils::obs_data::{ObsData, ObsDataArray};
+
 pub fn reset_scenes(runtime: &mut crate::ObsRuntime) {
     let names: Vec<String> = runtime.scenes.keys().cloned().collect();
     for name in names {
@@ -97,19 +99,42 @@ unsafe extern "C" fn collect_source_filters_export_cb(
             .to_string()
     };
 
-    let mut params = std::collections::HashMap::new();
-    let settings = revo_lib::obs::obs_source_get_settings(child);
-    if !settings.is_null() {
-        crate::extract_source_params(settings, &mut params);
-        revo_lib::obs::obs_data_release(settings);
-    }
-
     out.push(serde_json::json!({
         "name": filter_name,
+        "id": filter_source_id,
         "kind": export_filter_kind_from_source_id(&filter_source_id),
         "enabled": revo_lib::obs::obs_source_enabled(child),
-        "params": params
+        "settings": saved_settings(child)
     }));
+}
+
+/// The number under "format" in a collection. From 2 on, "settings" are what
+/// libobs holds; before, they were flattened to text and nested ones were lost.
+const COLLECTION_FORMAT: u64 = 2;
+
+unsafe fn saved_settings(source: *mut revo_lib::obs::obs_source_t) -> serde_json::Value {
+    ObsData::saved_settings(source)
+        .and_then(|settings| settings.to_value())
+        .unwrap_or_else(|error| {
+            eprintln!("[scenes] settings not saved: {error}");
+            serde_json::json!({})
+        })
+}
+
+/// Settings of the first format, which are all text.
+fn text_params(settings: Option<&serde_json::Value>) -> std::collections::HashMap<String, String> {
+    let settings = settings.and_then(|v| v.as_object()).into_iter().flatten();
+    settings
+        .filter_map(|(key, value)| {
+            let text = match value {
+                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::Number(number) => number.to_string(),
+                serde_json::Value::Bool(flag) => flag.to_string(),
+                _ => return None,
+            };
+            Some((key.clone(), text))
+        })
+        .collect()
 }
 
 unsafe fn apply_imported_filters_to_source(
@@ -143,26 +168,19 @@ unsafe fn apply_imported_filters_to_source(
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let filter_source_ids = import_filter_source_ids(filter_kind);
+        // The type it was, if it is still there, before others of its kind.
+        let mut filter_source_ids = import_filter_source_ids(filter_kind);
+        if let Some(id) = filter_obj.get("id").and_then(|v| v.as_str()) {
+            filter_source_ids.retain(|known| *known != id);
+            filter_source_ids.insert(0, id);
+        }
         if filter_source_ids.is_empty() {
             continue;
         }
         let primary_filter_source_id = filter_source_ids[0];
 
-        let mut params = std::collections::HashMap::new();
-        if let Some(settings_obj) = filter_obj.get("params").and_then(|v| v.as_object()) {
-            for (k, v) in settings_obj {
-                if let Some(s) = v.as_str() {
-                    params.insert(k.clone(), s.to_string());
-                } else if let Some(i) = v.as_i64() {
-                    params.insert(k.clone(), i.to_string());
-                } else if let Some(f) = v.as_f64() {
-                    params.insert(k.clone(), f.to_string());
-                } else if let Some(b) = v.as_bool() {
-                    params.insert(k.clone(), b.to_string());
-                }
-            }
-        }
+        let saved = filter_obj.get("settings").filter(|v| v.is_object());
+        let params = text_params(filter_obj.get("params"));
 
         let Ok(filter_name_c) = std::ffi::CString::new(filter_name.as_str()) else {
             continue;
@@ -173,6 +191,10 @@ unsafe fn apply_imported_filters_to_source(
             let settings = revo_lib::obs::obs_source_get_settings(existing);
             if !settings.is_null() {
                 crate::apply_source_params(settings, primary_filter_source_id, &params, None);
+                let saved = saved.and_then(|v| ObsData::from_json(&v.to_string()).ok());
+                if let Some(saved) = saved {
+                    revo_lib::obs::obs_data_apply(settings, saved.as_ptr());
+                }
                 revo_lib::obs::obs_source_update(existing, settings);
                 revo_lib::obs::obs_data_release(settings);
             }
@@ -181,11 +203,16 @@ unsafe fn apply_imported_filters_to_source(
             continue;
         }
 
-        let settings = revo_lib::obs::obs_data_create();
-        if settings.is_null() {
+        let settings = match saved {
+            Some(saved) => ObsData::from_json(&saved.to_string()),
+            None => ObsData::new(),
+        };
+        let Ok(settings) = settings else {
             continue;
+        };
+        if saved.is_none() {
+            crate::apply_source_params(settings.as_ptr(), primary_filter_source_id, &params, None);
         }
-        crate::apply_source_params(settings, primary_filter_source_id, &params, None);
 
         let mut created_filter: *mut revo_lib::obs::obs_source_t = std::ptr::null_mut();
         for source_id in filter_source_ids {
@@ -199,20 +226,22 @@ unsafe fn apply_imported_filters_to_source(
             created_filter = revo_lib::obs::obs_source_create(
                 filter_id_c.as_ptr(),
                 filter_name_c.as_ptr(),
-                settings,
+                settings.as_ptr(),
                 std::ptr::null_mut(),
             );
             if !created_filter.is_null() {
                 break;
             }
         }
-        revo_lib::obs::obs_data_release(settings);
 
         if created_filter.is_null() {
             continue;
         }
 
         revo_lib::obs::obs_source_filter_add(source, created_filter);
+        if saved.is_some() {
+            revo_lib::obs::obs_source_load(created_filter);
+        }
         revo_lib::obs::obs_source_set_enabled(created_filter, enabled);
         revo_lib::obs::obs_source_release(created_filter);
     }
@@ -327,12 +356,6 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
                         .to_string_lossy()
                         .to_string()
                 };
-                let settings = revo_lib::obs::obs_source_get_settings(source);
-                let mut params = std::collections::HashMap::new();
-                crate::extract_source_params(settings, &mut params);
-                if !settings.is_null() {
-                    revo_lib::obs::obs_data_release(settings);
-                }
                 let mut filters_json: Vec<serde_json::Value> = Vec::new();
                 revo_lib::obs::obs_source_enum_filters(
                     source,
@@ -365,7 +388,7 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
                 sources_json.push(serde_json::json!({
                     "name": name,
                     "id": source_type,
-                    "settings": params,
+                    "settings": saved_settings(source),
                     "filters": filters_json,
                     "volume": revo_lib::obs::obs_source_get_volume(source),
                     "muted": revo_lib::obs::obs_source_muted(source),
@@ -396,6 +419,7 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
 
     let doc = serde_json::json!({
         "name": "RevoStream",
+        "format": COLLECTION_FORMAT,
         "current_scene": runtime.current_scene,
         "transition": {
             "kind": runtime.program_transition_kind,
@@ -444,7 +468,6 @@ pub fn export_scene_collection_obs(runtime: &crate::ObsRuntime) -> Result<String
         .or_else(|| scene_names.first().cloned())
         .unwrap_or_else(|| "Scene".to_string());
 
-    use crate::utils::obs_data::{ObsData, ObsDataArray};
     let order = ObsDataArray::new()?;
     for name in &scene_names {
         let scene = ObsData::new()?;
@@ -748,6 +771,7 @@ fn apply_collection(
         return Ok(loaded);
     }
 
+    let typed = doc["format"].as_u64().unwrap_or(1) >= COLLECTION_FORMAT;
     let mut first_scene_name: Option<String> = None;
     let mut created = 0;
     let mut skipped = Vec::new();
@@ -797,6 +821,14 @@ fn apply_collection(
                 .cloned()
                 .or_else(|| src.get("params").cloned())
                 .unwrap_or(serde_json::Value::Null);
+            let mut params = match typed {
+                true => Default::default(),
+                false => text_params(Some(&settings)),
+            };
+            let mut saved = settings.is_object().then_some(settings).filter(|_| typed);
+            if let Some(settings) = &mut saved {
+                super::obs_import::settings_for_this_system(&source_type, settings);
+            }
             let source_type = match source_type.as_str() {
                 "color_source" => "color_source_v2".to_string(),
                 "text_ft2_source" => "text_ft2_source_v2".to_string(),
@@ -806,21 +838,6 @@ fn apply_collection(
                 }
                 other => other.to_string(),
             };
-
-            let mut params = std::collections::HashMap::new();
-            if let serde_json::Value::Object(map) = settings {
-                for (k, v) in map {
-                    if let Some(s) = v.as_str() {
-                        params.insert(k, s.to_string());
-                    } else if let Some(n) = v.as_i64() {
-                        params.insert(k, n.to_string());
-                    } else if let Some(n) = v.as_f64() {
-                        params.insert(k, n.to_string());
-                    } else if let Some(b) = v.as_bool() {
-                        params.insert(k, b.to_string());
-                    }
-                }
-            }
 
             if let Some(pos) = src.get("pos") {
                 if let Some(x) = pos.get("x").and_then(|v| v.as_f64()) {
@@ -919,7 +936,11 @@ fn apply_collection(
                 params,
             };
             crate::set_current_scene_internal(runtime, scene_name.as_str())?;
-            match crate::create_source_in_scene(runtime, &create) {
+            match crate::sources::source_ops::create_source_with_settings(
+                runtime,
+                &create,
+                saved.as_ref(),
+            ) {
                 Ok(_) => {
                     created += 1;
                     loaded.insert(create.name.clone());
@@ -981,6 +1002,16 @@ fn apply_collection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_of_the_first_format_are_read_as_text() {
+        let old = serde_json::json!({"a": "x", "b": 2, "c": 1.5, "d": true, "e": {"f": 1}});
+        let read = text_params(Some(&old));
+        assert_eq!(read.len(), 4);
+        assert_eq!((&*read["a"], &*read["b"]), ("x", "2"));
+        assert_eq!((&*read["c"], &*read["d"]), ("1.5", "true"));
+        assert!(text_params(None).is_empty());
+    }
 
     #[test]
     fn broken_collections_are_refused_before_anything_changes() {
