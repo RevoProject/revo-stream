@@ -20,8 +20,13 @@ i jest planowane na 0.7.
 
 Braki względem OBS ustalone przez przeszukanie kodu na commicie `4d083cd` `[K]`, poprawione 23.12.
 
-### 0.6.0: nagrywanie i skróty
-Mała wersja, niezależna od OBS 33 i przeglądarki. Gałąź `feature/0.6-recording`.
+### 0.5.0: główne wydanie
+Wychodzi z `main`, z OBS 32.1.2 i bez funkcji z 0.6. Przed tagiem: paczka Windows działa, a macOS
+uruchamia się na 13 lub 14. Każda binarka w obu DMG z `build-20261223-0139` deklaruje minimum 12.0
+lub starsze `[T]`; samo uruchomienie na 13/14 trzeba sprawdzić na komputerze.
+
+### 0.6.0: nagrywanie, skróty i OBS 33
+Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
 - **Replay Buffer**: zapis ostatnich sekund przyciskiem, skrótem albo automatycznie przy transmisji.
   Używa enkoderów nagrania, jeśli ono trwa, więc obraz koduje się raz. `[T]`
 - **Nagranie odporne na awarię**: MP4 i MOV zapisuje Hybrid MP4/MOV z libobs, bez późniejszej
@@ -33,8 +38,11 @@ Mała wersja, niezależna od OBS 33 i przeglądarki. Gałąź `feature/0.6-recor
 - **Globalne skróty na Wayland** przez portal `GlobalShortcuts`. System pyta o zgodę i może przydzielić
   inne klawisze. Sprawdzone na atrapie portalu `[T]`; do sprawdzenia na prawdziwym KDE i GNOME.
 
+Do zrobienia:
+- **OBS 32.1.2 → 33.0.x** we wszystkich paczkach (etap 0 niżej), razem z kolejnymi funkcjami z 0.6.x
+
 ### 0.6.1: przeglądarka
-- OBS 33.0.x, źródła przeglądarki, doki przeglądarki (etapy 0-2 niżej)
+- źródła przeglądarki i doki przeglądarki (etapy 1-2 niżej), już na OBS 33 z 0.6.0
 - **Wirtualna kamera**: na każdym systemie wymaga innej instalacji, więc najpierw prototyp
 
 Jeśli zakres okaże się za duży, pierwsze odpadają doki.
