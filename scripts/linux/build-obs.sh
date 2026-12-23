@@ -7,26 +7,31 @@ set -euo pipefail
 OBS_SRC="$RUNNER_TEMP/obs-studio"
 OBS_BUILD="$RUNNER_TEMP/obs-build"
 OBS_INSTALL="$RUNNER_TEMP/obs-install"
-git clone --depth 1 --branch "$OBS_VERSION" --recursive \
-  https://github.com/obsproject/obs-studio.git "$OBS_SRC"
-# The tag must still be the commit we reviewed: tags can be moved.
-OBS_HEAD="$(git -C "$OBS_SRC" rev-parse HEAD)"
-if [ "$OBS_HEAD" != "${OBS_COMMIT:?OBS_COMMIT is required}" ]; then
-  echo "ERROR: OBS $OBS_VERSION is $OBS_HEAD, expected $OBS_COMMIT" >&2
-  exit 1
+# A workflow may have restored the finished build from its cache.
+if [ -f "$OBS_INSTALL/lib/libobs.so" ]; then
+  echo "Using the OBS build in $OBS_INSTALL"
+else
+  git clone --depth 1 --branch "$OBS_VERSION" --recursive \
+    https://github.com/obsproject/obs-studio.git "$OBS_SRC"
+  # The tag must still be the commit we reviewed: tags can be moved.
+  OBS_HEAD="$(git -C "$OBS_SRC" rev-parse HEAD)"
+  if [ "$OBS_HEAD" != "${OBS_COMMIT:?OBS_COMMIT is required}" ]; then
+    echo "ERROR: OBS $OBS_VERSION is $OBS_HEAD, expected $OBS_COMMIT" >&2
+    exit 1
+  fi
+  cmake -S "$OBS_SRC" -B "$OBS_BUILD" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$OBS_INSTALL" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
+    -DENABLE_RELOCATABLE=ON \
+    -DENABLE_FRONTEND=OFF -DENABLE_BROWSER=OFF -DENABLE_SCRIPTING=OFF \
+    -DENABLE_AJA=OFF -DENABLE_DECKLINK=OFF -DENABLE_VLC=OFF \
+    -DENABLE_VST=OFF -DENABLE_WEBRTC=OFF -DENABLE_WEBSOCKET=OFF \
+    -DENABLE_NVENC=OFF -DENABLE_QSV11=OFF
+  cmake --build "$OBS_BUILD" --parallel 2
+  cmake --install "$OBS_BUILD"
 fi
-cmake -S "$OBS_SRC" -B "$OBS_BUILD" -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX="$OBS_INSTALL" \
-  -DCMAKE_INSTALL_LIBDIR=lib \
-  -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
-  -DENABLE_RELOCATABLE=ON \
-  -DENABLE_FRONTEND=OFF -DENABLE_BROWSER=OFF -DENABLE_SCRIPTING=OFF \
-  -DENABLE_AJA=OFF -DENABLE_DECKLINK=OFF -DENABLE_VLC=OFF \
-  -DENABLE_VST=OFF -DENABLE_WEBRTC=OFF -DENABLE_WEBSOCKET=OFF \
-  -DENABLE_NVENC=OFF -DENABLE_QSV11=OFF
-cmake --build "$OBS_BUILD" --parallel 2
-cmake --install "$OBS_BUILD"
 test -f "$OBS_INSTALL/lib/libobs.so"
 {
   echo "LIBOBS_PATH=$OBS_INSTALL/lib"

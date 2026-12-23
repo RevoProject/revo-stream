@@ -22,6 +22,11 @@ env:
 # (crates/revo-gpui UI process + crates/revo-backend engine process). No Tauri
 # bundler, no frontend toolchain: every package family carries the same staged
 # runtime layout described by scripts/linux/package-gpui.sh.
+#
+# Runs started by hand reuse compiled dependencies. A release tag builds
+# everything from source, so what it signs does not depend on a cache. The
+# cache holds the libobs-rs sources as the platform scripts patched them, which
+# is why its key names those scripts.
 jobs:
   # Decides once what this build is called, so that the program, its packages
   # and the release agree: the tag, the tag a dev release is about to get, or
@@ -78,8 +83,24 @@ jobs:
         name: Setup Rust
         with:
           toolchain: "1.100.1"
+      - name: Restore compiled Rust dependencies
+        if: github.event_name == 'workflow_dispatch'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            crates/revo-gpui
+            crates/revo-backend
+          key: obs-${{ env.OBS_COMMIT }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Linux build and packaging dependencies
         run: bash scripts/linux/install-dependencies.sh
+      # The same key as in ci.yml, which usually has built this OBS already.
+      - name: Restore the OBS build
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/obs-install
+          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/linux/build-obs.sh', 'scripts/linux/install-dependencies.sh') }}
       - name: Build matching OBS runtime
         run: bash scripts/linux/build-obs.sh
       - name: Stage OBS libraries, plugins and helper dependencies
@@ -124,6 +145,15 @@ jobs:
         name: Setup Rust
         with:
           toolchain: "1.100.1"
+      - name: Restore compiled Rust dependencies
+        if: github.event_name == 'workflow_dispatch'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            crates/revo-gpui
+            crates/revo-backend
+          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/windows/patch-libobs-bootstrapper.ps1') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install packaging tools (NSIS, WiX)
         run: choco install nsis wixtoolset -y --no-progress
       - name: Prepare revo-root
@@ -245,6 +275,15 @@ jobs:
         with:
           toolchain: "1.100.1"
           targets: ${{ matrix.target }}
+      - name: Restore compiled Rust dependencies
+        if: github.event_name == 'workflow_dispatch'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            crates/revo-gpui
+            crates/revo-backend
+          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/macos/patch-libobs-*.py', 'scripts/macos/libobs_pins.py') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install host media dependency
         shell: bash
         run: |
