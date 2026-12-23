@@ -1,7 +1,5 @@
 use std::collections::HashMap;
-use std::time::Duration;
-#[cfg(feature = "obs-backend")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, prelude::*, px, rgb, size, svg, App, Application, AssetSource, Bounds, Context, Entity,
@@ -819,6 +817,8 @@ pub struct Workspace {
     shortcuts: Vec<crate::services::hotkeys::Binding>,
     /// Counts changes of `shortcuts`; an older watcher ends.
     hotkeys_watch: u64,
+    /// The last shortcut run, and whether it came from outside the window.
+    last_shortcut: Option<(&'static str, bool, Instant)>,
     /// Frames missed in a row, and whether the preview gave up because of them.
     #[cfg(feature = "obs-backend")]
     preview_misses: u32,
@@ -1320,6 +1320,7 @@ impl Workspace {
             toast_timer: None,
             shortcuts: Vec::new(),
             hotkeys_watch: 0,
+            last_shortcut: None,
             #[cfg(feature = "obs-backend")]
             preview_misses: 0,
             #[cfg(feature = "obs-backend")]
@@ -1692,15 +1693,33 @@ impl Workspace {
             return;
         }
         cx.spawn(async move |workspace, cx| {
+            // The previous watcher gives its combinations back first.
+            if watch > 1 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+            }
+            let current = workspace.update(cx, |workspace, _| workspace.hotkeys_watch == watch);
+            if !matches!(current, Ok(true)) {
+                return;
+            }
             let hotkeys = cx
                 .background_executor()
-                .spawn(async { crate::services::hotkeys::GlobalHotkeys::watch(bindings) })
+                .spawn(crate::services::hotkeys::GlobalHotkeys::watch(bindings))
                 .await;
             let hotkeys = match hotkeys {
                 Ok(hotkeys) => hotkeys,
                 // Not fatal: they still work inside the window.
                 Err(error) => {
                     eprintln!("[hotkeys] only inside the window: {error}");
+                    // Said when the user sets them, not at every start.
+                    if watch > 1 {
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            workspace.state.status =
+                                format!("Shortcuts work only inside the window: {error}");
+                            cx.notify();
+                        });
+                    }
                     return;
                 }
             };
@@ -1710,9 +1729,14 @@ impl Workspace {
                     .await;
                 let events = hotkeys.events();
                 let current = workspace.update(cx, |workspace, cx| {
-                    // GPUI delivers the keys pressed in our own windows.
-                    if cx.active_window().is_none() {
-                        for action in events {
+                    let active = cx.active_window().is_some();
+                    for action in events {
+                        // GPUI delivers the keys pressed in our own windows,
+                        // unless the desktop keeps them to itself.
+                        let ours = active
+                            && (!hotkeys.takes_keys()
+                                || workspace.state.active_modal == ActiveModal::Settings);
+                        if !ours && workspace.first_report(action, true) {
                             workspace.run_shortcut(action, cx);
                         }
                     }
@@ -1724,6 +1748,19 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Whether a shortcut is new. A desktop may report a key press that the
+    /// window receives as well.
+    fn first_report(&mut self, action: &'static str, outside: bool) -> bool {
+        const SAME_PRESS: Duration = Duration::from_millis(300);
+        let repeated = self.last_shortcut.is_some_and(|(last, from, at)| {
+            last == action && from != outside && at.elapsed() < SAME_PRESS
+        });
+        if !repeated {
+            self.last_shortcut = Some((action, outside, Instant::now()));
+        }
+        !repeated
     }
 
     /// A key pressed in one of our windows. Returns whether it was a shortcut.
@@ -1756,7 +1793,9 @@ impl Workspace {
             return false;
         };
         let action = *action;
-        self.run_shortcut(action, cx);
+        if self.first_report(action, false) {
+            self.run_shortcut(action, cx);
+        }
         true
     }
 
@@ -6467,6 +6506,7 @@ pub fn run_native_app() {
     }
     let inbox = instance::Inbox::listen();
     let opened = inbox.sender.clone();
+    crate::services::hotkeys::introduce();
     let application = Application::new().with_assets(crate::assets::EmbeddedAssets);
     application.on_open_urls(move |urls| {
         let _ = opened.send(urls.iter().map(|url| instance::from_url(url)).collect());

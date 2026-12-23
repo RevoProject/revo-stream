@@ -1,8 +1,12 @@
 //! Shortcuts from Settings > Shortcuts that work outside the window.
 //!
-//! X11 only. The keyboard state is read, as OBS does, instead of grabbing the
+//! On X11 the keyboard state is read, as OBS does, instead of grabbing the
 //! combinations, so other programs still receive them. Nothing is read while no
 //! shortcut is set. Keys pressed inside the application come from GPUI.
+//!
+//! Wayland shows no program the keys of another. There the desktop watches for
+//! the combinations and reports them through the GlobalShortcuts portal, once
+//! the user has agreed.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -16,49 +20,84 @@ pub type Binding = (&'static str, String);
 pub struct GlobalHotkeys {
     events: Receiver<&'static str>,
     stop: Arc<AtomicBool>,
+    takes_keys: bool,
+}
+
+/// Tells the portal which application this is; it wants to know before anything
+/// else is asked of it. Without a name, some desktops refuse shortcuts.
+pub fn introduce() {
+    #[cfg(target_os = "linux")]
+    if portal::on_wayland() {
+        portal::introduce();
+    }
 }
 
 impl GlobalHotkeys {
-    /// Connects to the X server, so background threads only.
-    pub fn watch(bindings: Vec<Binding>) -> Result<Self, String> {
-        let (sender, events) = channel::<&'static str>();
-        let stop = Arc::new(AtomicBool::new(false));
+    /// Starts watching. On Wayland this waits for the user's consent.
+    pub async fn watch(bindings: Vec<Binding>) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
         {
-            let mut keyboard = linux::Keyboard::connect()?;
-            let stopped = stop.clone();
-            std::thread::Builder::new()
-                .name("hotkeys".into())
-                .spawn(move || {
-                    let bindings = linux::resolve(&keyboard, &bindings);
-                    let mut held: Vec<&'static str> = Vec::new();
-                    while !stopped.load(Ordering::Acquire) {
-                        std::thread::sleep(std::time::Duration::from_millis(30));
-                        let Ok(keys) = keyboard.pressed() else {
-                            return;
-                        };
-                        for (action, combo) in &bindings {
-                            let down = combo.matches(&keys);
-                            let was = held.contains(action);
-                            if down && !was {
-                                held.push(action);
-                                if sender.send(*action).is_err() {
-                                    return;
-                                }
-                            } else if !down && was {
-                                held.retain(|held| held != action);
-                            }
-                        }
-                    }
-                })
-                .map_err(|error| error.to_string())?;
-            Ok(Self { events, stop })
+            if !portal::on_wayland() {
+                return Self::watch_keyboard(bindings);
+            }
+            let error = match portal::watch(&bindings).await {
+                Ok(hotkeys) => return Ok(hotkeys),
+                Err(error) => error,
+            };
+            // Xwayland still shows the keys pressed in the X11 programs.
+            eprintln!("[hotkeys] no global shortcuts from the desktop: {error}");
+            Self::watch_keyboard(bindings)
+                .map_err(|_| "this desktop offers no global shortcuts".into())
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (bindings, sender, events, stop);
-            Err("shortcuts work only inside the window on this platform".into())
+            let _ = bindings;
+            Err("this platform is not supported yet".into())
         }
+    }
+
+    /// Connects to the X server, so background threads only.
+    #[cfg(target_os = "linux")]
+    fn watch_keyboard(bindings: Vec<Binding>) -> Result<Self, String> {
+        let (sender, events) = channel::<&'static str>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut keyboard = linux::Keyboard::connect()?;
+        let stopped = stop.clone();
+        std::thread::Builder::new()
+            .name("hotkeys".into())
+            .spawn(move || {
+                let bindings = linux::resolve(&keyboard, &bindings);
+                let mut held: Vec<&'static str> = Vec::new();
+                while !stopped.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    let Ok(keys) = keyboard.pressed() else {
+                        return;
+                    };
+                    for (action, combo) in &bindings {
+                        let down = combo.matches(&keys);
+                        let was = held.contains(action);
+                        if down && !was {
+                            held.push(action);
+                            if sender.send(*action).is_err() {
+                                return;
+                            }
+                        } else if !down && was {
+                            held.retain(|held| held != action);
+                        }
+                    }
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            events,
+            stop,
+            takes_keys: false,
+        })
+    }
+
+    /// Whether the combinations may not reach our own windows either.
+    pub fn takes_keys(&self) -> bool {
+        self.takes_keys
     }
 
     pub fn events(&self) -> Vec<&'static str> {
@@ -69,6 +108,172 @@ impl GlobalHotkeys {
 impl Drop for GlobalHotkeys {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod portal {
+    use super::{channel, Arc, AtomicBool, Binding, GlobalHotkeys, Ordering};
+    use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
+    use smol::{future::FutureExt, stream::StreamExt};
+    use std::time::Duration;
+
+    /// Name of the desktop entry the packages install.
+    const APP_ID: &str = "com.klubuntuprojects.revo";
+
+    pub fn on_wayland() -> bool {
+        std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
+    }
+
+    pub fn introduce() {
+        let Ok(id) = ashpd::AppID::try_from(APP_ID) else {
+            return;
+        };
+        // Older portals have no such call, and a missing one must not hold up
+        // the start.
+        let register = async {
+            ashpd::register_host_app(id)
+                .await
+                .map_err(|e| e.to_string())
+        };
+        let timeout = async {
+            smol::Timer::after(Duration::from_millis(500)).await;
+            Err("the portal does not answer".to_string())
+        };
+        if let Err(error) = smol::block_on(register.or(timeout)) {
+            eprintln!("[hotkeys] not registered with the portal: {error}");
+        }
+    }
+
+    pub async fn watch(bindings: &[Binding]) -> Result<GlobalHotkeys, String> {
+        let shortcuts: Vec<NewShortcut> = bindings
+            .iter()
+            .map(|(action, combo)| {
+                NewShortcut::new(*action, label(action))
+                    .preferred_trigger(trigger(combo).as_deref())
+            })
+            .collect();
+        let text = |error: ashpd::Error| error.to_string();
+        let portal = GlobalShortcuts::new().await.map_err(text)?;
+        let session = portal.create_session().await.map_err(text)?;
+        // Before binding, so nothing pressed right after is missed.
+        let mut pressed = Box::pin(portal.receive_activated().await.map_err(text)?);
+        let bound = async {
+            let request = portal.bind_shortcuts(&session, &shortcuts, None).await?;
+            request.response()
+        };
+        if let Err(error) = bound.await {
+            let _ = session.close().await;
+            return Err(error.to_string());
+        }
+        let (sender, events) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let actions: Vec<&'static str> = bindings.iter().map(|(action, _)| *action).collect();
+        std::thread::Builder::new()
+            .name("hotkeys".into())
+            .spawn(move || {
+                smol::block_on(async move {
+                    while !stopped.load(Ordering::Acquire) {
+                        let next = async { Some(pressed.next().await) };
+                        let pause = async {
+                            smol::Timer::after(Duration::from_millis(100)).await;
+                            None
+                        };
+                        let event = match next.or(pause).await {
+                            None => continue,
+                            // The bus is gone.
+                            Some(None) => return,
+                            Some(Some(event)) => event,
+                        };
+                        let action = actions.iter().find(|a| **a == event.shortcut_id());
+                        if action.is_some_and(|action| sender.send(*action).is_err()) {
+                            break;
+                        }
+                    }
+                    let _ = session.close().await;
+                });
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(GlobalHotkeys {
+            events,
+            stop,
+            takes_keys: true,
+        })
+    }
+
+    fn label(action: &str) -> &'static str {
+        crate::components::modal::SHORTCUTS
+            .iter()
+            .find(|(_, key)| *key == action)
+            .map_or("RevoStream", |(label, _)| label)
+    }
+
+    /// A combination in the form of the XDG shortcuts specification.
+    fn trigger(combo: &str) -> Option<String> {
+        let (modifiers, key) = super::linux::split(combo)?;
+        let key = match key {
+            "Enter" => "Return",
+            "Esc" => "Escape",
+            "Backspace" => "BackSpace",
+            "PageUp" => "Page_Up",
+            "PageDown" => "Page_Down",
+            "Quote" => "apostrophe",
+            "BracketLeft" => "bracketleft",
+            "BracketRight" => "bracketright",
+            "Tab" | "Delete" | "Insert" | "Home" | "End" | "Up" | "Down" | "Left" | "Right" => key,
+            _ if key.len() > 1 && key.starts_with('F') => key,
+            // Letters and the remaining symbols have lower-case names.
+            _ => &key.to_ascii_lowercase(),
+        };
+        let mut trigger = String::new();
+        for modifier in modifiers {
+            trigger += match modifier {
+                "Ctrl" => "CTRL+",
+                "Alt" => "ALT+",
+                "Shift" => "SHIFT+",
+                "Super" => "LOGO+",
+                _ => return None,
+            };
+        }
+        Some(trigger + key)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn combinations_follow_the_xdg_specification() {
+            let trigger = |combo| trigger(combo).unwrap();
+            assert_eq!(trigger("Ctrl+Shift+F9"), "CTRL+SHIFT+F9");
+            assert_eq!(trigger("Super+R"), "LOGO+r");
+            assert_eq!(trigger("Alt+PageUp"), "ALT+Page_Up");
+            assert_eq!(trigger("Ctrl+Space"), "CTRL+space");
+            assert_eq!(trigger("Ctrl+BracketLeft"), "CTRL+bracketleft");
+            assert_eq!(label("shortcut_save_replay"), "Save replay");
+        }
+
+        /// Prints what arrives, for a session with a real or simulated portal.
+        #[test]
+        #[ignore = "needs a session bus with a GlobalShortcuts portal"]
+        fn the_portal_reports_a_shortcut() {
+            introduce();
+            let bindings = vec![("shortcut_save_replay", "Ctrl+Shift+F9".to_string())];
+            let hotkeys = smol::block_on(watch(&bindings)).unwrap();
+            for _ in 0..100 {
+                let events = hotkeys.events();
+                if !events.is_empty() {
+                    assert_eq!(events, ["shortcut_save_replay"]);
+                    drop(hotkeys);
+                    // Time to close the session.
+                    std::thread::sleep(Duration::from_millis(500));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("no shortcut arrived");
+        }
     }
 }
 
@@ -172,7 +377,7 @@ mod linux {
             .collect()
     }
 
-    fn split(combo: &str) -> Option<(Vec<&str>, &str)> {
+    pub fn split(combo: &str) -> Option<(Vec<&str>, &str)> {
         let mut parts: Vec<&str> = combo.split('+').collect();
         let key = parts.pop().filter(|key| !key.is_empty())?;
         Some((parts, key))

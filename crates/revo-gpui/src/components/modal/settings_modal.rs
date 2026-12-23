@@ -2304,8 +2304,9 @@ impl SettingsModal {
                             .text_color(self.theme.text_muted)
                             .text_size(crate::theme::text_px(10.))
                             .child(if cfg!(target_os = "linux") {
-                                "Choose a row to set its keys. On X11 they also work while \
-                                     RevoStream is in the background."
+                                "Choose a row to set its keys. They also work while RevoStream is \
+                                     in the background. On Wayland the desktop asks for \
+                                     permission first, and may keep keys of its own choice."
                             } else {
                                 "Choose a row to set its keys. They work while RevoStream \
                                      is in front."

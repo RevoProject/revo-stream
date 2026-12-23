@@ -827,7 +827,7 @@ fn shortcuts_run_what_they_are_bound_to(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn replay_shortcuts_follow_the_buffer(cx: &mut TestAppContext) {
+fn replay_shortcuts_follow_the_buffer_and_run_once_per_press(cx: &mut TestAppContext) {
     use revo_core::service::OutputState;
     let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));
     workspace.update(cx, |w, cx| {
@@ -842,6 +842,12 @@ fn replay_shortcuts_follow_the_buffer(cx: &mut TestAppContext) {
         assert!(w.shortcut_event("shortcut_start_replay", cx).is_none());
         w.run_shortcut("shortcut_save_replay", cx);
         assert_eq!(w.state.last_command, Some(BackendCommand::SaveReplay));
+
+        // The desktop and the window may both report one press.
+        assert!(w.first_report("shortcut_save_replay", true));
+        assert!(!w.first_report("shortcut_save_replay", false));
+        assert!(w.first_report("shortcut_save_replay", true));
+        assert!(w.first_report("shortcut_next_scene", false));
     });
 }
 
