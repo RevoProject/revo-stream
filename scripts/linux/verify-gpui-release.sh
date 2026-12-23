@@ -48,6 +48,10 @@ done
 if command -v dpkg-deb >/dev/null 2>&1; then
   echo "=== Checking DEB ==="
   dpkg-deb --info "${debs[0]}"
+  dpkg-deb --field "${debs[0]}" Depends | grep -Fq libvulkan1 || {
+    echo "ERROR: the DEB does not depend on libvulkan1"
+    exit 1
+  }
   contents="$(dpkg-deb --contents "${debs[0]}")"
   for path in \
     "./usr/lib/revo-stream/revo-gpui" \
@@ -61,7 +65,14 @@ fi
 
 if command -v rpm >/dev/null 2>&1; then
   echo "=== Checking RPM ==="
-  rpm -qp --requires "${rpms[0]}" 2>/dev/null || true
+  rpm_requires="$(rpm -qp --requires "${rpms[0]}" 2>/dev/null || true)"
+  printf '%s\n' "$rpm_requires"
+  # "libc.so.6(64bit)" looks right, but no package provides it.
+  if ! grep -Fxq "libvulkan.so.1()(64bit)" <<<"$rpm_requires" ||
+    grep -Eq '\.so[^( ]*\(64bit\)' <<<"$rpm_requires"; then
+    echo "ERROR: the RPM requires libraries under names no package provides"
+    exit 1
+  fi
   # One query, then match against the captured list: piping rpm into grep -q
   # would kill rpm with SIGPIPE and fail under pipefail.
   rpm_files="$(rpm -qplp "${rpms[0]}" 2>/dev/null || true)"

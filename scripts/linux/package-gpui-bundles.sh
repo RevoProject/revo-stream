@@ -92,7 +92,13 @@ mapfile -t ELF_FILES < <(
 test "${#ELF_FILES[@]}" -gt 0 || { echo "no ELF files found under $STAGED" >&2; exit 1; }
 
 STAGED_REAL="$(realpath "$STAGED")"
+# Only what our own files ask for. The libraries behind that are the business of
+# the distribution, which may well call them differently (libbz2).
+NEEDED="$(for elf in "${ELF_FILES[@]}"; do
+  readelf -d "$elf" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'
+done | sort -u)"
 HOST_LIBS=()
+HOST_SONAMES=()
 while IFS= read -r library; do
   # Record the canonical path: dpkg's file database knows /usr/lib/... and a
   # usr-merged /lib symlink would not resolve to any package.
@@ -100,10 +106,13 @@ while IFS= read -r library; do
   case "$resolved" in
     "$STAGED_REAL"/*) continue ;;          # bundled inside revo-root
   esac
+  grep -Fxq "$(basename "$library")" <<<"$NEEDED" || continue
   case "$(basename "$library")" in
     ld-linux*|linux-gate*|linux-vdso*) continue ;;
   esac
   HOST_LIBS+=("$resolved")
+  # The name the loader looks for, not the one of the versioned file behind it.
+  HOST_SONAMES+=("$(basename "$library")")
 done < <(
   for elf in "${ELF_FILES[@]}"; do
     LD_LIBRARY_PATH="$STAGED_REAL/revo-root/core/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
@@ -113,15 +122,17 @@ done < <(
 test "${#HOST_LIBS[@]}" -gt 0 || { echo "no host libraries resolved; the scan failed" >&2; exit 1; }
 printf '  %s\n' "${HOST_LIBS[@]}" | sed 's/^/  host lib: /' >&2
 
-# RPM can require bare sonames, which is exactly what the loader checks.
-RPM_REQUIRES=()
-for library in "${HOST_LIBS[@]}"; do
-  RPM_REQUIRES+=("$(basename "$library")(64bit)")
+# RPM can require bare sonames, which is exactly what the loader checks. The
+# empty parentheses stand for "any symbol version" and are part of the name.
+# Vulkan is loaded at run time, so no ELF file mentions it.
+RPM_REQUIRES=("libvulkan.so.1()(64bit)")
+for soname in "${HOST_SONAMES[@]}"; do
+  RPM_REQUIRES+=("$soname()(64bit)")
 done
 mapfile -t RPM_REQUIRES < <(printf '%s\n' "${RPM_REQUIRES[@]}" | sort -u)
 
 # DEB needs the owning package names.
-DEB_REQUIRES=()
+DEB_REQUIRES=(libvulkan1)
 if command -v dpkg >/dev/null 2>&1; then
   for library in "${HOST_LIBS[@]}"; do
     # dpkg -S prints several lines for split-usr file lists; the first field of
@@ -237,8 +248,11 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     echo "Priority: optional"
     echo "Maintainer: RevoProject <https://github.com/RevoProject>"
     if [ "${#DEB_REQUIRES[@]}" -gt 0 ]; then
-      printf 'Depends: %s\n' "$(IFS=', '; echo "${DEB_REQUIRES[*]}")"
+      depends="$(printf ', %s' "${DEB_REQUIRES[@]}")"
+      echo "Depends: ${depends:2}"
     fi
+    # A Vulkan driver, and the file dialogs.
+    echo "Recommends: mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal"
     echo "Description: $APP_NAME native GPUI application"
     echo " $DESCRIPTION"
   } > "$DEB_ROOT/DEBIAN/control"
@@ -274,8 +288,11 @@ Source0:        payload.tar.gz
 BuildArch:      $ARCH
 # The staged runtime carries its own private library closure, so rpm's automatic
 # generator would require sonames the package itself ships. Dependencies are
-# derived from the staged ELF closure above instead.
-AutoReq:        no
+# derived from the staged ELF closure above instead. For the same reason the
+# private libraries are not offered to other packages.
+AutoReqProv:    no
+Recommends:     mesa-vulkan-drivers
+Recommends:     xdg-desktop-portal
 $REQUIRES_BLOCK
 %description
 $DESCRIPTION
