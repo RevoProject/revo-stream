@@ -4336,6 +4336,36 @@ impl Workspace {
                     // so nothing is dropped while its own event is emitting.
                     this.route_event(ComponentEvent::EditSource(id), cx);
                 }
+                SourcePropertiesEvent::ReviseProperties {
+                    filter,
+                    draft,
+                    revision,
+                } => {
+                    let Some(modal) = this.source_properties_modal.clone() else {
+                        return;
+                    };
+                    let id = modal.read(cx).source_id.clone();
+                    let backend = this.backend.clone();
+                    cx.spawn(async move |_, cx| {
+                        let name = filter.as_ref().map(|(name, _)| name.clone());
+                        let settings = cx.background_executor().spawn(async move {
+                            use crate::services::{draft_source_settings, fetch_filter_settings};
+                            match filter {
+                                Some((name, kind)) => {
+                                    fetch_filter_settings(&backend, &id, &name, &kind, draft)
+                                }
+                                None => draft_source_settings(&backend, &id, draft),
+                            }
+                        });
+                        if let Some(settings) = settings.await {
+                            let specs = settings.source_properties;
+                            let _ = modal.update(cx, |modal, cx| {
+                                modal.properties_revised(revision, name.as_deref(), specs, cx)
+                            });
+                        }
+                    })
+                    .detach();
+                }
                 SourcePropertiesEvent::FetchFilterSettings { filter_name, kind } => {
                     // One background round trip for the expanded filter's
                     // typed settings; mock builds resolve to None and the
@@ -4357,6 +4387,7 @@ impl Workspace {
                                     &fetch_source,
                                     &fetch_name,
                                     &kind,
+                                    Default::default(),
                                 )
                             })
                             .await;

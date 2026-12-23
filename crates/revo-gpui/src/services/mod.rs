@@ -305,13 +305,22 @@ pub fn fetch_source_settings(
     backend: &AnyBackend,
     id: &str,
 ) -> Option<revo_core::models::SourceSettingsData> {
+    draft_source_settings(backend, id, Default::default())
+}
+
+/// The settings the source would have with these values, which it does not get.
+pub fn draft_source_settings(
+    backend: &AnyBackend,
+    id: &str,
+    draft: std::collections::HashMap<String, String>,
+) -> Option<revo_core::models::SourceSettingsData> {
     match backend {
         #[cfg(feature = "obs-backend")]
-        AnyBackend::Obs(service) => crate::services::obs::source_settings(service, id).ok(),
+        AnyBackend::Obs(service) => crate::services::obs::source_settings(service, id, draft).ok(),
         AnyBackend::Mock(service) => {
             let id = id.to_owned();
             service
-                .call(move |runtime| runtime.source_settings(&id))
+                .call(move |runtime| runtime.draft_settings(&id, &draft))
                 .ok()
                 .flatten()
         }
@@ -327,16 +336,17 @@ pub fn fetch_filter_settings(
     source_id: &str,
     filter_name: &str,
     kind: &str,
+    draft: std::collections::HashMap<String, String>,
 ) -> Option<revo_core::models::SourceSettingsData> {
     #[cfg(feature = "obs-backend")]
     if let AnyBackend::Obs(service) = backend {
-        return crate::services::obs::filter_settings(service, source_id, filter_name, kind)
+        return crate::services::obs::filter_settings(service, source_id, filter_name, kind, draft)
             .ok()
             .flatten();
     }
     #[cfg(not(feature = "obs-backend"))]
     {
-        let _ = (backend, source_id, filter_name, kind);
+        let _ = (backend, source_id, filter_name, kind, draft);
     }
     None
 }

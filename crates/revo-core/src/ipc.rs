@@ -21,6 +21,7 @@
 //! decoded again in the UI. [`is_preview_frame`] lets a reader tell the two
 //! frame kinds apart by peeking at the first four bytes.
 
+use std::collections::HashMap;
 use std::io;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -318,7 +319,13 @@ pub enum UiToEngine {
     /// specs from the libobs property API); answered with
     /// [`EngineToUi::SourceSettingsData`]. Powers the source editor and the
     /// undo history for settings edits.
-    SourceSettings { request_id: u64, id: String },
+    /// With a `draft` the properties are those the source would have with these
+    /// values, which are not applied.
+    SourceSettings {
+        request_id: u64,
+        id: String,
+        draft: HashMap<String, String>,
+    },
     /// Fetch one source's filter list; answered with
     /// [`EngineToUi::SourceFiltersData`].
     SourceFilters { request_id: u64, id: String },
@@ -349,6 +356,8 @@ pub enum UiToEngine {
         source_id: String,
         filter_name: String,
         kind: String,
+        /// As in [`Self::SourceSettings`].
+        draft: HashMap<String, String>,
     },
     /// Enumerate system font families (engine side `fc-list`); answered
     /// with [`EngineToUi::SystemFontsData`]. Powers the font pickers.
@@ -664,6 +673,7 @@ mod tests {
             request_id: 9,
             source_id: "title".into(),
             filter_name: "Color Correction 2".into(),
+            draft: HashMap::from([("gain".into(), "1".into())]),
             kind: "color_correction".into(),
         };
         let frame = encode_frame(&request).expect("filter settings request encodes");

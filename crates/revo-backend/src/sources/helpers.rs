@@ -292,6 +292,15 @@ pub fn collect_source_property_specs(
     props: *mut revo_lib::obs::obs_properties_t,
     out: &mut Vec<crate::SourcePropertySpec>,
 ) {
+    collect_property_specs(props, true, out);
+}
+
+/// `shown` is false inside a hidden group.
+fn collect_property_specs(
+    props: *mut revo_lib::obs::obs_properties_t,
+    shown: bool,
+    out: &mut Vec<crate::SourcePropertySpec>,
+) {
     if props.is_null() {
         return;
     }
@@ -304,7 +313,8 @@ pub fn collect_source_property_specs(
             if prop_type == revo_lib::obs::obs_property_type_OBS_PROPERTY_GROUP {
                 let group = revo_lib::obs::obs_property_group_content(prop);
                 if !group.is_null() {
-                    collect_source_property_specs(group, out);
+                    let shown = shown && revo_lib::obs::obs_property_visible(prop);
+                    collect_property_specs(group, shown, out);
                 }
             } else if prop_type != revo_lib::obs::obs_property_type_OBS_PROPERTY_BUTTON
                 && prop_type != revo_lib::obs::obs_property_type_OBS_PROPERTY_INVALID
@@ -437,6 +447,7 @@ pub fn collect_source_property_specs(
                         hint,
                         options,
                         range,
+                        visible: shown && revo_lib::obs::obs_property_visible(prop),
                     });
                 }
             }
@@ -446,6 +457,32 @@ pub fn collect_source_property_specs(
             }
         }
     }
+}
+
+/// The settings a source would have with these params, as a copy to release.
+///
+/// # Safety
+/// `source` and its `settings` must be alive.
+pub unsafe fn draft_settings(
+    source: *mut revo_lib::obs::obs_source_t,
+    settings: *mut revo_lib::obs::obs_data_t,
+    draft: &std::collections::HashMap<String, String>,
+) -> *mut revo_lib::obs::obs_data_t {
+    let id = revo_lib::obs::obs_source_get_id(source);
+    // Copying takes what is set, but not the defaults.
+    let mut copy = revo_lib::obs::obs_get_source_defaults(id);
+    if copy.is_null() {
+        copy = revo_lib::obs::obs_data_create();
+    }
+    revo_lib::obs::obs_data_apply(copy, settings);
+    let source_type = if id.is_null() {
+        String::new()
+    } else {
+        std::ffi::CStr::from_ptr(id).to_string_lossy().to_string()
+    };
+    let lists = source_editable_list_keys(source);
+    apply_source_params(copy, &source_type, &setting_params(draft), Some(&lists));
+    copy
 }
 
 pub fn refresh_source_properties_with_settings(

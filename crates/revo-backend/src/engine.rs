@@ -521,10 +521,15 @@ fn apply_request(
                 sources,
             })?;
         }
-        UiToEngine::SourceSettings { request_id, id } => {
-            let settings = crate::sources::source_ops::get_source_settings(&backend.runtime, id)
-                .ok()
-                .and_then(|value| serde_json::from_value(value).ok());
+        UiToEngine::SourceSettings {
+            request_id,
+            id,
+            draft,
+        } => {
+            let settings =
+                crate::sources::source_ops::get_source_settings(&backend.runtime, id, &draft)
+                    .ok()
+                    .and_then(|value| serde_json::from_value(value).ok());
             writer.send(&EngineToUi::SourceSettingsData {
                 request_id,
                 settings,
@@ -535,12 +540,14 @@ fn apply_request(
             source_id,
             filter_name,
             kind,
+            draft,
         } => {
             let settings = crate::sources::source_ops::get_filter_settings(
                 &backend.runtime,
                 source_id,
                 filter_name,
                 kind,
+                &draft,
             )
             .ok()
             .and_then(|value| serde_json::from_value(value).ok());

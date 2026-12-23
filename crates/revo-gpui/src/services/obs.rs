@@ -84,9 +84,10 @@ pub fn debug_log_history(
 pub fn source_settings(
     service: &BackendService<EngineClient>,
     id: &str,
+    draft: std::collections::HashMap<String, String>,
 ) -> Result<revo_core::models::SourceSettingsData, BackendError> {
     let id = id.to_owned();
-    service.call(move |client: &mut EngineClient| client.source_settings(&id))
+    service.call(move |client: &mut EngineClient| client.source_settings(&id, draft))
 }
 
 /// Clears the engine process's libobs debug-log registry over IPC.
@@ -107,6 +108,7 @@ pub fn filter_settings(
     source_id: &str,
     filter_name: &str,
     kind: &str,
+    draft: std::collections::HashMap<String, String>,
 ) -> Result<Option<revo_core::models::SourceSettingsData>, BackendError> {
     let (source_id, filter_name, kind) = (
         source_id.to_owned(),
@@ -114,7 +116,7 @@ pub fn filter_settings(
         kind.to_owned(),
     );
     service.call(move |client: &mut EngineClient| {
-        client.filter_settings(&source_id, &filter_name, &kind)
+        client.filter_settings(&source_id, &filter_name, &kind, draft)
     })
 }
 
