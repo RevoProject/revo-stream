@@ -213,24 +213,49 @@ if ($Candle -and -not $SkipMsi) {
     # per-machine target sidesteps that class of errors and is the normal scope
     # for an MSI; per-user NSIS stays as the no-elevation option.
     $Product = Join-Path $BundleDir "product.wxs"
+    $AppIcon = (Resolve-Path "crates\revo-gpui\assets\app-icon\icon.ico").Path
     @"
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="RevoStream" Language="1033" Version="$WixVersion"
            Manufacturer="RevoProject" UpgradeCode="6f0b4a1c-9f4d-4b17-9d3e-7c1c5a90b1aa">
     <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine" Platform="x64"/>
-    <MajorUpgrade DowngradeErrorMessage="A newer version of RevoStream is already installed."/>
+    <!-- Builds of one version differ only in their build date, which Windows
+         Installer does not see. Without AllowSameVersionUpgrades they install
+         side by side, and removing one deletes the files of the other. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of RevoStream is already installed."/>
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+    <Icon Id="RevoStream.ico" SourceFile="$AppIcon"/>
+    <Property Id="ARPPRODUCTICON" Value="RevoStream.ico"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
         <Directory Id="INSTALLFOLDER" Name="RevoStream"/>
       </Directory>
+      <!-- A per-machine install puts these in the Start Menu and on the desktop
+           of all users. ICE38 and ICE43 require a registry value under HKCU as
+           the KeyPath, so the shortcuts are components of their own, apart from
+           the files. They start launch.cmd: revo-gpui.exe alone runs mock data. -->
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenuShortcut" Guid="c10fe6ec-df6a-4e13-9ca9-8a5a5d6f3b41">
+          <Shortcut Id="StartMenuShortcut" Name="RevoStream" Target="[INSTALLFOLDER]launch.cmd"
+                    WorkingDirectory="INSTALLFOLDER" Icon="RevoStream.ico" IconIndex="0"/>
+          <RegistryValue Root="HKCU" Key="Software\RevoProject\RevoStream" Name="StartMenuShortcut"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+      <Directory Id="DesktopFolder">
+        <Component Id="DesktopShortcut" Guid="2f0d6c0e-5a0b-4c86-b0c7-64e5d1a7f9d2">
+          <Shortcut Id="DesktopShortcut" Name="RevoStream" Target="[INSTALLFOLDER]launch.cmd"
+                    WorkingDirectory="INSTALLFOLDER" Icon="RevoStream.ico" IconIndex="0"/>
+          <RegistryValue Root="HKCU" Key="Software\RevoProject\RevoStream" Name="DesktopShortcut"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
     </Directory>
-    <!-- No Start Menu shortcut here: a shortcut lives in a per-user profile and
-         Windows Installer ICE38/43/57 reject it in a per-machine component
-         (per-user data with a per-machine KeyPath). The NSIS setup and the
-         portable ZIP deliver the launch experience; the MSI installs the tree. -->
     <Feature Id="MainFeature" Title="RevoStream" Level="1">
       <ComponentGroupRef Id="Payload"/>
+      <ComponentRef Id="StartMenuShortcut"/>
+      <ComponentRef Id="DesktopShortcut"/>
     </Feature>
   </Product>
 </Wix>

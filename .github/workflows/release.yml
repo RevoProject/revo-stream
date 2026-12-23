@@ -197,6 +197,8 @@ jobs:
         run: ./scripts/windows/verify-gpui-package.ps1
       - name: Smoke test the packaged engine
         run: ./scripts/windows/smoke-test-gpui.ps1
+      - name: Install the MSI and check its shortcuts
+        run: ./scripts/windows/test-msi-install.ps1
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

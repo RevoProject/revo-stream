@@ -188,6 +188,7 @@ For the CI bootstrap flow, `cargo obs-build build --out-dir target/release` plus
 ./scripts/windows/package-gpui.ps1          # portable ZIP, NSIS EXE, WiX MSI
 ./scripts/windows/verify-gpui-package.ps1   # structure + x64 PE checks
 ./scripts/windows/smoke-test-gpui.ps1       # packaged engine handshake
+./scripts/windows/test-msi-install.ps1      # MSI install, shortcuts, removal (elevated)
 ```
 
 Outputs land in `crates/revo-gpui/target/release/bundle/`:
