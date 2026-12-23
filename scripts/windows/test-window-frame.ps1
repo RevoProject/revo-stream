@@ -60,6 +60,25 @@ public static class Frame {
         GetGUIThreadInfo(GetWindowThreadProcessId(window, out owner), ref info);
         return "flags " + info.Flags + ", active " + (info.Active == window) + ", captured " + (info.Capture == window) + ", iconic " + IsIconic(window);
     }
+    // What Windows reports about windows: 3 in front, 8 and 9 mouse captured and
+    // released, 16 and 17 menu, 22 and 23 minimized and restored.
+    delegate void Report(IntPtr hook, uint what, IntPtr window, int item, int child, uint thread, uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, Report report, uint process, uint thread, uint flags);
+    [StructLayout(LayoutKind.Sequential)] struct Message { public IntPtr Window; public uint Id; public IntPtr W, L; public uint Time; public int X, Y; public int Private; }
+    [DllImport("user32.dll")] static extern int GetMessage(out Message message, IntPtr window, uint first, uint last);
+    static readonly StringBuilder seen = new StringBuilder();
+    static Report keep;
+    public static void Watch() {
+        var thread = new System.Threading.Thread(() => {
+            keep = (hook, what, window, item, child, source, time) => {
+                lock (seen) seen.Append(" " + what + "@" + time % 100000 + ":" + window.ToString("X"));
+            };
+            SetWinEventHook(3, 23, IntPtr.Zero, keep, 0, 0, 0);
+            Message message; while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) { }
+        });
+        thread.IsBackground = true; thread.Start();
+    }
+    public static string Seen() { lock (seen) { var text = seen.ToString(); seen.Clear(); return text; } }
     // Code of the part of the window at this point, -100 when it does not answer.
     public static int HitTest(IntPtr window, int x, int y) {
         IntPtr result;
@@ -94,7 +113,8 @@ function Test-Button([int]$Code, [string]$Name, [scriptblock]$Done) {
     if (-not $spots) { $script:failures += "the window has no $Name button"; return }
     $x = $spots[[int][Math]::Floor($spots.Count / 2)]
     $y = $rect.Top + 16
-    Write-Host "$Name, before: $([Frame]::State($window)), in front $([Frame]::GetForegroundWindow() -eq $window)"
+    Write-Host "$Name, before: window $($window.ToString('X')), $([Frame]::State($window)), in front $([Frame]::GetForegroundWindow() -eq $window)"
+    [void][Frame]::Seen()
     [void][Frame]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300
     [Frame]::Button($true); Start-Sleep -Milliseconds 150
     Write-Host "$Name, pressed: $([Frame]::State($window)), hit test $([Frame]::HitTest($window, $x, $y))"
@@ -107,6 +127,7 @@ function Test-Button([int]$Code, [string]$Name, [scriptblock]$Done) {
     while (-not (& $Done) -and $clock.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 50 }
     $worked = [bool](& $Done)
     Write-Host "$Name button at $x of $($rect.Left)-$($rect.Right): worked $worked, $($clock.ElapsedMilliseconds) ms late"
+    Write-Host "$Name, events:$([Frame]::Seen())"
     if (-not $worked) { $script:failures += "the $Name button does nothing" }
     [void][Frame]::ShowWindow($window, 9)
     Start-Sleep -Milliseconds 1000
@@ -118,6 +139,19 @@ if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
     Start-Sleep -Seconds 2
 }
 Write-Host "screen $([Frame]::GetSystemMetrics(0))x$([Frame]::GetSystemMetrics(1))"
+
+$failures = @()
+[Frame]::Watch()
+
+# Another program first: what fails there says nothing about RevoStream.
+$other = Start-Process notepad -PassThru
+Start-Sleep -Seconds 3
+$other.Refresh(); $window = $other.MainWindowHandle
+[void][Frame]::SetForegroundWindow($window); Start-Sleep -Milliseconds 500
+Test-Button 8 "minimize (Notepad)" { [Frame]::IsIconic($window) }
+Test-Button 9 "maximize (Notepad)" { [Frame]::IsZoomed($window) }
+Stop-Process -Id $other.Id
+if ($failures) { Write-Host "without RevoStream: $($failures -join '; ')" }
 
 $env:REVO_DATA_DIR = Join-Path $env:TEMP "revo-frame-$PID"
 $failures = @()
