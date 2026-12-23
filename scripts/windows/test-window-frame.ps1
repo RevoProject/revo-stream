@@ -1,6 +1,6 @@
 # Starts the packaged UI through launch.cmd and uses the window frame with the
-# mouse: moves the window by its title bar, resizes it by its right edge and
-# minimizes it. Needs a desktop session, and moves the real mouse pointer.
+# mouse: moves the window by its title bar, resizes it by its right edge,
+# minimizes and maximizes it. Needs a desktop session, and moves the real mouse pointer.
 param(
     [string]$Root = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 )
@@ -26,6 +26,9 @@ public static class Frame {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int which);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
@@ -73,6 +76,31 @@ function Invoke-Drag([int]$X, [int]$Y, [int]$DX, [int]$DY) {
     [Frame]::Button($false); Start-Sleep -Milliseconds 700
 }
 
+# Windows says itself where a button is: 8 is minimize, 9 is maximize.
+function Test-Button([int]$Code, [string]$Name, [scriptblock]$Done) {
+    $rect = Get-Rect
+    $spots = @(for ($x = $rect.Right - 10; $x -gt $rect.Right - 260; $x -= 4) {
+        if ([Frame]::HitTest($window, $x, $rect.Top + 16) -eq $Code) { $x }
+    })
+    if (-not $spots) { $script:failures += "the window has no $Name button"; return }
+    $x = $spots[[int][Math]::Floor($spots.Count / 2)]
+    Invoke-Drag $x ($rect.Top + 16) 0 0
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (& $Done) -and $clock.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 50 }
+    $worked = [bool](& $Done)
+    Write-Host "$Name button at $x of $($rect.Left)-$($rect.Right): worked $worked, $($clock.ElapsedMilliseconds) ms late"
+    if (-not $worked) { $script:failures += "the $Name button does nothing" }
+    [void][Frame]::ShowWindow($window, 9)
+    Start-Sleep -Milliseconds 1000
+}
+
+# The window is at least 1080 wide; runners start with a smaller screen.
+if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
+    Set-DisplayResolution -Width 1920 -Height 1080 -Force
+    Start-Sleep -Seconds 2
+}
+Write-Host "screen $([Frame]::GetSystemMetrics(0))x$([Frame]::GetSystemMetrics(1))"
+
 $env:REVO_DATA_DIR = Join-Path $env:TEMP "revo-frame-$PID"
 $failures = @()
 try {
@@ -89,11 +117,7 @@ try {
     # The engine is up by then and sends previews.
     Start-Sleep -Seconds 8
 
-    # The runner's screen can be narrower than the window: keep the right part,
-    # with the buttons, on it.
-    $rect = Get-Rect
-    $width = $rect.Right - $rect.Left
-    [void][Frame]::SetWindowPos($window, [IntPtr]::Zero, 850 - $width, 60, 0, 0, 5)
+    [void][Frame]::SetWindowPos($window, [IntPtr]::Zero, 100, 60, 0, 0, 5)
     [void][Frame]::SetForegroundWindow($window)
     Start-Sleep -Milliseconds 700
     $rect = Get-Rect
@@ -115,17 +139,8 @@ try {
     Write-Host "after dragging the right edge: $(Format-Rect $resized)"
     if ($resized.Right -le $moved.Right) { $failures += "the right edge does not resize the window" }
 
-    # Windows says itself where the button is.
-    $button = $null
-    for ($x = $resized.Right - 10; $x -gt $resized.Right - 260 -and -not $button; $x -= 6) {
-        if ([Frame]::HitTest($window, $x, $resized.Top + 16) -eq 8) { $button = $x - 12 }
-    }
-    if ($button) {
-        Invoke-Drag $button ($resized.Top + 16) 0 0
-        if (-not [Frame]::IsIconic($window)) { $failures += "the minimize button does nothing" }
-    } else {
-        $failures += "the window has no minimize button"
-    }
+    Test-Button 8 "minimize" { [Frame]::IsIconic($window) }
+    Test-Button 9 "maximize" { [Frame]::IsZoomed($window) }
 } finally {
     Get-Process revo-gpui, revo-engine -ErrorAction SilentlyContinue | Stop-Process -Force
 }
