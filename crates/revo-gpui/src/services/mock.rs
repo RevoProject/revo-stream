@@ -136,7 +136,6 @@ impl Default for MockBackendRuntime {
 impl BackendRuntime for MockBackendRuntime {
     fn execute(&mut self, command: BackendCommand) -> Result<(), BackendError> {
         match command {
-            BackendCommand::Undo | BackendCommand::Redo => {}
             BackendCommand::SaveSettings { settings } => {
                 self.snapshot.settings = Some(settings);
             }

@@ -682,10 +682,6 @@ impl ObsBackendRuntime {
             return Err("OBS is not running. Start it first.".into());
         }
         match command {
-            // Undo/redo history has no libobs backing yet; the Tauri adapter
-            // treats both commands the same way (recorded + no-op pending the
-            // command-journal migration).
-            BackendCommand::Undo | BackendCommand::Redo => Ok("history not migrated yet".into()),
             BackendCommand::SaveSettings { settings } => {
                 let message = crate::settings::core::settings_save(settings)?;
                 self.settings = crate::settings::core::settings_get().ok();

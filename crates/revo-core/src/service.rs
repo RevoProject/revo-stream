@@ -22,8 +22,6 @@ pub enum MoveDirection {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BackendCommand {
-    Undo,
-    Redo,
     SetStudioMode(bool),
     SetRealtimeRefresh(bool),
     /// Re-read the live Settings catalogs (encoders/devices) from libobs and
@@ -1087,9 +1085,9 @@ mod tests {
             blocked_once: false,
         })
         .unwrap();
-        service.try_dispatch(BackendCommand::Undo).unwrap();
+        service.try_dispatch(BackendCommand::StopObs).unwrap();
         entered_rx.recv().unwrap();
-        service.try_dispatch(BackendCommand::Redo).unwrap();
+        service.try_dispatch(BackendCommand::StopObs).unwrap();
         assert_eq!(
             service.try_dispatch(BackendCommand::StartObs),
             Err(BackendError::QueueFull)
@@ -1106,7 +1104,7 @@ mod tests {
         second_handle.shutdown().unwrap();
         assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
         assert_eq!(
-            service.try_dispatch(BackendCommand::Undo),
+            service.try_dispatch(BackendCommand::StopObs),
             Err(BackendError::Disconnected)
         );
     }

@@ -466,8 +466,8 @@ impl WorkspaceState {
                 };
                 return None;
             }
-            ComponentEvent::Undo => BackendCommand::Undo,
-            ComponentEvent::Redo => BackendCommand::Redo,
+            // The workspace replays its own history before it comes to this.
+            ComponentEvent::Undo | ComponentEvent::Redo => return None,
             ComponentEvent::SetStudioMode(enabled) => BackendCommand::SetStudioMode(enabled),
             ComponentEvent::SetRealtimeRefresh(enabled) => {
                 BackendCommand::SetRealtimeRefresh(enabled)
@@ -3277,8 +3277,7 @@ impl Workspace {
             // Sizes of text and media are only known some time after loading.
             self.refresh_snapshot(cx);
         }
-        // Undo/redo never reach the backend stubs; they replay the
-        // workspace-side history log instead (Svelte parity).
+        // Undo/redo replay the workspace-side history log (Svelte parity).
         match &event {
             ComponentEvent::Undo => {
                 if let Some((label, commands)) = self.state.history.undo() {
