@@ -229,6 +229,7 @@ fn transform_commands(items: Vec<PlannerApplyItem>) -> Vec<BackendCommand> {
             width: item.width,
             height: item.height,
             rotation: item.rotation,
+            crop: Some(item.crop),
         })
         .collect()
 }
@@ -4208,6 +4209,7 @@ impl Workspace {
                                 width: previous.width,
                                 height: previous.height,
                                 rotation: previous.rotation,
+                                crop: None,
                             }],
                             redo: vec![BackendCommand::SetSourceTransform {
                                 id: id.clone(),
@@ -4216,6 +4218,7 @@ impl Workspace {
                                 width,
                                 height,
                                 rotation,
+                                crop: None,
                             }],
                         });
                     }
@@ -4228,6 +4231,7 @@ impl Workspace {
                             width,
                             height,
                             rotation,
+                            crop: None,
                         }],
                         cx,
                     );
@@ -4250,6 +4254,7 @@ impl Workspace {
                                 width: previous[2],
                                 height: previous[3],
                                 rotation: previous[4],
+                                crop: None,
                             }],
                             redo: vec![BackendCommand::SetSourceTransform {
                                 id: id.clone(),
@@ -4258,6 +4263,7 @@ impl Workspace {
                                 width: transform[2],
                                 height: transform[3],
                                 rotation: transform[4],
+                                crop: None,
                             }],
                         });
                     }
@@ -4306,6 +4312,7 @@ impl Workspace {
                             width,
                             height,
                             rotation,
+                            crop: None,
                         });
                     }
                     this.dispatch(commands, cx);

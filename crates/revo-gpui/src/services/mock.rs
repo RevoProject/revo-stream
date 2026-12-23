@@ -445,7 +445,15 @@ impl BackendRuntime for MockBackendRuntime {
                 width,
                 height,
                 rotation,
+                crop,
             } => {
+                let before = self
+                    .snapshot
+                    .source_transforms
+                    .iter()
+                    .find(|source| source.id == id)
+                    .cloned()
+                    .unwrap_or_default();
                 let placed = PlacedSource {
                     id,
                     x,
@@ -453,7 +461,8 @@ impl BackendRuntime for MockBackendRuntime {
                     width,
                     height,
                     rotation,
-                    ..Default::default()
+                    crop: crop.unwrap_or(before.crop),
+                    ..before
                 };
                 if let Some(entry) = self
                     .snapshot

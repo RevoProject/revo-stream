@@ -137,6 +137,8 @@ pub enum BackendCommand {
         width: i32,
         height: i32,
         rotation: i32,
+        /// `None` leaves it as it is.
+        crop: Option<crate::planner::Crop>,
     },
     SaveSettings {
         settings: crate::models::AppSettings,
@@ -193,9 +195,9 @@ pub struct PlacedSource {
     /// Size of the source itself, before scaling.
     #[serde(default)]
     pub base: (i32, i32),
-    /// How much of `width` and `height` cropping hides.
+    /// `width` and `height` include what this hides.
     #[serde(default)]
-    pub cropped: (i32, i32),
+    pub crop: crate::planner::Crop,
     /// Which point of the item `x` and `y` are, in halves of its size: (0, 0)
     /// is its top-left corner, (1, 1) its center.
     #[serde(default)]

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use revo_core::models::{PluginProfile, PluginProfileState};
+use revo_core::planner::Crop;
 use revo_core::service::{
     BackendCommand, BackendError, BackendRuntime, BackendSnapshot, MoveDirection, PlacedSource,
     SourceSnapshotItem, StereoLevel,
@@ -932,7 +933,14 @@ impl ObsBackendRuntime {
                 width,
                 height,
                 rotation,
-            } => apply_transform_command(self, &id, x, y, width, height, rotation),
+                crop,
+            } => {
+                apply_transform_command(self, &id, x, y, width, height, rotation)?;
+                match crop {
+                    Some(crop) => apply_crop(self, id, crop),
+                    None => Ok(format!("transform applied to {id}")),
+                }
+            }
             BackendCommand::SetPluginProfile {
                 profile_name,
                 modules,
@@ -1291,12 +1299,15 @@ fn get_i32(json: &serde_json::Value, key: &str) -> i32 {
         .unwrap_or(0)
 }
 
-fn cropped_size(value: &serde_json::Value, scale: &str, start: &str, end: &str) -> i32 {
-    let scale = value[scale]
-        .as_str()
-        .and_then(|raw| raw.parse::<f64>().ok())
-        .unwrap_or(1.0);
-    (f64::from(get_i32(value, start) + get_i32(value, end)) * scale).round() as i32
+fn apply_crop(backend: &ObsBackendRuntime, id: String, crop: Crop) -> Result<String, String> {
+    let params = [
+        ("crop_left", crop.left),
+        ("crop_top", crop.top),
+        ("crop_right", crop.right),
+        ("crop_bottom", crop.bottom),
+    ];
+    let params = params.map(|(key, value)| (key.to_string(), value.max(0).to_string()));
+    source_ops::apply_sceneitem_transform(&backend.runtime, id, params.into())
 }
 
 fn transform_value_to_placed_sources(json: &serde_json::Value) -> Result<Vec<PlacedSource>, ()> {
@@ -1320,10 +1331,12 @@ fn transform_value_to_placed_sources(json: &serde_json::Value) -> Result<Vec<Pla
             rotation,
             base: (get_i32(value, "base_width"), get_i32(value, "base_height")),
             anchor: (get_i32(value, "anchor_x"), get_i32(value, "anchor_y")),
-            cropped: (
-                cropped_size(value, "scale_x", "crop_left", "crop_right"),
-                cropped_size(value, "scale_y", "crop_top", "crop_bottom"),
-            ),
+            crop: Crop {
+                left: get_i32(value, "crop_left"),
+                top: get_i32(value, "crop_top"),
+                right: get_i32(value, "crop_right"),
+                bottom: get_i32(value, "crop_bottom"),
+            },
         });
     }
     Ok(out)
@@ -1409,7 +1422,11 @@ mod tests {
                 height: 180,
                 rotation: 0,
                 base: (640, 0),
-                cropped: (30, 0),
+                crop: Crop {
+                    left: 40,
+                    right: 20,
+                    ..Crop::default()
+                },
                 anchor: (1, 0),
             }]
         );

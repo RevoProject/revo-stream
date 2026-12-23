@@ -436,6 +436,7 @@ fn planner_apply_routes_one_transform_command_per_source() {
             width: 640,
             height: 480,
             rotation: 0,
+            crop: Default::default(),
         }],
         previous: Vec::new(),
     });
@@ -448,6 +449,7 @@ fn planner_apply_routes_one_transform_command_per_source() {
             width: 640,
             height: 480,
             rotation: 0,
+            crop: Some(Default::default()),
         }]
     );
     assert_eq!(state.last_command, commands.last().cloned());

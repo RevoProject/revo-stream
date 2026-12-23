@@ -10,7 +10,7 @@ fn snapshot() -> BackendSnapshot {
         visible: true,
         audio_capable: false,
     };
-    let placed = |id: &str, x, width, cropped| PlacedSource {
+    let placed = |id: &str, x, width, left| PlacedSource {
         id: id.into(),
         x,
         y: 100,
@@ -18,7 +18,10 @@ fn snapshot() -> BackendSnapshot {
         height: 200,
         rotation: 0,
         base: (800, 400),
-        cropped,
+        crop: Crop {
+            left,
+            ..Crop::default()
+        },
         anchor: (0, 0),
     };
     let mut settings = revo_core::settings::default_settings();
@@ -27,10 +30,7 @@ fn snapshot() -> BackendSnapshot {
     BackendSnapshot {
         selected_scene: Some("Scene".into()),
         source_items: vec![item("back"), item("front"), item("unsized")],
-        source_transforms: vec![
-            placed("back", 100, 400, (0, 0)),
-            placed("front", 300, 400, (100, 0)),
-        ],
+        source_transforms: vec![placed("back", 100, 400, 0), placed("front", 300, 400, 200)],
         locked_sources: Vec::new(),
         settings: Some(settings),
         ..BackendSnapshot::default()
@@ -110,7 +110,7 @@ fn dragging_moves_snaps_and_is_one_undo_step(cx: &mut TestAppContext) {
         let x = rect(planner, "back").x;
         assert!((x - 4.).abs() < 1., "{x}");
         let before = planner.undo.len();
-        planner.begin_drag(at(100., 500.), false);
+        planner.begin_drag(at(100., 500.), false, false);
         planner.drag_to((100.5, 500.5), view.scale, false, false);
         assert!(!planner.end_drag());
         assert_eq!(planner.undo.len(), before);
@@ -123,7 +123,7 @@ fn handles_resize_and_rotate_and_escape_aborts(cx: &mut TestAppContext) {
     planner.update(cx, |planner, _| {
         let view = planner.view().unwrap();
         let corner = rect(planner, "back").handle_position((1, 1));
-        planner.begin_drag(view.to_screen(corner), false);
+        planner.begin_drag(view.to_screen(corner), false, false);
         assert_eq!(planner.drag.unwrap().grab, Grab::Resize((1, 1)));
         planner.drag_to((corner.0 + 200., corner.1), view.scale, true, false);
         assert!(planner.end_drag());
@@ -132,7 +132,7 @@ fn handles_resize_and_rotate_and_escape_aborts(cx: &mut TestAppContext) {
         assert!((resized.width - 600.).abs() < 2.);
 
         let knob = view.rotate_handle(&resized);
-        planner.begin_drag(view.to_screen(knob), false);
+        planner.begin_drag(view.to_screen(knob), false, false);
         assert_eq!(planner.drag.unwrap().grab, Grab::Rotate);
         let center = resized.center();
         planner.drag_to((center.0 + 300., center.1 + 6.), view.scale, false, false);
@@ -221,7 +221,7 @@ fn locked_sources_stay_where_they_are(cx: &mut TestAppContext) {
         assert!(!planner.arrange(Arrange::Fit));
         assert!(!planner.step(None, 1., 0.));
         let view = planner.view().unwrap();
-        planner.begin_drag(view.to_screen((200., 200.)), false);
+        planner.begin_drag(view.to_screen((200., 200.)), false, false);
         assert!(planner.drag.is_none());
     });
 }
@@ -349,5 +349,76 @@ fn a_late_snapshot_does_not_replace_the_original(cx: &mut TestAppContext) {
         planner.sync(&late);
         assert_eq!(rect(planner, "back").x, 100.);
         assert_eq!(planner.restore_items()[0].x, 100);
+    });
+}
+
+#[gpui::test]
+fn alt_on_a_handle_crops_and_is_one_undo_step(cx: &mut TestAppContext) {
+    let (planner, cx) = open(cx);
+    let view = planner.update(cx, |planner, _| planner.view().expect("laid out"));
+    let none = gpui::Modifiers::default();
+    let alt = gpui::Modifiers { alt: true, ..none };
+    let left = MouseButton::Left;
+    // 400×200 on the canvas is half of the source's size.
+    let side = view.to_screen((500., 200.));
+    let to = view.to_screen((433., 215.));
+    cx.simulate_mouse_down(side, left, alt);
+    cx.simulate_mouse_move(
+        to,
+        Some(left),
+        gpui::Modifiers {
+            control: true,
+            ..alt
+        },
+    );
+    planner.update(cx, |planner, _| assert!(planner.crops()));
+    cx.simulate_mouse_up(to, left, none);
+    planner.update(cx, |planner, _| {
+        let source = planner.source("back").unwrap();
+        let crop = source.crop;
+        assert!((crop.right - 134).abs() <= 2, "{crop:?}");
+        assert_eq!((crop.left, crop.top, crop.bottom), (0, 0, 0));
+        assert_eq!((source.rect.x, source.rect.height), (100., 200.));
+        assert!((source.uncropped().width - 400.).abs() < 0.01);
+        let PlannerEvent::Apply { items, previous } = planner.apply() else {
+            panic!("apply");
+        };
+        // The scale stays, only the crop changes.
+        assert_eq!(
+            (items[0].x, items[0].width, items[0].crop),
+            (100, 400, crop)
+        );
+        assert_eq!(previous[0].crop, Crop::default());
+        assert!(planner.undo() && !planner.undo());
+        assert_eq!(planner.changed_count(), 0);
+        assert!(planner.redo());
+        assert!(planner.arrange(Arrange::Uncrop));
+        assert_eq!(planner.changed_count(), 0);
+        // Aborting brings back both.
+        planner.cropping = true;
+        planner.begin_drag(side, false, false);
+        planner.drag_to((400., 200.), view.scale, true, false);
+        assert_ne!(planner.source("back").unwrap().crop, Crop::default());
+        planner.abort_drag();
+        assert_eq!(planner.changed_count(), 0);
+    });
+}
+
+#[gpui::test]
+fn crops_can_be_typed_and_survive_snapshots(cx: &mut TestAppContext) {
+    let (planner, cx) = open(cx);
+    planner.update(cx, |planner, _| {
+        assert!(planner.set_field(Field::CropLeft, 80.));
+        let edited = rect(planner, "back");
+        assert_eq!((edited.x, edited.width), (140., 360.));
+        assert_eq!(planner.field_value(Field::CropLeft), Some(80.));
+        planner.sync(&snapshot());
+        assert_eq!(planner.source("back").unwrap().crop.left, 80);
+        planner.set_field(Field::CropTop, -5.);
+        assert_eq!(planner.field_value(Field::CropTop), Some(0.));
+        planner.set_field(Field::CropBottom, 5000.);
+        assert!(rect(planner, "back").height >= 1.);
+        planner.arrange(Arrange::Reset);
+        assert_eq!(planner.changed_count(), 0);
     });
 }
