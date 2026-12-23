@@ -56,6 +56,15 @@ struct Plan {
     recording: RecordingConfig,
 }
 
+/// Mixers FFmpeg records, one bit each. A URL and FLV carry a single track.
+fn mixers(custom: &CustomOutput, encoders: &EncoderConfig) -> usize {
+    if custom.is_url || custom.container == "flv" {
+        return 1;
+    }
+    let tracks = encoders.tracks.iter();
+    tracks.fold(0, |mask, track| mask | 1 << track.mixer)
+}
+
 /// Records through FFmpeg's own encoders.
 fn start_custom(
     runtime: &mut crate::ObsRuntime,
@@ -78,7 +87,7 @@ fn start_custom(
     // SAFETY: the output was just created and is owned here; the monitor is
     // dropped before the output on failure.
     unsafe {
-        revo_lib::obs::obs_output_set_mixers(output, 1);
+        revo_lib::obs::obs_output_set_mixers(output, mixers(custom, &plan.encoders));
         revo_lib::obs::obs_output_set_media(
             output,
             revo_lib::obs::obs_get_video(),
@@ -136,7 +145,16 @@ fn start_recording_to(
 ) -> Result<(), String> {
     check_free_space(path)?;
     let preference = runtime.video_encoder_preference;
-    let error = match try_start(runtime, path, plan, &plan.encoders, preference) {
+    // Options for FFmpeg's muxer only mean something to that muxer.
+    let crash_safe = super::encoders::crash_safe_output(path)
+        .filter(|_| plan.recording.muxer_settings.is_none());
+    if crash_safe.is_some() {
+        match try_start(runtime, path, plan, &plan.encoders, preference, crash_safe) {
+            Ok(()) => return Ok(()),
+            Err(error) => eprintln!("[record] crash-safe file not possible: {error}"),
+        }
+    }
+    let error = match try_start(runtime, path, plan, &plan.encoders, preference, None) {
         Ok(()) => return Ok(()),
         Err(error) => error,
     };
@@ -146,7 +164,7 @@ fn start_recording_to(
         ..plan.encoders.clone()
     };
     let preference = crate::VideoEncoderPreference::Software;
-    if try_start(runtime, path, plan, &software, preference).is_ok() {
+    if try_start(runtime, path, plan, &software, preference, None).is_ok() {
         return Ok(());
     }
     // The muxer cannot run at all. Better a recording without the chosen encoder
@@ -176,10 +194,11 @@ fn try_start(
     plan: &Plan,
     encoders: &EncoderConfig,
     preference: crate::VideoEncoderPreference,
+    crash_safe: Option<&str>,
 ) -> Result<(), String> {
     use revo_lib::obs::*;
     let output =
-        super::encoders::create_muxer_output_with_path(path.to_string_lossy().as_ref(), true);
+        super::encoders::create_muxer_output_with_path(path.to_string_lossy().as_ref(), crash_safe);
     if output.is_null() {
         return Err("failed to create recording output".to_string());
     }
@@ -316,5 +335,29 @@ pub fn stop_recording(runtime: &mut crate::ObsRuntime) -> Result<String, String>
         Ok(format!("Recording stopped: {}", path.to_string_lossy()))
     } else {
         Ok("Recording stopped".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffmpeg_records_every_track_a_file_can_hold() {
+        let settings = revo_core::models::AppSettings {
+            ui_profile: Some(serde_json::json!({
+                "record_custom_output": "true",
+                "audio_channel_3_name": "Mic",
+            })),
+            ..revo_core::settings::default_settings()
+        };
+        let encoders = EncoderConfig::recording(&settings);
+        let mut custom = RecordingConfig::from_settings(&settings).custom.unwrap();
+        assert_eq!(mixers(&custom, &encoders), 0b101);
+        custom.is_url = true;
+        assert_eq!(mixers(&custom, &encoders), 1);
+        custom.is_url = false;
+        custom.container = "flv".into();
+        assert_eq!(mixers(&custom, &encoders), 1);
     }
 }

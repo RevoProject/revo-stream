@@ -345,14 +345,32 @@ mod nvenc_tests {
     }
 }
 
+/// Output of libobs that writes MP4 and MOV so that a crash leaves a playable
+/// file. FFmpeg's muxer writes the index last, and without it nothing plays.
+pub fn crash_safe_output(path: &std::path::Path) -> Option<&'static str> {
+    let id = crash_safe_output_id(path)?;
+    output_id_available(id).then_some(id)
+}
+
+fn crash_safe_output_id(path: &std::path::Path) -> Option<&'static str> {
+    match recording_format(path).ok()? {
+        "mp4" => Some("mp4_output"),
+        "mov" => Some("mov_output"),
+        _ => None,
+    }
+}
+
 pub fn create_muxer_output_with_path(
     output_path: &str,
-    prefer_ffmpeg_muxer: bool,
+    crash_safe: Option<&str>,
 ) -> *mut revo_lib::obs::obs_output {
     unsafe {
         let name = std::ffi::CString::new("revo_record").unwrap();
 
-        if prefer_ffmpeg_muxer {
+        if let Some(id) = crash_safe {
+            return create_output_with_id(id, output_path, true, &name);
+        }
+        {
             let out_muxer = create_output_with_id("ffmpeg_muxer", output_path, true, &name);
             if !out_muxer.is_null() {
                 return out_muxer;
@@ -536,7 +554,7 @@ pub fn create_custom_output(
 
 /// Whether a module registered this output type. `obs_output_create` cannot be
 /// asked: it returns an unusable placeholder for unknown types.
-fn output_id_available(id: &str) -> bool {
+pub fn output_id_available(id: &str) -> bool {
     let mut index = 0;
     let mut current: *const std::os::raw::c_char = std::ptr::null();
     // SAFETY: libobs fills `current` with a string it owns while returning true.
@@ -676,4 +694,9 @@ fn the_container_follows_the_file_extension() {
     assert_eq!(format("a.MKV"), Ok("matroska"));
     assert_eq!(format("a.ts"), Ok("mpegts"));
     assert!(format("a.webm").is_err());
+    let safe = |name: &str| crash_safe_output_id(std::path::Path::new(name));
+    assert_eq!(safe("a.MP4"), Some("mp4_output"));
+    assert_eq!(safe("a.mov"), Some("mov_output"));
+    // These survive a crash as they are.
+    assert_eq!(safe("a.mkv"), None);
 }
