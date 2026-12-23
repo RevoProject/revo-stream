@@ -151,6 +151,8 @@ $other.Refresh(); $window = $other.MainWindowHandle
 Test-Button 8 "minimize (Notepad)" { [Frame]::IsIconic($window) }
 Test-Button 9 "maximize (Notepad)" { [Frame]::IsZoomed($window) }
 Stop-Process -Id $other.Id
+# Runners do not minimize any window with the mouse.
+$minimizes = -not ($failures -match "minimize")
 if ($failures) { Write-Host "without RevoStream: $($failures -join '; ')" }
 
 $env:REVO_DATA_DIR = Join-Path $env:TEMP "revo-frame-$PID"
@@ -181,9 +183,10 @@ try {
         Write-Host "$($spot[0]): hit test $([Frame]::HitTest($window, $spot[1], $spot[2])) (2 title, 11 right edge), topmost there $($top -eq $window)"
     }
 
-    Test-Button 8 "minimize" { [Frame]::IsIconic($window) }
+    if ($minimizes) { Test-Button 8 "minimize" { [Frame]::IsIconic($window) } }
     [void][Frame]::PostMessage($window, 0x112, [IntPtr]0xF020, [IntPtr]::Zero); Start-Sleep -Milliseconds 700
     Write-Host "minimize command: $([Frame]::State($window))"
+    if (-not [Frame]::IsIconic($window)) { $failures += "the window cannot be minimized" }
     [void][Frame]::ShowWindow($window, 9); Start-Sleep -Milliseconds 1000
 
     Invoke-Drag $titleX $titleY 60 40
@@ -196,8 +199,8 @@ try {
     Write-Host "after dragging the right edge: $(Format-Rect $resized)"
     if ($resized.Right -le $moved.Right) { $failures += "the right edge does not resize the window" }
 
-    Test-Button 8 "minimize" { [Frame]::IsIconic($window) }
-    Test-Button 8 "minimize" { [Frame]::IsIconic($window) }
+    if ($minimizes) { Test-Button 8 "minimize" { [Frame]::IsIconic($window) } }
+    if ($minimizes) { Test-Button 8 "minimize" { [Frame]::IsIconic($window) } }
     Test-Button 9 "maximize" { [Frame]::IsZoomed($window) }
 } finally {
     Get-Process revo-gpui, revo-engine -ErrorAction SilentlyContinue | Stop-Process -Force
