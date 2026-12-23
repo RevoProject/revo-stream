@@ -51,6 +51,15 @@ public static class Frame {
         }, IntPtr.Zero);
         return found;
     }
+    [StructLayout(LayoutKind.Sequential)] struct Info { public int Size, Flags; public IntPtr Active, Focus, Capture, Menu, Move, Caret; public Rect CaretRect; }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref Info info);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    // What the thread of the window is busy with: 2 moving or sizing, 4 in a menu.
+    public static string State(IntPtr window) {
+        uint owner; var info = new Info(); info.Size = Marshal.SizeOf(info);
+        GetGUIThreadInfo(GetWindowThreadProcessId(window, out owner), ref info);
+        return "flags " + info.Flags + ", active " + (info.Active == window) + ", captured " + (info.Capture == window) + ", iconic " + IsIconic(window);
+    }
     // Code of the part of the window at this point, -100 when it does not answer.
     public static int HitTest(IntPtr window, int x, int y) {
         IntPtr result;
@@ -84,7 +93,16 @@ function Test-Button([int]$Code, [string]$Name, [scriptblock]$Done) {
     })
     if (-not $spots) { $script:failures += "the window has no $Name button"; return }
     $x = $spots[[int][Math]::Floor($spots.Count / 2)]
-    Invoke-Drag $x ($rect.Top + 16) 0 0
+    $y = $rect.Top + 16
+    Write-Host "$Name, before: $([Frame]::State($window)), in front $([Frame]::GetForegroundWindow() -eq $window)"
+    [void][Frame]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300
+    [Frame]::Button($true); Start-Sleep -Milliseconds 150
+    Write-Host "$Name, pressed: $([Frame]::State($window)), hit test $([Frame]::HitTest($window, $x, $y))"
+    [Frame]::Button($false)
+    foreach ($wait in 20, 100, 300) {
+        Start-Sleep -Milliseconds $wait
+        Write-Host "$Name, released: $([Frame]::State($window))"
+    }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while (-not (& $Done) -and $clock.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 50 }
     $worked = [bool](& $Done)
@@ -129,6 +147,11 @@ try {
         Write-Host "$($spot[0]): hit test $([Frame]::HitTest($window, $spot[1], $spot[2])) (2 title, 11 right edge), topmost there $($top -eq $window)"
     }
 
+    Test-Button 8 "minimize" { [Frame]::IsIconic($window) }
+    [void][Frame]::PostMessage($window, 0x112, [IntPtr]0xF020, [IntPtr]::Zero); Start-Sleep -Milliseconds 700
+    Write-Host "minimize command: $([Frame]::State($window))"
+    [void][Frame]::ShowWindow($window, 9); Start-Sleep -Milliseconds 1000
+
     Invoke-Drag $titleX $titleY 60 40
     $moved = Get-Rect
     Write-Host "after dragging the title bar: $(Format-Rect $moved)"
@@ -139,6 +162,7 @@ try {
     Write-Host "after dragging the right edge: $(Format-Rect $resized)"
     if ($resized.Right -le $moved.Right) { $failures += "the right edge does not resize the window" }
 
+    Test-Button 8 "minimize" { [Frame]::IsIconic($window) }
     Test-Button 8 "minimize" { [Frame]::IsIconic($window) }
     Test-Button 9 "maximize" { [Frame]::IsZoomed($window) }
 } finally {
