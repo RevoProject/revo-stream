@@ -740,7 +740,7 @@ impl ObsBackendRuntime {
                 recording::stop_recording(&mut self.runtime)
             }
             BackendCommand::SetRecordingPaused(paused) => {
-                recording::set_paused(&self.runtime, paused)
+                recording::set_paused(&mut self.runtime, paused)
             }
             BackendCommand::SetSourcesVisible {
                 visible,

@@ -261,10 +261,24 @@ fn try_start(
     Ok(())
 }
 
-pub fn set_paused(runtime: &crate::ObsRuntime, paused: bool) -> Result<String, String> {
+/// Shortest pause libobs survives. One that ends within the block of sound it
+/// began in never ends for the audio encoders, and the output hangs.
+const MIN_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Waits until a pause that has just begun may end.
+pub fn settle_pause(runtime: &crate::ObsRuntime) {
+    if let Some(since) = runtime.record_paused_at {
+        std::thread::sleep(MIN_PAUSE.saturating_sub(since.elapsed()));
+    }
+}
+
+pub fn set_paused(runtime: &mut crate::ObsRuntime, paused: bool) -> Result<String, String> {
     let output = runtime.output_record;
     if output.is_null() {
         return Err("no recording is running".into());
+    }
+    if !paused {
+        settle_pause(runtime);
     }
     // SAFETY: the output is alive while the runtime holds it.
     unsafe {
@@ -277,6 +291,7 @@ pub fn set_paused(runtime: &crate::ObsRuntime, paused: bool) -> Result<String, S
             return Err("the recording shares its encoder with the stream".into());
         }
     }
+    runtime.record_paused_at = paused.then(std::time::Instant::now);
     Ok(if paused {
         "Recording paused"
     } else {

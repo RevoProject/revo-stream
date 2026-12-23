@@ -42,6 +42,7 @@ fn stop_output_and_wait(output: *mut revo_lib::obs::obs_output) {
 pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
     unsafe {
         if !runtime.output_record.is_null() {
+            super::recording::settle_pause(runtime);
             stop_output_and_wait(runtime.output_record);
             // Unsubscribe while the output still exists.
             runtime.record_monitor = None;
@@ -56,6 +57,7 @@ pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
     }
     runtime.output_record = std::ptr::null_mut();
     runtime.record_video_encoder = std::ptr::null_mut();
+    runtime.record_paused_at = None;
     runtime.last_record_path = None;
     release_free_memory();
 }
