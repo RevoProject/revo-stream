@@ -112,6 +112,8 @@ cargo build --release --bin revo-engine --manifest-path crates/revo-backend/Carg
 - `test-msi-install.ps1` — install the MSI, check that its Start Menu and desktop
   shortcuts start `launch.cmd` and have an icon, and remove it again. Needs an
   elevated shell and no RevoStream installed from an MSI.
+- `test-window-frame.ps1` — start the packaged UI and move, resize and minimize
+  its window with the mouse. Needs a desktop session.
 
 ## macOS packaging (`scripts/macos/`)
 
@@ -148,6 +150,7 @@ platform:
   `package-gpui-bundles.sh` -> `verify-gpui-release.sh`.
 - **Windows:** stage runtime -> bootstrap OBS -> build GPUI + engine ->
   `package-gpui.ps1` -> `verify-gpui-package.ps1` ->
-  `smoke-test-gpui.ps1` -> `test-msi-install.ps1`.
+  `smoke-test-gpui.ps1` -> `test-msi-install.ps1` ->
+  `test-window-frame.ps1`.
 - **macOS:** build/audit OBS -> build GPUI + engine -> `package-gpui-app.sh` ->
   post-processing -> `smoke-test-gpui.sh` -> `build-dmg.sh`.
