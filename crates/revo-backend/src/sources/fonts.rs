@@ -30,10 +30,11 @@ pub fn list_system_fonts() -> Result<Vec<crate::SourceTypeItem>, String> {
         .collect())
 }
 
-/// `fc-list` prints one line per face, with the family of each.
+/// `fc-list` prints one line per face, with the family of each. Bitmap fonts
+/// are left out: libobs draws them in one size, whatever is asked for.
 fn fontconfig_families() -> Vec<String> {
     let Ok(output) = std::process::Command::new("fc-list")
-        .arg("--format=%{family}\n")
+        .args([":outline=true", "--format=%{family}\n"])
         .output()
     else {
         return Vec::new();
@@ -157,6 +158,14 @@ fn font_family<R: Read + Seek>(reader: &mut R, font: u64) -> Option<String> {
     let header = read_at(reader, font, 12)?;
     let tables = be16(&header, 4)?;
     let directory = read_at(reader, font + 12, tables * 16)?;
+    // Without outlines it is a bitmap font, such as those of emoji.
+    let outlines: [&[u8]; 3] = [b"glyf", b"CFF ", b"CFF2"];
+    if !directory
+        .chunks_exact(16)
+        .any(|record| outlines.contains(&&record[..4]))
+    {
+        return None;
+    }
     let (offset, length) = (0..tables).find_map(|index| {
         let record = index * 16;
         (directory.get(record..record + 4)? == b"name")
@@ -257,12 +266,14 @@ mod tests {
 
         let mut file = Vec::new();
         file.extend(0x0001_0000u32.to_be_bytes());
-        file.extend(1u16.to_be_bytes());
+        file.extend(2u16.to_be_bytes());
         file.extend([0u8; 6]);
         file.extend(*b"name");
         file.extend(0u32.to_be_bytes());
-        file.extend(28u32.to_be_bytes());
+        file.extend(44u32.to_be_bytes());
         file.extend((table.len() as u32).to_be_bytes());
+        file.extend(*b"glyf");
+        file.extend([0u8; 12]);
         file.extend(table);
         file
     }
@@ -283,6 +294,14 @@ mod tests {
         assert_eq!(font_families(&mut Cursor::new(file)), ["Font"]);
         let file = font_with_names(&[(1, 0, 1, "Chicago")]);
         assert_eq!(font_families(&mut Cursor::new(file)), ["Chicago"]);
+    }
+
+    #[test]
+    fn bitmap_fonts_are_left_out() {
+        let mut file = font_with_names(&[(3, 0x409, 1, "Emoji")]);
+        assert_eq!(font_families(&mut Cursor::new(file.clone())), ["Emoji"]);
+        file[28..32].copy_from_slice(b"CBDT");
+        assert!(font_families(&mut Cursor::new(file)).is_empty());
     }
 
     #[test]
