@@ -1,0 +1,193 @@
+# Plan 0.6 i dalej: przeglądarka, nagrywanie, wtyczki Qt
+
+Stan na 23.12.2026, commit `4d083cd`. Uzupełnia ADR-004 i `OBS_CEF_FEASIBILITY.md`.
+
+Oznaczenia: `[T]` = sprawdzone w działaniu, `[K]` = wynika z kodu,
+`[S]` = ze źródeł w sieci, `[W]` = wniosek do potwierdzenia prototypem.
+
+## Wynik w skrócie
+
+| Część | Wykonalne? | Jak |
+|---|---|---|
+| Źródła przeglądarki | tak, `[T]` na Linuksie | natywny `obs-browser` w `revo-engine`, z małą łatką |
+| Doki przeglądarki | tak, `[W]` | osobny proces `revo-browser`, każdy dok w swoim oknie |
+| Wtyczki Qt | częściowo, `[W]` | opcjonalny dodatek: most `obs-frontend-api` i osobne okno Qt dla każdej wtyczki |
+
+Kolejność: OBS 33 → źródła → doki. Wsparcie Qt to osobna funkcja: nie zależy od przeglądarki
+i jest planowane na 0.7.
+
+## Podział na wersje
+
+Braki względem OBS ustalone przez przeszukanie kodu na commicie `4d083cd`. `[K]`
+
+### 0.6
+- OBS 33.0.x, źródła przeglądarki, doki przeglądarki (etapy 0-2 niżej)
+- **Replay Buffer**: zapis ostatnich sekund przyciskiem i skrótem
+- **Osobne ścieżki audio w nagraniu**: mikser przypisuje źródła do ścieżek, ale
+  `runtime/recording.rs` ustawia dla nagrania tylko pierwszą (`obs_output_set_mixers(output, 1)`)
+- **Nagranie odporne na awarię**: domyślnie MKV z zamianą na MP4 po zakończeniu albo Hybrid MP4
+- **Wirtualna kamera**: na każdym systemie wymaga innej instalacji, więc najpierw prototyp
+
+Jeśli zakres okaże się za duży, pierwsze odpadają doki.
+
+### 0.6.x
+- projektor pełnoekranowy i multiview
+- automatyczny bitrate przy słabym łączu, opóźnienie transmisji
+- dzielenie nagrania na pliki i rozdziały
+- powiadomienie o nowej wersji, kreator pierwszej konfiguracji
+
+### 0.7
+- wtyczki OBS wymagające Qt, potem `obs-websocket` (opis niżej)
+- multistream: kilka platform naraz; do ustalenia, czy w wersji otwartej, czy premium
+- drugi, pionowy obraz na TikTok i Shorts
+
+### 0.8: pomysły, bez decyzji
+- **Konta Twitch i YouTube**: logowanie przez przeglądarkę systemową, tytuł i kategoria transmisji
+- **Czat i alerty** w jednym panelu, bez doków
+- **Automatyka scen**: zmiana sceny według aktywnego okna, czasu lub zdarzenia
+- **Zdalne sterowanie** z telefonu w sieci lokalnej, z parowaniem
+- **Natychmiastowa powtórka** jako źródło na scenie, na bazie Replay Buffer
+- **Goście przez WebRTC** jako osobne źródła obrazu i dźwięku
+- **Dowolne przejścia i filtry z wtyczek**: lista z libobs zamiast stałej (`FUTURE_PLANS_0312.md`)
+- **Globalne skróty na Wayland** przez portal systemowy
+- **Katalog wtyczek i motywów** z podpisami i sprawdzaniem zgodności z wersją OBS
+- **Skrypty** (Lua lub Python), jeśli będzie na nie popyt
+- **Własny silnik** na GStreamerze: tylko eksperyment obok libobs, bez terminu
+
+## Etap 0: OBS 32.1.2 → 33.0.x
+
+- OBS 32.1.2 przypina CEF 6533 (Chromium 127 z 2024 r.), a 33.0.3 przypina CEF 7871
+  (Chromium 150). `[K]` Nie warto zaczynać od przeglądarki bez dwóch lat poprawek bezpieczeństwa.
+- Lokalne środowisko Nix już używa libobs 33.0.3, a paczki wydania 32.1.2. `[T]`
+- OBS 33 trzyma własne wtyczki w katalogu `core`, a stare położenia cudzych wtyczek
+  działają tylko do OBS 34. `[S]` Do sprawdzenia: skrypty `prepare-runtime` i katalogi wtyczek w silniku.
+- `obs_frontend_callbacks` dostał w 33 nowe metody wirtualne. `[K]` Most dla wtyczek Qt musi być
+  kompilowany z nagłówkami dokładnie tej wersji OBS, którą wydajemy.
+
+## Etap 1: źródła przeglądarki
+
+### Dziś
+`sources/browser.rs` robi zrzuty PNG zewnętrznym Chromium co 500 ms, bez dźwięku. Wymaga
+przeglądarki zainstalowanej przez użytkownika. Silnik blokuje `obs-browser` i `libcef`
+(`runtime/init.rs`), a budowy Linux i macOS mają `ENABLE_BROWSER=OFF`.
+
+### Wynik prototypu
+Mały program C z libobs 33.0.3 i `obs-browser` 2.27.6 (CEF 150), w Xvfb, bez `QApplication`
+i bez frontendu:
+
+- moduł się ładuje, strona renderuje się na GPU libobs z poprawnymi kolorami, `[T]`
+- kliknięcie przez `obs_source_send_mouse_click` dociera do strony, `[T]`
+- źródło i libobs zamykają się czysto, `[T]`
+- **najechanie na element z atrybutem `title` kończy się błędem segmentacji.** `[T]`
+  `BrowserClient::OnTooltip` wywołuje `QCoreApplication::instance()->thread()`, a aplikacji Qt
+  nie ma. `[K]` Bez łatki tryb interakcji wywracałby cały silnik.
+
+Nie sprawdzono: dźwięku, akceleracji (Xvfb nie ma DRI3), obciążenia, Windows, macOS, Wayland.
+
+### Zakres
+1. Budować `obs-browser` z `ENABLE_BROWSER=ON` i `ENABLE_BROWSER_PANELS=OFF`. Sama opcja nie
+   wystarczy: `browser-client.cpp` zawsze dołącza nagłówki Qt. `[K]` Łatka usuwa `OnTooltip`
+   i te nagłówki, więc źródła nie wymagają Qt. Na macOS wtyczka używa pętli zdarzeń Qt
+   (`ENABLE_BROWSER_QT_LOOP`), więc tam potrzebne jest inne rozwiązanie. `[W]`
+2. Przygotować w paczkach `libcef`, `obs-browser-page`, pliki `.pak`, `icudtl.dat`, `locales`.
+3. Zdjąć blokadę tylko dla modułu z naszej paczki, nie dla dowolnego pliku o tej nazwie.
+4. Interakcja: okno `windows/interact.rs` zostaje, a CDP zastępują `obs_source_send_*`.
+5. Usunąć własne `browser_source` i zależność od zainstalowanego Chromium. Identyfikator
+   i klucze `url`, `width`, `height`, `css` są te same, co w OBS, więc import scen zyska.
+6. Zostawić wstrzymywanie źródeł przeglądarki z cudzych kolekcji i szablonów do zgody użytkownika.
+
+### Koszt
+Lokalnie sam `libcef.so` ma 423 MB, `locales` 49 MB. Archiwa CEF 7871 od OBS mają 278 MB
+(Linux), 335 MB (Windows) i 100 MB (macOS arm64); zawierają też pliki, których nie wydajemy.
+Paczki wyraźnie urosną. Do decyzji: jedna duża paczka albo przeglądarka pobierana osobno.
+
+## Etap 2: doki przeglądarki
+
+| Wariant | Zalety | Wady |
+|---|---|---|
+| A. Ukryte `browser_source` w silniku | najmniej kodu | `obs-browser` blokuje popupy `[K]`, więc część logowań nie zadziała; awaria strony grozi transmisji |
+| B. **Osobny proces, własne okna** | natywna klawiatura, IME, schowek i popupy; awaria nie rusza transmisji | dok nie jest wbudowany w okno główne |
+| C. Osobny proces, obraz w panelu GPUI | dok w układzie okna | trzeba samemu obsłużyć IME, kursor, popupy, menu |
+
+**Rekomendacja: B w 0.6, C później na tym samym procesie.** Wstawienie obcego okna do okna GPUI
+odpada jako wspólne rozwiązanie: na Wayland nie ma na to ogólnego mechanizmu. `[S]`
+
+- Nowy program `revo-browser`, uruchamiany dopiero po otwarciu pierwszego doku, z typowanym IPC
+  jak `revo-engine`. Biblioteka: `cef` (tauri-apps/cef-rs), która ma wydania dla CEF 150
+  i import tekstur potrzebny wariantowi C. `[S]` Zgodność z CEF budowanym przez OBS: `[W]`;
+  jeśli zawiedzie, mały program C++.
+- Ten sam `libcef` co w etapie 1, inaczej paczka urośnie dwa razy.
+- Osobny katalog profilu: dwa procesy nie mogą dzielić `cache_path`, więc logowanie w doku
+  nie przenosi się do źródeł. `[W]`
+- UI: menu „Doki”, lista nazwa + URL, zapamiętane położenie, import doków z OBS.
+- Piaskownica Chromium włączona (`obs-browser` ją wyłącza `[K]`), tylko `http(s)`.
+- **Google blokuje logowanie w przeglądarkach opartych na CEF.** `[S]` YouTube Studio w doku
+  może się nie zalogować. Czat z wyskakującego adresu działa zwykle bez logowania. Logowanie
+  do kont robić przez przeglądarkę systemową (OAuth), nie przez podmianę user agenta.
+
+## Osobna funkcja: wtyczki OBS wymagające Qt
+
+Cel: zwykłe wtyczki OBS, które używają Qt, działają w RevoStream, a ich interfejs otwiera się
+w osobnym oknie Qt danej wtyczki. Interfejs RevoStream zostaje w GPUI i nie zależy od Qt.
+
+Funkcja jest opcjonalna: osobny dodatek z Qt i `revo-qt-host`, przełącznik w ustawieniach
+wtyczek, domyślnie wyłączona. Gdy wtyczka wymaga Qt, a dodatku nie ma, program mówi to wprost.
+
+Wtyczki Qt nie da się przenieść do innego procesu: działa tam, gdzie libobs, czyli w `revo-engine`.
+Potrzebuje dwóch rzeczy: aplikacji Qt i działającego `obs-frontend-api`.
+
+Zmierzone na OBS 33.0.3: Qt wymagają `obs-browser` (z panelami), `obs-websocket`,
+`frontend-tools`, `decklink-output-ui` i `obs-vst`. `obs-websocket` używa 66 funkcji frontendu.
+
+### Budowa
+1. Biblioteka C++ `revo-qt-host`: `QApplication`, implementacja `obs_frontend_callbacks`
+   (około 100 metod) i tabela wywołań `extern "C"` do Rusta.
+2. Ładowana tylko wtedy, gdy włączona wtyczka ma Qt w zależnościach. Bez takich wtyczek silnik
+   działa jak dziś.
+3. Qt musi działać na głównym wątku (wymóg macOS). Dziś zajmuje go `serve_connection`, więc
+   obsługa IPC przechodzi na osobny wątek, a wtyczki Qt ładują się na głównym. **To najbardziej
+   ryzykowna zmiana.** `[W]`
+4. Jedno okno `QMainWindow` na wtyczkę, z jej dokami (`obs_frontend_add_dock_by_id`) i pozycjami
+   menu (`obs_frontend_add_tools_menu_*`). Most wie, czyje one są, bo zapamiętuje, który moduł
+   właśnie się ładuje; dodane później trafiają do okna ogólnego. `[W]` Okno otwiera przycisk
+   „Otwórz okno” przy wtyczce na liście w RevoStream, a położenie jest zapamiętane.
+   `obs_frontend_get_main_window` zwraca wspólne, ukryte okno, bo wtyczki podają je jako rodzica
+   swoich okien dialogowych. `[W]`
+5. Ta sama wersja Qt 6, z którą budowany jest OBS, dołączona do dodatku (LGPL: osobne biblioteki
+   i informacja o licencji).
+
+### Co zadziała
+
+| Poziom | Przykłady | Ocena |
+|---|---|---|
+| 1. Własne okno lub dok, zdarzenia, sceny | proste doki, `obs-vst` | realne, od tego zacząć |
+| 2. Szerokie API frontendu | `obs-websocket` (Stream Deck, piloty) | realne, duża wartość |
+| 3. Szukanie elementów okna OBS (`findChild` na oknie głównym) | wtyczki przebudowujące UI | nie wspierać |
+
+Brakujące metody mają zwracać bezpieczne wartości i wpis w logu. `obs-websocket` wywraca się na
+pustym wyniku `obs_frontend_get_app_config`, dlatego jest dziś zablokowany; most musi zwracać
+prawdziwą konfigurację. Awaria wtyczki nadal zatrzyma silnik, więc zostaje zgoda na każdą wtyczkę.
+
+## Prototypy przed decyzją
+
+1. Źródła na Windows i macOS: budowa bez paneli, dźwięk, akceleracja, kilka stron naraz.
+2. Doki: `cef-rs` z CEF od OBS, okno na X11, Wayland, Windows i macOS, polskie znaki i IME.
+3. Qt (niezależnie od 1 i 2): `QApplication` na głównym wątku silnika i prosta wtyczka z dokiem, potem `obs-websocket`.
+
+Wynik prototypu 3 nie wstrzymuje wersji 0.6.
+
+## Do decyzji
+
+- Czy doki w osobnych oknach wystarczą na 0.6 (ADR-004 mówi o doku w aplikacji)?
+- Przeglądarka w każdej paczce czy jako osobny dodatek?
+- Czy `obs-websocket` ma pierwszeństwo przed pozostałymi wtyczkami Qt?
+
+## Źródła
+
+- Kod: `obs-studio` 32.1.2 (`fb4d98b`) i 33.0.3, `obs-browser` `ea04212` i `08a0ada`
+- https://obsproject.com/blog/obs-studio-33-0-release-notes
+- https://gigazine.net/gsc_news/en/20261027-obs-studio-33-0-0-released/
+- https://github.com/tauri-apps/cef-rs
+- https://docs.rs/crate/cef/latest/source/src/osr_texture_import/mod.rs
+- https://developers.googleblog.com/en/guidance-to-developers-affected-by-our-effort-to-block-less-secure-browsers-and-applications/
+- https://forums.steinberg.net/t/linux-vst3-and-wayland/201986
