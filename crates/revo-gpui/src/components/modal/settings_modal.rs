@@ -1356,7 +1356,7 @@ impl SettingsModal {
                 .overflow_hidden()
                 .border_2()
                 .border_color(if active {
-                    self.theme.accent
+                    self.theme.chosen_mark()
                 } else {
                     self.theme.border
                 })
@@ -2236,8 +2236,22 @@ impl SettingsModal {
                 }
             }
             SettingsSection::Look => {
+                let festive = !self
+                    .draft
+                    .profile_value(crate::festive::PROFILE_KEY)
+                    .eq_ignore_ascii_case("false");
                 body = body
                     .child(self.group_label("Interface style"))
+                    .child(self.toggle_row(
+                        "Christmas look from 24 December to 6 January, over the style below",
+                        festive,
+                        "toggle-festive-look",
+                        move |draft| {
+                            let next = (!festive).to_string();
+                            draft.set_profile_value(crate::festive::PROFILE_KEY, next);
+                        },
+                        cx,
+                    ))
                     .child(self.extra(
                         "style theme revoclassic revofuture look revotheme color palette",
                         self.theme_gallery(cx),
@@ -2736,7 +2750,7 @@ impl Render for SettingsModal {
                     .gap_2()
                     .rounded_md()
                     .bg(if active {
-                        self.theme.surface_active
+                        self.theme.chosen()
                     } else {
                         self.theme.surface
                     })
@@ -2748,7 +2762,7 @@ impl Render for SettingsModal {
                     })
                     .child(crate::components::icon::icon(
                         if active {
-                            self.theme.accent
+                            self.theme.chosen_mark()
                         } else {
                             self.theme.text_muted
                         },

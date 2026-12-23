@@ -795,6 +795,39 @@ fn classic_style_opens_modals_on_the_workspace_palette(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_christmas_look_comes_and_goes_by_itself(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));
+    let mut show = |today: fn() -> (u32, u32), profile| {
+        let mut snapshot = revo_core::service::BackendSnapshot::default();
+        let mut settings = revo_core::settings::default_settings();
+        settings.ui_profile = Some(profile);
+        snapshot.settings = Some(settings);
+        workspace.update(cx, |w, cx| {
+            w.today = today;
+            w.apply_theme_style(&snapshot, cx);
+            let lights = w.header.read(cx).lights.is_some();
+            assert_eq!(lights, w.lights_task.is_some());
+            (w.theme, lights)
+        })
+    };
+    let classic = || json!({ "interface_style": "classic" });
+    assert_eq!(show(|| (12, 23), classic()).0, RevoTheme::classic());
+    let festive = (RevoTheme::christmas().background, true);
+    let (theme, lights) = show(|| (12, 24), classic());
+    assert_eq!((theme.background, lights), festive);
+    // Reduced motion keeps the lights still, and high contrast needs none.
+    let still = json!({ "a11y_reduce_motion": "true" });
+    let (theme, lights) = show(|| (1, 6), still);
+    assert_eq!((theme.festive, lights), (true, false));
+    let contrast = json!({ "a11y_high_contrast": "true" });
+    assert!(!show(|| (1, 6), contrast).0.festive);
+    let off = json!({ "interface_style": "classic", "festive_look": "false" });
+    assert_eq!(show(|| (1, 1), off).0, RevoTheme::classic());
+    assert_eq!(show(|| (1, 7), classic()), (RevoTheme::classic(), false));
+}
+
+#[gpui::test]
 fn shortcuts_run_what_they_are_bound_to(cx: &mut TestAppContext) {
     use serde_json::json;
     let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));

@@ -1264,7 +1264,11 @@ impl SourcePropertiesModal {
                     .h(px(36.))
                     .cursor_pointer()
                     .border_b_2()
-                    .border_color(if active { theme.accent } else { theme.surface })
+                    .border_color(if active {
+                        theme.chosen_mark()
+                    } else {
+                        theme.surface
+                    })
                     .text_size(crate::theme::text_px(13.))
                     .text_color(color)
                     .hover(move |style| style.bg(theme.surface_elevated))

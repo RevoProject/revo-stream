@@ -264,6 +264,7 @@ pub fn palette(css: &str) -> RevoTheme {
         overlay: rgba(0x000000b0),
         focus_ring: accent,
         on_accent,
+        festive: false,
     }
 }
 

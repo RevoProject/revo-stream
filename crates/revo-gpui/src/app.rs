@@ -773,6 +773,9 @@ pub struct Workspace {
     /// The interface style already applied from `ui_profile` (Svelte Look
     /// section); `None` until the first snapshot carries the profile.
     applied_theme_style: Option<String>,
+    /// Month and day, for the Christmas look.
+    today: fn() -> (u32, u32),
+    lights_task: Option<gpui::Task<()>>,
     /// Source settings fetched once per source when the first snapshots
     /// arrive and kept warm so the editor and quick actions open with an
     /// instant prefill (every open still revalidates in the background).
@@ -1108,6 +1111,7 @@ impl Workspace {
                 version: env!("REVO_BUILD_VERSION").into(),
                 ..HeaderBarState::default()
             },
+            lights: None,
             theme,
         });
         let scenes = cx.new(|_| ScenesPanel {
@@ -1290,6 +1294,8 @@ impl Workspace {
             source_properties_modal: None,
             pending_source: None,
             applied_theme_style: None,
+            today: crate::festive::today,
+            lights_task: None,
             source_settings_cache: std::collections::HashMap::new(),
             settings_warmed: std::collections::HashSet::new(),
             panel_band_height: 240.0,
@@ -1982,19 +1988,22 @@ impl Workspace {
     }
 
     fn apply_theme_style(&mut self, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
-        let Some(profile) = snapshot
-            .settings
-            .as_ref()
-            .and_then(|s| s.ui_profile.as_ref())
-        else {
+        let Some(settings) = snapshot.settings.as_ref() else {
             return;
         };
-        // Without a chosen style the other options still apply.
+        // Without a chosen style, or any profile, the other options still apply.
+        let profile = settings.ui_profile.as_ref();
+        let profile = profile.unwrap_or(&serde_json::Value::Null);
         let style = profile
             .get("interface_style")
             .and_then(|v| v.as_str())
             .unwrap_or("future");
-        let look = crate::themes::look(style, &snapshot.themes);
+        let mut look = crate::themes::look(style, &snapshot.themes);
+        let wanted = profile.get(crate::festive::PROFILE_KEY).is_none()
+            || Self::profile_flag(profile, crate::festive::PROFILE_KEY);
+        if wanted && crate::festive::in_season((self.today)()) {
+            look.theme = RevoTheme::christmas();
+        }
         // Plan §10: accessibility flags live in the same profile document and
         // must re-apply when only they change, so the cache key includes them.
         let a11y = crate::theme::Accessibility {
@@ -2024,6 +2033,28 @@ impl Workspace {
         self.ui_font = a11y.font_family.resolve(&cx.text_system().all_font_names());
         self.square_corners = look.square;
         self.apply_theme_to_views(look.theme.with_accessibility(look.kind, a11y), cx);
+        self.animate_lights(cx);
+    }
+
+    /// Lets the Christmas lights fade, as long as there are any.
+    fn animate_lights(&mut self, cx: &mut Context<'_, Self>) {
+        let animated = self.theme.festive && !self.state.accessibility.reduce_motion;
+        self.header.update(cx, |header, _| {
+            header.lights = animated.then(|| header.lights.unwrap_or(0));
+        });
+        self.lights_task = animated.then(|| {
+            let header = self.header.downgrade();
+            cx.spawn(async move |_, cx| loop {
+                cx.background_executor().timer(crate::festive::STEP).await;
+                let shown = header.update(cx, |header, cx| {
+                    header.lights = header.lights.map(|step| step.wrapping_add(1));
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            })
+        });
     }
 
     /// Re-seeds the shared palette on every view that renders with it

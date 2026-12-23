@@ -2,6 +2,7 @@ pub mod actions;
 pub mod app;
 pub mod assets;
 pub mod components;
+pub mod festive;
 pub mod history;
 pub mod media;
 pub mod services;

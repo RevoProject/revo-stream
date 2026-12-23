@@ -185,7 +185,7 @@ const SECTION_ORDER: [SettingsSection; 9] = [
 /// back to Other so a newly added row still shows an unsaved marker.
 fn profile_key_section(key: &str) -> SettingsSection {
     match key {
-        "interface_style" => SettingsSection::Look,
+        "interface_style" | crate::festive::PROFILE_KEY => SettingsSection::Look,
         "language" | "demo_mode" => SettingsSection::Other,
         _ if key.starts_with("a11y_") => SettingsSection::Accessibility,
         _ if key.starts_with("shortcut_") => SettingsSection::Shortcuts,
@@ -984,6 +984,10 @@ mod tests {
         );
         assert_eq!(
             profile_key_section("interface_style"),
+            SettingsSection::Look
+        );
+        assert_eq!(
+            profile_key_section(crate::festive::PROFILE_KEY),
             SettingsSection::Look
         );
         assert_eq!(profile_key_section("language"), SettingsSection::Other);

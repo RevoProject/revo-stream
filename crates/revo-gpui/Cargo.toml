@@ -27,6 +27,10 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 
+# The local date. xattr 0.2.3, pulled by GPUI's HTTP client, does not compile
+# with libc 0.2.191.
+libc = "=0.2.186"
+
 [features]
 # The obs feature selects the engine-backed `AnyBackend::Obs` handle and the
 # PNG data-URI decoder used by browser interaction; the libobs runtime itself
@@ -34,10 +38,7 @@ serde = { version = "1", features = ["derive"] }
 # process carries no revo-backend dependency at all.
 obs-backend = ["dep:base64"]
 
-# xattr 0.2.3, pulled by GPUI's HTTP client, does not compile with libc 0.2.191.
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "=0.2.186"
-
 # Keyboard state for shortcuts outside the window; GPUI already uses it.
 x11rb = { version = "0.13", default-features = false }
 

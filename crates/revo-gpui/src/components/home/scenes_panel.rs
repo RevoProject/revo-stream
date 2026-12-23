@@ -475,6 +475,10 @@ impl Render for ScenesPanel {
                                 .into_any_element(),
                         ),
                     })
+                    .when(self.theme.festive && scene.active, |row| {
+                        let hat = crate::festive::hat(true);
+                        row.relative().child(hat.left(px(2.)).top(px(0.)))
+                    })
                     .child(
                         // Plan §15.2: state shown as icons — an accent live
                         // dot for the active scene and a closed padlock for
@@ -554,6 +558,7 @@ impl Render for ScenesPanel {
                             ))
                             .text_color(self.theme.text_on(self.theme.accent))
                             .child("Add scene")
+                            .map(|button| crate::festive::snowy(button, self.theme))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::AddScene))),
                     ),
             )

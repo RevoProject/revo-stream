@@ -125,6 +125,9 @@ are absent from the final architecture.
   text on a filled background is `RevoTheme::on_accent` or `text_on`, since themes
   can be light. `.revotemplate`: `src/templates.rs` packs and encrypts, the engine's
   `scenes/templates.rs` describes and creates. See ADR-010.
+- `crates/revo-gpui/src/festive.rs`: the Christmas look (palette, snow, hats,
+  lights), which lies over the chosen theme from 24 December to 6 January unless
+  `festive_look` is "false". Tests always run on a day outside the season.
 - Shortcuts run through `Workspace::run_shortcut`; `services::hotkeys` polls the
   keyboard on X11 for those outside the window. Transitions are one
   `SetTransition` command and live in the scene collection. A source used in
