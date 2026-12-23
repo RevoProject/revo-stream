@@ -1,8 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$ObsOut = "src-tauri/target/release",
-    [string]$Root = "src-tauri/resources/revo-root",
-    [string]$RepoData = "data"
+    [string]$Root = "src-tauri/resources/revo-root"
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,9 +15,8 @@ foreach ($relative in @(
     New-Item -ItemType Directory -Force (Join-Path $Root $relative) | Out-Null
 }
 
-if (Test-Path $RepoData) {
-    Copy-Item (Join-Path $RepoData "*") (Join-Path $Root "data") -Recurse -Force
-}
+# Not .\data of the checkout: that holds the scenes, profiles and plugins of
+# whoever builds the package.
 
 $dlls = @(Get-ChildItem $ObsOut -Filter "*.dll" -File)
 if ($dlls.Count -eq 0) { throw "No OBS runtime DLLs found in $ObsOut" }

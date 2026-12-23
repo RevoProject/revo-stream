@@ -11,14 +11,8 @@ mkdir -p \
   "$ROOT/core/lib" \
   "$ROOT/core/lib/obs-plugins" \
   "$ROOT/core/share"
-# --------------------------------------------------------
-# RevoStream data
-# --------------------------------------------------------
-if [ -d "data" ]; then
-  rsync -a \
-    "data/" \
-    "$ROOT/data/"
-fi
+# Not ./data of the checkout: that holds the scenes, profiles and plugins of
+# whoever builds the package.
 # --------------------------------------------------------
 # OBS dylibs
 # --------------------------------------------------------

@@ -13,9 +13,8 @@ cp -a "$OBS_INSTALL/share/." "$ROOT/core/share/"
 if [[ -d "$OBS_INSTALL/bin" ]]; then
   cp -a "$OBS_INSTALL/bin/." "$ROOT/core/bin/"
 fi
-if [[ -d data ]]; then
-  cp -a data/. "$ROOT/data/"
-fi
+# Not ./data of the checkout: that holds the scenes, profiles and plugins of
+# whoever builds the package.
 mkdir -p "$ROOT/data/share/obs/libobs"
 cp -a "$OBS_INSTALL/share/obs/libobs/." "$ROOT/data/share/obs/libobs/"
 
