@@ -549,7 +549,12 @@ pub fn start_with_platform(
             // obs_startup already created the core, so retrying without a
             // teardown would hit "Tried to call obs_startup more than once".
             eprintln!("[init] reset_video_audio failed, releasing obs core");
-            return Err("obs_reset_video/obs_reset_audio failed".to_string());
+            return Err(if cfg!(windows) {
+                "the graphics or audio could not be set up; check the graphics driver (Direct3D 11)"
+            } else {
+                "the graphics or audio could not be set up; check the graphics driver (OpenGL 3.3)"
+            }
+            .to_string());
         }
         runtime.scene_resolution = format!("{}x{}", video_config.base.0, video_config.base.1);
         runtime.video_config = Some(video_config);

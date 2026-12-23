@@ -2395,6 +2395,7 @@ impl Workspace {
         cx: &mut Context<'_, Self>,
     ) {
         let title = match command {
+            BackendCommand::StartObs => "OBS did not start",
             BackendCommand::StartStreaming => "Streaming failed",
             BackendCommand::StartRecording => "Recording failed",
             BackendCommand::ImportTheme { .. } => "The theme was not installed",
