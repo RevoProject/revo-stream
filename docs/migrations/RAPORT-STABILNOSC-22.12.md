@@ -18,9 +18,7 @@ Gałąź `main`, commit bazowy `21e442b`, wersja `0.5.0-pre3`. Uzupełnia
 
 | # | Punkt | Priorytet | Skutek |
 |---|---|---|---|
-| 1 | REL-03 paczki i platformy | P0 | nikt nie sprawdził zainstalowanych artefaktów |
-| 2 | REL-04 zapis ustawień wtyczek | P1 | gubione są zagnieżdżone ustawienia |
-| 3 | FONT-04, FONT-05, REL-08 | P2 | mylące zachowanie, brak informacji |
+| 1 | REL-03 paczki i platformy | P0 | Linux sprawdzony częściowo, Windows i macOS wcale |
 
 ---
 
@@ -42,13 +40,15 @@ Windows `text_gdiplus` zamieniał się w źródło FreeType.
 ### FONT-03 [K] „+/−” nie działało na pustym polu liczbowym — NAPRAWIONE
 Dotyczyło pól bez zapisanej wartości, np. szerokości tekstu.
 
-### FONT-04 (P2) [T] Sześć fontów ma jeden rozmiar
+### FONT-04 [T] Sześć fontów ma jeden rozmiar — NAPRAWIONE
 Z 71 wykrytych rodzin rozmiar nie działa dla `Fixed`, `cursor.pcf`, `Noto Color Emoji` i trzech odmian `Unifont`
-(wymiary źródła są takie same dla 40 i 120). To fonty bitmapowe. **Propozycja:** ukryć je na liście albo oznaczyć.
+(wymiary źródła są takie same dla 40 i 120). To fonty bitmapowe, więc lista już ich nie pokazuje. Z 66 pozostałych rodzin rozmiar nie działa dla jednej,
+`Unifont CSUR`: ma też wersję skalowalną, ale libobs wybiera bitmapową.
 
-### FONT-05 (P2) [T] Planner sprawia wrażenie, że nie działa
+### FONT-05 [T] Planner sprawia wrażenie, że nie działa — NAPRAWIONE
 Pola W/H skalują element sceny, a nie font. Bez „Live preview” obraz zmienia się dopiero po „Save”.
-**Propozycja:** włączyć „Live preview” domyślnie albo pokazać informację o niezapisanych zmianach.
+„Live preview” jest teraz włączone od początku, poza trwającą transmisją lub nagraniem, a wybór użytkownika zostaje
+do zamknięcia programu. Planner pisze, że zmiany nie są zapisane, a przy tekście, że W/H nie zmienia rozmiaru fontu.
 
 ---
 
@@ -75,8 +75,8 @@ W większości nie.
 ### SET-02 [T] „Font size” w dostępności działał częściowo — NAPRAWIONE
 Skalował tylko tekst dziedziczący rozmiar. Teraz każdy rozmiar tekstu przechodzi przez `theme::text_px`.
 
-### SET-03 (P3) [K] Martwe polecenia silnika
-`Undo` i `Redo` w `obs_service.rs` zwracają „history not migrated yet”. Historię prowadzi UI, więc to pozostałość.
+### SET-03 [K] Martwe polecenia silnika — USUNIĘTE
+`Undo` i `Redo` w `obs_service.rs` zwracały „history not migrated yet”. Historię prowadzi UI.
 
 ---
 
@@ -101,10 +101,31 @@ Skalował tylko tekst dziedziczący rozmiar. Teraz każdy rozmiar tekstu przecho
 Z listy w `README.md` pozostają: instalacja paczek na czystym Linuksie, Windows i macOS, przechwytywanie na sprzęcie
 z macOS oraz sprawdzenie `WINDOWS_RC_CHECKLIST.md`. Na Windows trzeba przy okazji potwierdzić FONT-01.
 
-### REL-04 (P1) [K] Zapis scen spłaszcza ustawienia do tekstu
-Obiekty zagnieżdżone inne niż `font` są pomijane, więc wtyczka, która ich używa, traci je po restarcie.
-Do ustawień źródeł tekstowych trafiają też parametry położenia (`pos_x`, `scale_x`, `crop_*`).
-**Propozycja:** zapisywać pełny JSON z `obs_data_get_json`, a stary format tylko odczytywać.
+**Zrobione 23.12.2026 na Linuksie:**
+- Wersja release rozpakowana z `tar.gz` do pustego katalogu, z pustym katalogiem domowym: start, podgląd
+  i nagranie 1080p (H.264 i AAC) działają [T]. To paczka z NixOS, więc nie dowodzi działania na innych systemach.
+- **RPM nie dało się zainstalować:** wymagał nazw, których nikt nie dostarcza (`libc.so.6(64bit)`, pełne wersje
+  plików, debianowe `libbz2.so.1.0`). Naprawione [T].
+- **DEB i RPM nie zgłaszały Vulkana,** bez którego program kończy się błędem przy starcie. Naprawione [T].
+- Oba formaty zainstalowane w czystych kontenerach Ubuntu 24.04 i Fedora 42, ale z małym programem zastępczym
+  w miejscu RevoStream: sprawdza to zależności i skrypt startowy, nie samą aplikację.
+- **Paczka złożona lokalnie zawierała katalog `data/` dewelopera** (profil, sceny, wtyczki), na wszystkich trzech
+  systemach. Paczek z CI to nie dotyczyło. Naprawione, na Linuksie [T], na Windows i macOS [K].
+
+**Zostaje:** paczki z CI na prawdziwych systemach (Linux z kartą graficzną, Windows, macOS), AppImage,
+`verify-gpui-release.sh` na komplecie artefaktów. Bez żadnego sterownika Vulkan program nadal kończy się
+błędem widocznym tylko w terminalu.
+
+### REL-04 [T] Zapis scen spłaszczał ustawienia do tekstu — NAPRAWIONE
+- **Problem:** obiekty zagnieżdżone inne niż `font` były pomijane, więc wtyczka, która ich używa, traciła je po
+  restarcie. Do ustawień źródeł tekstowych trafiały też parametry położenia.
+- **Poprawka:** kolekcja ma `"format": 2` i przechowuje pełny JSON z libobs, także dla filtrów. Stary format jest
+  odczytywany. Zmiana jednego ustawienia nie nadpisuje zagnieżdżonych.
+- Przy okazji: pokaz slajdów w pierwszej wersji (`slideshow`) gubił listę plików po restarcie.
+- **Sprawdzone:** zagnieżdżone dane w kolorze, tekście, pokazie slajdów i filtrze po edycji i dwóch restartach.
+  Prawdziwej wtyczki z takimi ustawieniami nie było pod ręką.
+- **Uwaga:** starsza wersja programu nie odczyta fontów i list z nowego pliku.
+- **Zostaje:** cofnięcie usunięcia źródła odtwarza je z parametrów tekstowych, więc bez zagnieżdżonych ustawień [K].
 
 ### REL-05 [T] Zalew logu przez ALSA — NAPRAWIONE
 Powtarzające się błędy są zapisywane trzy razy, potem raz na 5 minut z liczbą powtórzeń.
@@ -115,9 +136,12 @@ Program wypisuje ich nazwy w oknie.
 ### REL-07 [T] Filtr wyostrzania po restarcie — NAPRAWIONE
 Było gorzej, niż zapisano: po restarcie zmiany tego filtra, a także filtrów z wtyczek, były po cichu pomijane.
 
-### REL-08 (P2) Podgląd na procesorze
+### REL-08 Podgląd na procesorze — NAPRAWIONE
 Karta w tym komputerze (Quadro K2000, sterownik 470) nie ma `VK_KHR_dynamic_rendering`, więc UI rysuje programowo [T].
-**Propozycja:** komunikat o tym w programie i minimalne wymagania w dokumentacji.
+Program mówi o tym raz, a potem w ustawieniach przy jakości podglądu [T]. Wymagania są w `README.md`.
+
+### REL-09 [T] Nieudany start OBS był niewidoczny — NAPRAWIONE
+Bez działającego OpenGL okno bez końca pokazywało „waiting for first frame”. Teraz pojawia się okno z błędem.
 
 ---
 
@@ -148,5 +172,4 @@ Karta w tym komputerze (Quadro K2000, sterownik 470) nie ma `VK_KHR_dynamic_rend
 ## Minimum dla wersji stabilnej
 
 1. REL-03 zamknięte.
-2. REL-04 rozwiązane.
-3. Kilkugodzinna próba nagrania i transmisji na każdej wspieranej platformie, na zainstalowanej paczce.
+2. Kilkugodzinna próba nagrania i transmisji na każdej wspieranej platformie, na zainstalowanej paczce.

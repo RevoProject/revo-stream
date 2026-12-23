@@ -128,7 +128,9 @@ are absent from the final architecture.
 - Shortcuts run through `Workspace::run_shortcut`; `services::hotkeys` polls the
   keyboard on X11 for those outside the window. Transitions are one
   `SetTransition` command and live in the scene collection. A source used in
-  several places is one libobs source (`AddExistingSource`).
+  several places is one libobs source (`AddExistingSource`). Collections with
+  `"format": 2` hold the typed JSON of libobs under `settings`; older ones hold
+  flattened text and are only read.
 - libobs starts `obs-ffmpeg-mux` from the directory of `revo-engine`. The engine
   links it there when it is missing, and the Linux packages ship the link.
 
