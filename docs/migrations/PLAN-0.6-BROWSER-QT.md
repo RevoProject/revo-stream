@@ -18,14 +18,23 @@ i jest planowane na 0.7.
 
 ## Podział na wersje
 
-Braki względem OBS ustalone przez przeszukanie kodu na commicie `4d083cd`. `[K]`
+Braki względem OBS ustalone przez przeszukanie kodu na commicie `4d083cd` `[K]`, poprawione 23.12.
 
-### 0.6
+### 0.6.0: nagrywanie i skróty
+Mała wersja, niezależna od OBS 33 i przeglądarki. Gałąź `feature/0.6-recording`.
+- **Replay Buffer**: zapis ostatnich sekund przyciskiem, skrótem albo automatycznie przy transmisji.
+  Używa enkoderów nagrania, jeśli ono trwa, więc obraz koduje się raz. `[T]`
+- **Nagranie odporne na awarię**: MP4 i MOV zapisuje Hybrid MP4/MOV z libobs, bez późniejszej
+  zamiany. Po zabiciu silnika w 8. sekundzie zostaje plik z pierwszymi 6 s. `[T]` Z własnymi opcjami
+  muxera zostaje muxer FFmpeg, bo tylko on je rozumie.
+- **Osobne ścieżki audio**: zwykłe nagranie zapisywało je już wcześniej (ścieżka 1 oraz te z ścieżek
+  2-5, które mają nazwę). `[T]` Wcześniejsza uwaga o samej pierwszej ścieżce dotyczyła tylko wyjścia
+  własnego i awaryjnego przez FFmpeg; teraz i one zapisują wszystkie. `[K]`
+- **Globalne skróty na Wayland** przez portal `GlobalShortcuts`. System pyta o zgodę i może przydzielić
+  inne klawisze. Sprawdzone na atrapie portalu `[T]`; do sprawdzenia na prawdziwym KDE i GNOME.
+
+### 0.6.1: przeglądarka
 - OBS 33.0.x, źródła przeglądarki, doki przeglądarki (etapy 0-2 niżej)
-- **Replay Buffer**: zapis ostatnich sekund przyciskiem i skrótem
-- **Osobne ścieżki audio w nagraniu**: mikser przypisuje źródła do ścieżek, ale
-  `runtime/recording.rs` ustawia dla nagrania tylko pierwszą (`obs_output_set_mixers(output, 1)`)
-- **Nagranie odporne na awarię**: domyślnie MKV z zamianą na MP4 po zakończeniu albo Hybrid MP4
 - **Wirtualna kamera**: na każdym systemie wymaga innej instalacji, więc najpierw prototyp
 
 Jeśli zakres okaże się za duży, pierwsze odpadają doki.
@@ -49,7 +58,6 @@ Jeśli zakres okaże się za duży, pierwsze odpadają doki.
 - **Natychmiastowa powtórka** jako źródło na scenie, na bazie Replay Buffer
 - **Goście przez WebRTC** jako osobne źródła obrazu i dźwięku
 - **Dowolne przejścia i filtry z wtyczek**: lista z libobs zamiast stałej (`FUTURE_PLANS_0312.md`)
-- **Globalne skróty na Wayland** przez portal systemowy
 - **Katalog wtyczek i motywów** z podpisami i sprawdzaniem zgodności z wersją OBS
 - **Skrypty** (Lua lub Python), jeśli będzie na nie popyt
 - **Własny silnik** na GStreamerze: tylko eksperyment obok libobs, bez terminu
@@ -109,7 +117,7 @@ Paczki wyraźnie urosną. Do decyzji: jedna duża paczka albo przeglądarka pobi
 | B. **Osobny proces, własne okna** | natywna klawiatura, IME, schowek i popupy; awaria nie rusza transmisji | dok nie jest wbudowany w okno główne |
 | C. Osobny proces, obraz w panelu GPUI | dok w układzie okna | trzeba samemu obsłużyć IME, kursor, popupy, menu |
 
-**Rekomendacja: B w 0.6, C później na tym samym procesie.** Wstawienie obcego okna do okna GPUI
+**Rekomendacja: B w 0.6.1, C później na tym samym procesie.** Wstawienie obcego okna do okna GPUI
 odpada jako wspólne rozwiązanie: na Wayland nie ma na to ogólnego mechanizmu. `[S]`
 
 - Nowy program `revo-browser`, uruchamiany dopiero po otwarciu pierwszego doku, z typowanym IPC
@@ -174,11 +182,11 @@ prawdziwą konfigurację. Awaria wtyczki nadal zatrzyma silnik, więc zostaje zg
 2. Doki: `cef-rs` z CEF od OBS, okno na X11, Wayland, Windows i macOS, polskie znaki i IME.
 3. Qt (niezależnie od 1 i 2): `QApplication` na głównym wątku silnika i prosta wtyczka z dokiem, potem `obs-websocket`.
 
-Wynik prototypu 3 nie wstrzymuje wersji 0.6.
+Wynik prototypu 3 nie wstrzymuje wersji 0.6.1.
 
 ## Do decyzji
 
-- Czy doki w osobnych oknach wystarczą na 0.6 (ADR-004 mówi o doku w aplikacji)?
+- Czy doki w osobnych oknach wystarczą na 0.6.1 (ADR-004 mówi o doku w aplikacji)?
 - Przeglądarka w każdej paczce czy jako osobny dodatek?
 - Czy `obs-websocket` ma pierwszeństwo przed pozostałymi wtyczkami Qt?
 

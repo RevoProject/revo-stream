@@ -125,8 +125,10 @@ are absent from the final architecture.
   text on a filled background is `RevoTheme::on_accent` or `text_on`, since themes
   can be light. `.revotemplate`: `src/templates.rs` packs and encrypts, the engine's
   `scenes/templates.rs` describes and creates. See ADR-010.
-- Shortcuts run through `Workspace::run_shortcut`; `services::hotkeys` polls the
-  keyboard on X11 for those outside the window. Transitions are one
+- Shortcuts run through `Workspace::run_shortcut`; for those outside the window
+  `services::hotkeys` polls the keyboard on X11 and uses the GlobalShortcuts
+  portal on Wayland. `runtime/replay.rs` is the replay buffer; it and the
+  recording share encoders when set up alike. Transitions are one
   `SetTransition` command and live in the scene collection. A source used in
   several places is one libobs source (`AddExistingSource`). Collections with
   `"format": 2` hold the typed JSON of libobs under `settings`; older ones hold
