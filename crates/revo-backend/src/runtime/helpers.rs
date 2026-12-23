@@ -39,6 +39,30 @@ pub fn stop_output_and_wait(output: *mut revo_lib::obs::obs_output) {
     }
 }
 
+/// Calls a procedure of a living output with at most one text argument. False
+/// when the output does not have it.
+pub fn call_output(
+    output: *mut revo_lib::obs::obs_output,
+    procedure: &std::ffi::CStr,
+    argument: Option<(&std::ffi::CStr, &str)>,
+) -> bool {
+    use revo_lib::obs::*;
+    // SAFETY: the caller keeps the output alive. libobs grows the zeroed call
+    // data as it needs, copies the argument, and the buffer is freed here.
+    unsafe {
+        let mut data: calldata_t = std::mem::zeroed();
+        if let Some((key, value)) = argument {
+            let value = crate::utils::cstr::lossy(value);
+            let bytes = value.as_bytes_with_nul();
+            calldata_set_data(&mut data, key.as_ptr(), bytes.as_ptr().cast(), bytes.len());
+        }
+        let handler = obs_output_get_proc_handler(output);
+        let called = proc_handler_call(handler, procedure.as_ptr(), &mut data);
+        bfree(data.stack.cast());
+        called
+    }
+}
+
 pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
     unsafe {
         if !runtime.output_record.is_null() {
@@ -60,6 +84,8 @@ pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
     runtime.record_encoder_config = None;
     runtime.record_paused_at = None;
     runtime.last_record_path = None;
+    runtime.record_splits = false;
+    runtime.record_chapters = 0;
     release_free_memory();
 }
 

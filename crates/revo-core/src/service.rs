@@ -33,6 +33,10 @@ pub enum BackendCommand {
     StartRecording,
     StopRecording,
     SetRecordingPaused(bool),
+    /// Continues the running recording in a new file.
+    SplitRecording,
+    /// Marks the current moment in the running recording.
+    AddRecordingChapter,
     /// Keeps the last seconds in memory, to be written by `SaveReplay`.
     StartReplay,
     StopReplay,

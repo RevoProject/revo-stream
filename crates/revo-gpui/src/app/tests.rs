@@ -852,6 +852,24 @@ fn replay_shortcuts_follow_the_buffer_and_run_once_per_press(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn chapter_and_split_shortcuts_need_a_recording(cx: &mut TestAppContext) {
+    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));
+    workspace.update(cx, |w, cx| {
+        let mut snapshot = BackendSnapshot::default();
+        w.apply_snapshot(snapshot.clone(), cx);
+        assert!(w.shortcut_event("shortcut_add_chapter", cx).is_none());
+        assert!(w.shortcut_event("shortcut_split_record", cx).is_none());
+        snapshot.recording = true;
+        w.apply_snapshot(snapshot, cx);
+        w.run_shortcut("shortcut_add_chapter", cx);
+        let chapter = Some(BackendCommand::AddRecordingChapter);
+        assert_eq!(w.state.last_command, chapter);
+        w.run_shortcut("shortcut_split_record", cx);
+        assert_eq!(w.state.last_command, Some(BackendCommand::SplitRecording));
+    });
+}
+
+#[gpui::test]
 fn outputs_that_do_not_start_show_an_error(cx: &mut TestAppContext) {
     use revo_core::service::OutputState;
     let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));

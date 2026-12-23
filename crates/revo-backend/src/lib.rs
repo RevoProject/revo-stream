@@ -79,6 +79,10 @@ pub struct ObsRuntime {
     pub last_preview_frame_seq: u64,
     pub scene_generation: u64,
     pub last_record_path: Option<PathBuf>,
+    /// The running recording can continue in a new file.
+    pub record_splits: bool,
+    /// Chapters in the current file.
+    pub record_chapters: u32,
     pub video_encoder_preference: VideoEncoderPreference,
     pub scene_resolution: String,
     /// What libobs was last configured with.
@@ -136,6 +140,8 @@ impl Default for ObsRuntime {
             last_preview_frame_seq: 0,
             scene_generation: 0,
             last_record_path: None,
+            record_splits: false,
+            record_chapters: 0,
             video_encoder_preference: VideoEncoderPreference::default(),
             scene_resolution: "1920x1080".to_string(),
             video_config: None,

@@ -474,6 +474,8 @@ impl WorkspaceState {
             ComponentEvent::StopObs => BackendCommand::StopObs,
             ComponentEvent::StartRecording => BackendCommand::StartRecording,
             ComponentEvent::StopRecording => BackendCommand::StopRecording,
+            ComponentEvent::SplitRecording => BackendCommand::SplitRecording,
+            ComponentEvent::AddRecordingChapter => BackendCommand::AddRecordingChapter,
             ComponentEvent::StartReplay => BackendCommand::StartReplay,
             ComponentEvent::StopReplay => BackendCommand::StopReplay,
             ComponentEvent::SaveReplay => BackendCommand::SaveReplay,
@@ -1889,6 +1891,10 @@ impl Workspace {
             "shortcut_resume_record" => header
                 .recording
                 .then_some(ComponentEvent::SetRecordingPaused(false)),
+            "shortcut_split_record" => header.recording.then_some(ComponentEvent::SplitRecording),
+            "shortcut_add_chapter" => header
+                .recording
+                .then_some(ComponentEvent::AddRecordingChapter),
             "shortcut_start_replay" => (!header.replay).then_some(ComponentEvent::StartReplay),
             "shortcut_stop_replay" => header.replay.then_some(ComponentEvent::StopReplay),
             "shortcut_save_replay" => header.replay.then_some(ComponentEvent::SaveReplay),
@@ -2448,6 +2454,8 @@ impl Workspace {
             BackendCommand::StartObs => "OBS did not start",
             BackendCommand::StartStreaming => "Streaming failed",
             BackendCommand::StartRecording => "Recording failed",
+            BackendCommand::SplitRecording => "The recording was not split",
+            BackendCommand::AddRecordingChapter => "The chapter was not added",
             BackendCommand::StartReplay => "The replay buffer did not start",
             BackendCommand::SaveReplay => "The replay was not saved",
             BackendCommand::ImportTheme { .. } => "The theme was not installed",

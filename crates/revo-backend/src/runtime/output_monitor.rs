@@ -6,7 +6,7 @@
 
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use revo_core::service::OutputState;
 use revo_lib::obs;
@@ -20,6 +20,8 @@ struct Signals {
     phase: AtomicU8,
     stopped: AtomicBool,
     code: AtomicI64,
+    /// File a recording has moved on to, until it is taken.
+    next_file: Mutex<Option<String>>,
 }
 
 /// Signal subscription of one output. Drop it before releasing the output.
@@ -27,6 +29,7 @@ pub struct OutputMonitor {
     output: *mut obs::obs_output,
     signals: Arc<Signals>,
     reported: OutputState,
+    watches_files: bool,
 }
 
 type Callback = unsafe extern "C" fn(*mut c_void, *mut obs::calldata_t);
@@ -65,6 +68,17 @@ unsafe extern "C" fn on_stop(data: *mut c_void, call: *mut obs::calldata_t) {
     signals.stopped.store(true, Ordering::Release);
 }
 
+const FILE_CHANGED: &std::ffi::CStr = c"file_changed";
+
+unsafe extern "C" fn on_file_changed(data: *mut c_void, call: *mut obs::calldata_t) {
+    let mut path = std::ptr::null();
+    if obs::calldata_get_string(call, c"next_file".as_ptr(), &mut path) {
+        if let Ok(mut next) = (*(data as *const Signals)).next_file.lock() {
+            *next = Some(super::helpers::cstr_to_string(path));
+        }
+    }
+}
+
 impl OutputMonitor {
     /// Subscribes to `output`; call before starting it.
     ///
@@ -85,7 +99,28 @@ impl OutputMonitor {
             output,
             signals,
             reported: OutputState::Starting,
+            watches_files: false,
         }
+    }
+
+    /// Also notices the new files of an output that splits its recording.
+    pub fn watch_files(&mut self) {
+        self.watches_files = true;
+        // SAFETY: the output outlives the monitor (see `attach`).
+        unsafe {
+            obs::signal_handler_connect(
+                obs::obs_output_get_signal_handler(self.output),
+                FILE_CHANGED.as_ptr(),
+                Some(on_file_changed),
+                Arc::as_ptr(&self.signals) as *mut c_void,
+            );
+        }
+    }
+
+    /// The file the recording has continued in since the last call.
+    pub fn take_next_file(&self) -> Option<String> {
+        let mut next = self.signals.next_file.lock();
+        next.as_mut().ok().and_then(|next| next.take())
     }
 
     pub fn state(&self) -> OutputState {
@@ -137,6 +172,14 @@ impl Drop for OutputMonitor {
                     handler,
                     signal.as_ptr(),
                     Some(callback),
+                    Arc::as_ptr(&self.signals) as *mut c_void,
+                );
+            }
+            if self.watches_files {
+                obs::signal_handler_disconnect(
+                    handler,
+                    FILE_CHANGED.as_ptr(),
+                    Some(on_file_changed),
                     Arc::as_ptr(&self.signals) as *mut c_void,
                 );
             }

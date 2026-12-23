@@ -290,6 +290,11 @@ impl BackendRuntime for MockBackendRuntime {
                 }
                 self.snapshot.recording_paused = paused;
             }
+            BackendCommand::SplitRecording | BackendCommand::AddRecordingChapter => {
+                if !self.snapshot.recording {
+                    return Err(BackendError::Runtime("no recording is running".into()));
+                }
+            }
             BackendCommand::StartReplay => {
                 self.snapshot.replay_state = revo_core::service::OutputState::Active
             }

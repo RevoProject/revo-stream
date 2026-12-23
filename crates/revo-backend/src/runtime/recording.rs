@@ -1,4 +1,4 @@
-use crate::settings::output_config::{CustomOutput, EncoderConfig, RecordingConfig};
+use crate::settings::output_config::{CustomOutput, EncoderConfig, RecordingConfig, SplitConfig};
 
 pub fn start_recording(
     runtime: &mut crate::ObsRuntime,
@@ -266,6 +266,40 @@ pub unsafe fn reference_encoders(
     Some(encoders)
 }
 
+/// Lets `output` continue in new files, named as the first one with a number.
+///
+/// # Safety
+/// The output must be alive and not started.
+unsafe fn configure_split(
+    output: *mut revo_lib::obs::obs_output,
+    path: &std::path::Path,
+    split: &SplitConfig,
+) {
+    use revo_lib::obs::*;
+    let text = |part: Option<&std::ffi::OsStr>| {
+        part.map(|part| part.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let name = text(path.file_stem());
+    let data = obs_data_create();
+    for (key, value) in [
+        (c"directory", text(path.parent().map(|dir| dir.as_os_str()))),
+        // A pattern, in which only the percent sign is special.
+        (c"format", name.replace('%', "%%")),
+        (c"extension", text(path.extension())),
+    ] {
+        let value = crate::utils::cstr::lossy(&value);
+        obs_data_set_string(data, key.as_ptr(), value.as_ptr());
+    }
+    obs_data_set_bool(data, c"allow_spaces".as_ptr(), name.contains(' '));
+    obs_data_set_bool(data, c"split_file".as_ptr(), true);
+    let seconds = i64::from(split.minutes) * 60;
+    obs_data_set_int(data, c"max_time_sec".as_ptr(), seconds);
+    obs_data_set_int(data, c"max_size_mb".as_ptr(), split.mb.into());
+    obs_output_update(output, data);
+    obs_data_release(data);
+}
+
 fn try_start(
     runtime: &mut crate::ObsRuntime,
     path: &std::path::Path,
@@ -283,6 +317,7 @@ fn try_start(
     let mut video = std::ptr::null_mut();
     let mut audio = Vec::new();
     let multi_track;
+    let splits;
     // SAFETY: everything used here was created here and is released on failure;
     // the monitor is dropped before the output.
     unsafe {
@@ -293,6 +328,12 @@ fn try_start(
             obs_output_update(output, data);
             obs_data_release(data);
         }
+        let split = plan.recording.split.as_ref();
+        let split = split.filter(|_| obs_output_get_flags(output) & OBS_OUTPUT_ENCODED != 0);
+        if let Some(split) = split {
+            configure_split(output, path, split);
+        }
+        splits = split.is_some();
         multi_track = obs_output_get_flags(output) & OBS_OUTPUT_MULTI_TRACK != 0;
         let count = if multi_track {
             encoders.tracks.len()
@@ -317,7 +358,10 @@ fn try_start(
                 };
                 attach_encoders(output, video, &audio);
             }
-            let monitor = super::output_monitor::OutputMonitor::attach(output);
+            let mut monitor = super::output_monitor::OutputMonitor::attach(output);
+            if splits {
+                monitor.watch_files();
+            }
             if obs_output_start(output) {
                 return Ok(monitor);
             }
@@ -341,6 +385,8 @@ fn try_start(
     runtime.record_video_encoder = video;
     runtime.record_audio_encoders = audio;
     runtime.record_encoder_config = multi_track.then(|| encoders.clone());
+    runtime.record_splits = splits;
+    runtime.record_chapters = 0;
     runtime.last_record_path = Some(path.to_path_buf());
     Ok(())
 }
@@ -390,6 +436,53 @@ pub fn is_paused(runtime: &crate::ObsRuntime) -> bool {
     !output.is_null() && unsafe { revo_lib::obs::obs_output_paused(output) }
 }
 
+/// The running recording, when it can take a mark or a new file now.
+fn advancing(runtime: &crate::ObsRuntime) -> Result<*mut revo_lib::obs::obs_output, String> {
+    if runtime.output_record.is_null() {
+        return Err("no recording is running".into());
+    }
+    if is_paused(runtime) {
+        return Err("resume the recording first".into());
+    }
+    Ok(runtime.output_record)
+}
+
+/// Asks for a new file. It begins with the next keyframe; [`poll_file`] tells.
+pub fn split(runtime: &crate::ObsRuntime) -> Result<String, String> {
+    let output = advancing(runtime)?;
+    if !runtime.record_splits {
+        return Err(
+            "this recording is one file: turn on \"Split into files\" in Settings > Output \
+                    before starting it"
+                .into(),
+        );
+    }
+    match super::helpers::call_output(output, c"split_file", None) {
+        true => Ok("Starting a new recording file…".into()),
+        false => Err("this recording cannot be split".into()),
+    }
+}
+
+/// Marks the current moment. Only the MP4 and MOV writers of OBS can.
+pub fn add_chapter(runtime: &mut crate::ObsRuntime) -> Result<String, String> {
+    let output = advancing(runtime)?;
+    let name = format!("Chapter {}", runtime.record_chapters + 1);
+    let argument = Some((c"chapter_name", name.as_str()));
+    if !super::helpers::call_output(output, c"add_chapter", argument) {
+        return Err("chapters need a recording in MP4 or MOV".into());
+    }
+    runtime.record_chapters += 1;
+    Ok(format!("{name} added to the recording"))
+}
+
+/// The file the recording has moved on to since the last call.
+pub fn poll_file(runtime: &mut crate::ObsRuntime) -> Option<String> {
+    let path = runtime.record_monitor.as_ref()?.take_next_file()?;
+    runtime.last_record_path = Some(path.clone().into());
+    runtime.record_chapters = 0;
+    Some(path)
+}
+
 pub fn stop_recording(runtime: &mut crate::ObsRuntime) -> Result<String, String> {
     if runtime.output_record.is_null() {
         return Ok("Recording not active".to_string());
@@ -406,6 +499,14 @@ pub fn stop_recording(runtime: &mut crate::ObsRuntime) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_and_new_files_need_a_running_recording() {
+        let mut runtime = crate::ObsRuntime::default();
+        assert!(split(&runtime).unwrap_err().contains("no recording"));
+        assert!(add_chapter(&mut runtime).is_err());
+        assert_eq!(poll_file(&mut runtime), None);
+    }
 
     #[test]
     fn ffmpeg_records_every_track_a_file_can_hold() {

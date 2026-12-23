@@ -108,7 +108,9 @@ pub const ENCODER_PREFERENCES: [(&str, &str); 4] = [
 ];
 
 /// Profile values that are whole numbers, with the range the engine accepts.
-const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 9] = [
+const NUMBERS: [(&str, &str, std::ops::RangeInclusive<u32>); 11] = [
+    ("record_split_minutes", "Minutes per file", 1..=1440),
+    ("record_split_mb", "File size", 20..=1_000_000),
     ("replay_seconds", "Replay length", 5..=3600),
     ("replay_max_mb", "Replay memory", 16..=16_384),
     ("streaming_bitrate", "Bitrate", 100..=100_000),

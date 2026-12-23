@@ -82,6 +82,7 @@ fn tells_outcome(command: &BackendCommand) -> bool {
             | ImportObsSceneCollection { .. }
             | ExportProfile { .. }
             | ImportProfile { .. }
+            | AddRecordingChapter
     )
 }
 
@@ -747,6 +748,8 @@ impl ObsBackendRuntime {
             BackendCommand::SetRecordingPaused(paused) => {
                 recording::set_paused(&mut self.runtime, paused)
             }
+            BackendCommand::SplitRecording => recording::split(&self.runtime),
+            BackendCommand::AddRecordingChapter => recording::add_chapter(&mut self.runtime),
             BackendCommand::StartReplay => {
                 let path = self.resolve_record_path();
                 crate::runtime::replay::start(&mut self.runtime, &path)
@@ -1127,8 +1130,12 @@ impl ObsBackendRuntime {
                 messages.get_or_insert_with(Vec::new).push(message);
             }
         }
+        let next_file = recording::poll_file(&mut self.runtime);
         let replay = crate::runtime::replay::poll(&mut self.runtime);
-        let replay_changed = replay != Default::default();
+        let changed = next_file.is_some() || replay != Default::default();
+        if let Some(path) = next_file {
+            self.tell(format!("Recording continues in {path}"), false);
+        }
         if let Some(path) = replay.saved {
             let text = match path.is_empty() {
                 true => "Replay saved".to_string(),
@@ -1140,7 +1147,7 @@ impl ObsBackendRuntime {
             messages.get_or_insert_with(Vec::new).push(failure);
         }
         let Some(messages) = messages else {
-            return replay_changed;
+            return changed;
         };
         // The stream ended on its own.
         if self.runtime.output_stream.is_null() {

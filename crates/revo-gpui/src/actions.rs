@@ -57,6 +57,8 @@ pub enum ComponentEvent {
     StartRecording,
     StopRecording,
     SetRecordingPaused(bool),
+    SplitRecording,
+    AddRecordingChapter,
     StartReplay,
     StopReplay,
     SaveReplay,

@@ -1919,6 +1919,28 @@ impl SettingsModal {
                             "record_custom_audio_bitrate",
                             cx,
                         ))
+                        .child(self.profile_toggle_row("Split into files", "record_split", cx));
+                    if searching
+                        || self
+                            .draft
+                            .profile_value("record_split")
+                            .eq_ignore_ascii_case("true")
+                    {
+                        body = body
+                            .child(self.profile_field_row(
+                                window,
+                                "Split every (minutes, empty: no limit)",
+                                "record_split_minutes",
+                                cx,
+                            ))
+                            .child(self.profile_field_row(
+                                window,
+                                "Split at size (MB, empty: no limit)",
+                                "record_split_mb",
+                                cx,
+                            ));
+                    }
+                    body = body
                         .child(self.group_label("Replay buffer"))
                         .child(self.profile_field_row(
                             window,

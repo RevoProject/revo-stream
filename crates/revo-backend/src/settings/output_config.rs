@@ -322,7 +322,16 @@ pub struct RecordingConfig {
     pub format: Option<String>,
     pub no_spaces: bool,
     pub muxer_settings: Option<String>,
+    pub split: Option<SplitConfig>,
     pub custom: Option<CustomOutput>,
+}
+
+/// When a recording continues in a new file. The user can always ask for one;
+/// a limit of zero is none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SplitConfig {
+    pub minutes: u32,
+    pub mb: u32,
 }
 
 /// Recording through FFmpeg with its own encoders, to a file or a URL.
@@ -364,6 +373,10 @@ impl RecordingConfig {
             no_spaces: enabled(settings, "record_no_spaces"),
             muxer_settings: owned(settings, "record_muxer_settings")
                 .filter(|_| enabled(settings, "record_advanced")),
+            split: enabled(settings, "record_split").then(|| SplitConfig {
+                minutes: number(settings, "record_split_minutes", 1..=1440).unwrap_or(0),
+                mb: number(settings, "record_split_mb", 20..=1_000_000).unwrap_or(0),
+            }),
             custom,
         }
     }
@@ -598,6 +611,23 @@ mod tests {
         assert_eq!(config(set), (90, 1024));
         let bad = serde_json::json!({"replay_seconds": "0", "replay_max_mb": "x"});
         assert_eq!(config(bad), (30, 512));
+    }
+
+    #[test]
+    fn recordings_split_only_when_asked_to() {
+        let split = |profile| RecordingConfig::from_settings(&settings(profile)).split;
+        let off = serde_json::json!({"record_split_minutes": "10"});
+        assert_eq!(split(off), None);
+        let by_hand = serde_json::json!({"record_split": "true", "record_split_mb": "1"});
+        assert_eq!(split(by_hand), Some(SplitConfig::default()));
+        let both = serde_json::json!({
+            "record_split": "true", "record_split_minutes": "10", "record_split_mb": "4000",
+        });
+        let limits = SplitConfig {
+            minutes: 10,
+            mb: 4000,
+        };
+        assert_eq!(split(both), Some(limits));
     }
 
     #[test]

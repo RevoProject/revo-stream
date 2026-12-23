@@ -21,13 +21,15 @@ use crate::{
 /// Every shortcut row the Settings modal renders, in display order. The
 /// second element is the `ui_profile` key; keys are `'static` because they are
 /// also used as row identifiers and event payloads.
-pub const SHORTCUTS: [(&str, &'static str); 17] = [
+pub const SHORTCUTS: [(&str, &'static str); 19] = [
     ("Start streaming", "shortcut_start_stream"),
     ("Stop streaming", "shortcut_stop_stream"),
     ("Start recording", "shortcut_start_record"),
     ("Stop recording", "shortcut_stop_record"),
     ("Pause recording", "shortcut_pause_record"),
     ("Resume recording", "shortcut_resume_record"),
+    ("Split recording into a new file", "shortcut_split_record"),
+    ("Add chapter to recording", "shortcut_add_chapter"),
     ("Start replay buffer", "shortcut_start_replay"),
     ("Stop replay buffer", "shortcut_stop_replay"),
     ("Save replay", "shortcut_save_replay"),
