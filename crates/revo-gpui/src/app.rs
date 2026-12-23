@@ -832,6 +832,9 @@ pub struct Workspace {
     /// Whether GPUI found no usable GPU.
     #[cfg(feature = "obs-backend")]
     software_rendering: bool,
+    /// Whether the user was told about it.
+    #[cfg(feature = "obs-backend")]
+    software_rendering_noted: bool,
     /// Display scale measured on the last render.
     #[cfg(feature = "obs-backend")]
     transition_until: Instant,
@@ -878,7 +881,7 @@ struct Toast {
 /// The toast for a status. Statuses that only repeat what the window shows
 /// anyway have none.
 fn toast_for(status: &str) -> Option<Toast> {
-    const EVIDENT: [&str; 8] = [
+    const EVIDENT: [&str; 9] = [
         "Backend state synced",
         "Backend command: ",
         "Native libobs",
@@ -887,6 +890,7 @@ fn toast_for(status: &str) -> Option<Toast> {
         "Preview: ",
         "Program: ",
         "Preview window",
+        "Planner ",
     ];
     if status.is_empty()
         || EVIDENT.iter().any(|start| status.starts_with(start))
@@ -1322,6 +1326,8 @@ impl Workspace {
             frame_retirement: Default::default(),
             #[cfg(feature = "obs-backend")]
             software_rendering: false,
+            #[cfg(feature = "obs-backend")]
+            software_rendering_noted: false,
             #[cfg(feature = "obs-backend")]
             transition_until: Instant::now(),
             #[cfg(feature = "obs-backend")]
@@ -2481,7 +2487,35 @@ impl Workspace {
         self.route_event(ComponentEvent::OpenSettings, cx);
     }
 
-    /// The error dialog, above everything else that is open.
+    /// Says once, and not at every start, why the preview is slow without a
+    /// usable graphics card.
+    #[cfg(feature = "obs-backend")]
+    fn note_software_rendering(&mut self, cx: &mut Context<'_, Self>) {
+        const NOTED: &str = "software_rendering_noted";
+        if !self.software_rendering || self.software_rendering_noted || !self.state.booted {
+            return;
+        }
+        let Some(mut settings) = self.state.settings.clone() else {
+            return;
+        };
+        self.software_rendering_noted = true;
+        if self.state.ui_flag(NOTED) {
+            return;
+        }
+        self.output_errors.push(OutputError {
+            title: "The preview is drawn without the graphics card",
+            stream: None,
+            reason: format!(
+                "{} Recordings and streams are made separately",
+                crate::components::modal::SOFTWARE_RENDERING
+            ),
+            info: true,
+        });
+        revo_core::settings::set_ui_profile_flag(&mut settings, NOTED, true);
+        self.state.settings = Some(settings.clone());
+        self.dispatch([BackendCommand::SaveSettings { settings }], cx);
+    }
+
     /// Turns a new status into a toast. What happened before the first
     /// snapshot is shown by the start screen.
     fn update_toast(&mut self, cx: &mut Context<'_, Self>) {
@@ -2581,6 +2615,7 @@ impl Workspace {
         }
     }
 
+    /// The error dialog, above everything else that is open.
     fn output_error_layer(&self, cx: &mut Context<'_, Self>) -> Option<gpui::AnyElement> {
         let theme = self.theme;
         let last = self.output_errors.last()?;
@@ -3727,6 +3762,10 @@ impl Workspace {
         self._subscriptions.push(subscription);
         let themes = self.last_snapshot.themes.clone();
         entity.update(cx, |modal, _| modal.themes = themes);
+        #[cfg(feature = "obs-backend")]
+        entity.update(cx, |modal, _| {
+            modal.software_rendering = self.software_rendering;
+        });
         self.settings_modal = Some(entity);
     }
 
@@ -5867,6 +5906,7 @@ impl Render for Workspace {
                     self.software_rendering = true;
                 }
             }
+            self.note_software_rendering(cx);
             let shown = self.preview_frame.iter().chain(&self.studio_preview_frame);
             self.frame_retirement.rendered(shown, window);
         }

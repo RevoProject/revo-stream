@@ -1,6 +1,7 @@
 //! Graphic Planner: arranges the current scene's sources on a drawn canvas.
 //!
-//! Edits stay in the planner until Save, unless "Live preview" is on; closing
+//! "Live preview" shows edits in the scene at once; without it they stay in the
+//! planner until Save. It starts off while viewers would see them. Closing
 //! without saving restores what live preview changed. Geometry lives in
 //! [`revo_core::planner`].
 
@@ -216,6 +217,8 @@ pub struct GraphicPlannerPanel {
     pub frame: Option<Arc<RenderImage>>,
     pub undo_limit: usize,
     pub live: bool,
+    /// The user's own choice, which outlives closing the planner.
+    live_chosen: Option<bool>,
     canvas: (u32, u32),
     scene: Option<String>,
     /// Whether live preview has changed the scene.
@@ -254,6 +257,7 @@ impl GraphicPlannerPanel {
             frame: None,
             undo_limit: DEFAULT_UNDO_LIMIT,
             live: false,
+            live_chosen: None,
             canvas: DEFAULT_SCENE_RESOLUTION,
             scene: None,
             pushed: false,
@@ -276,6 +280,8 @@ impl GraphicPlannerPanel {
     pub fn open(&mut self, snapshot: &BackendSnapshot) {
         self.forget_edits();
         self.needs_focus = true;
+        let on_air = snapshot.streaming || snapshot.recording;
+        self.live = !on_air && self.live_chosen.unwrap_or(true);
         self.sources = read_sources(snapshot);
         self.scene = snapshot.selected_scene.clone();
         self.selected_id = snapshot
@@ -612,6 +618,7 @@ impl GraphicPlannerPanel {
 
     fn toggle_live(&mut self, cx: &mut Context<Self>) {
         self.live = !self.live;
+        self.live_chosen = Some(self.live);
         if self.live {
             self.show_live(self.changed_count() > 0, cx);
         } else if std::mem::take(&mut self.pushed) {
@@ -1248,7 +1255,20 @@ impl GraphicPlannerPanel {
                     }),
             );
         }
-        grid
+        let is_text = self
+            .selected()
+            .is_some_and(|source| source.source_type.starts_with("text_"));
+        grid.when(is_text, |grid| {
+            grid.child(
+                div()
+                    .w_full()
+                    .text_size(crate::theme::text_px(11.))
+                    .text_color(theme.text_muted)
+                    .child(
+                        "W and H scale the picture. The font size is in the source's properties.",
+                    ),
+            )
+        })
     }
 
     fn arrange_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1371,8 +1391,16 @@ impl GraphicPlannerPanel {
                     })
                     .child(match changed {
                         0 => "No changes".to_string(),
-                        1 => "1 source changed".to_string(),
-                        count => format!("{count} sources changed"),
+                        count => {
+                            let sources = match count {
+                                1 => "1 source".to_string(),
+                                count => format!("{count} sources"),
+                            };
+                            match self.live {
+                                true => format!("{sources} changed, not saved yet"),
+                                false => format!("{sources} changed, shown after Save"),
+                            }
+                        }
                     }),
             )
             .child(

@@ -42,6 +42,8 @@ fn open(cx: &mut TestAppContext) -> (Entity<GraphicPlannerPanel>, &mut VisualTes
         let mut planner = GraphicPlannerPanel::new(RevoTheme::future(), cx);
         planner.open(&snapshot());
         planner.select("back");
+        // Tests of live preview turn it on themselves.
+        planner.live = false;
         planner
     });
     cx.run_until_parked();
@@ -244,6 +246,27 @@ fn snapshots_update_everything_but_the_edits(cx: &mut TestAppContext) {
         next.selected_scene = Some("Other".into());
         planner.sync(&next);
         assert!(planner.undo.is_empty());
+    });
+}
+
+#[gpui::test]
+fn live_preview_is_on_unless_viewers_would_see_it(cx: &mut TestAppContext) {
+    let (planner, cx) = open(cx);
+    planner.update(cx, |planner, cx| {
+        planner.open(&snapshot());
+        assert!(planner.live);
+        for (streaming, recording) in [(true, false), (false, true)] {
+            planner.open(&BackendSnapshot {
+                streaming,
+                recording,
+                ..snapshot()
+            });
+            assert!(!planner.live);
+        }
+        planner.open(&snapshot());
+        planner.toggle_live(cx);
+        planner.open(&snapshot());
+        assert!(!planner.live, "the choice is kept");
     });
 }
 

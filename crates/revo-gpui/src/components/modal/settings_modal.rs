@@ -177,7 +177,13 @@ impl DropdownState {
     }
 }
 
+/// What it means that GPUI found no usable GPU.
+pub const SOFTWARE_RENDERING: &str = "Your graphics card or its driver lacks Vulkan features \
+    this window needs, so the processor draws it and the preview shows fewer frames.";
+
 pub struct SettingsModal {
+    /// Explained next to the preview quality.
+    pub software_rendering: bool,
     pub draft: SettingsDraft,
     pub theme: RevoTheme,
     /// The currently expanded select popup (Svelte `<select>` parity).
@@ -254,6 +260,7 @@ impl SettingsModal {
     ) -> Self {
         Self {
             draft: SettingsDraft::load(settings),
+            software_rendering: false,
             theme,
             open_dropdown: None,
             obs_status,
@@ -2468,6 +2475,17 @@ impl SettingsModal {
                         &PREVIEW_QUALITIES,
                         cx,
                     ))
+                    .when(self.software_rendering, |body| {
+                        body.child(
+                            self.extra(
+                                "",
+                                div()
+                                    .text_color(self.theme.warning)
+                                    .text_size(crate::theme::text_px(11.))
+                                    .child(SOFTWARE_RENDERING),
+                            ),
+                        )
+                    })
                     .child(self.choice_row(
                         "Video encoder",
                         TextField::EncoderPreference,

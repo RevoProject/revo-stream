@@ -55,7 +55,7 @@ pub use history_modal::{HistoryEntry, HistoryModal};
 pub use plugins_modal::PluginsModal;
 pub use plugins_state::{PluginsDraft, PluginsEvent};
 pub use preview_modal::PreviewModal;
-pub use settings_modal::SettingsModal;
+pub use settings_modal::{SettingsModal, SOFTWARE_RENDERING};
 pub use settings_state::{OutputTab, SettingsDraft, SettingsEvent, SettingsSection, TextField};
 pub use shortcut_capture_modal::{
     canonical_combo, format_keystroke, ShortcutCaptureEvent, ShortcutCaptureModal, SHORTCUTS,

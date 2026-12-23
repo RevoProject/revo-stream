@@ -78,6 +78,15 @@ Finished checkpoints are listed in
       traversal, but IME and high-DPI behavior still need hardware
       verification)
 
+## Requirements
+
+- Linux (X11 or Wayland), Windows 10/11, or macOS (beta), 64-bit.
+- **Linux graphics:** a Vulkan driver with `VK_KHR_dynamic_rendering` (part of
+  Vulkan 1.3). Without it, for example with NVIDIA driver 470, RevoStream still
+  runs, but the processor draws the window and the preview shows fewer frames.
+  `vulkaninfo | grep dynamic_rendering` tells whether your driver has it.
+- OpenGL 3.3 (Linux, macOS) or Direct3D 11 (Windows) for OBS itself.
+
 ## Quick start
 
 **Stable release** — download from the
