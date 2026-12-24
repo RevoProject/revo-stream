@@ -19,6 +19,12 @@ else
     echo "ERROR: OBS $OBS_VERSION is $OBS_HEAD, expected $OBS_COMMIT" >&2
     exit 1
   fi
+  # Needs Qt, has no switch of its own, and the engine does not load it.
+  sed -i '/^add_core_module($/{N;/frontend-tools/{N;N;N;d}}' "$OBS_SRC/plugins/CMakeLists.txt"
+  if grep -q frontend-tools "$OBS_SRC/plugins/CMakeLists.txt"; then
+    echo "ERROR: frontend-tools could not be left out of OBS" >&2
+    exit 1
+  fi
   bash "$(dirname "${BASH_SOURCE[0]}")/build-ffmpeg.sh" "$OBS_INSTALL"
   export PKG_CONFIG_PATH="$OBS_INSTALL/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
   export LD_LIBRARY_PATH="$OBS_INSTALL/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
