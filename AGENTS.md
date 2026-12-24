@@ -136,6 +136,10 @@ are absent from the final architecture.
   several places is one libobs source (`AddExistingSource`). Collections with
   `"format": 2` hold the typed JSON of libobs under `settings`; older ones hold
   flattened text and are only read.
+- Browser sources come from `obs-browser` when the runtime has it
+  (`sources/browser_native.rs`). `scripts/obs/patch-obs-browser.py` changes it:
+  no Qt tooltips, which crash an engine without a Qt application, and the
+  procedure `revo_open_dev_tools` behind F12.
 - The version the program shows comes from `crates/revo-core/build_version.rs`:
   the tag of a clean commit (`v0.5.0`, `build-...`), else `dev-YYYYMMDD-HHMM`
   (UTC). The release workflow sets `REVO_BUILD_VERSION`. A release tag must match
