@@ -39,6 +39,7 @@ mod settings_modal;
 mod settings_state;
 mod shortcut_capture_modal;
 mod templates_modal;
+mod welcome_modal;
 pub use templates_modal::{Offer, TemplatesEvent, TemplatesModal};
 mod source_info_modal;
 mod source_instance_modal;
@@ -63,6 +64,7 @@ pub use shortcut_capture_modal::{
 pub use source_info_modal::SourceInfoModal;
 pub use source_instance_modal::{SourceInstanceModal, SourceInstanceOption};
 pub use source_properties_modal::{SourcePropertiesEvent, SourcePropertiesModal};
+pub use welcome_modal::{first_page, Import, Page, Then, WelcomeEvent, WelcomeModal, SEEN_KEY};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextDraft {

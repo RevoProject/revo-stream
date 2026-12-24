@@ -32,9 +32,10 @@ use crate::{
         },
         icon::icon,
         modal::{
-            AddSceneEvent, AddSceneModal, AddSourceEvent, AddSourceModal, PluginsEvent,
-            PluginsModal, SettingsEvent, SettingsModal, SourcePropertiesEvent,
-            SourcePropertiesModal, TemplatesEvent, TemplatesModal,
+            first_page, AddSceneEvent, AddSceneModal, AddSourceEvent, AddSourceModal, Import, Page,
+            PluginsEvent, PluginsModal, SettingsEvent, SettingsModal, SourcePropertiesEvent,
+            SourcePropertiesModal, TemplatesEvent, TemplatesModal, Then, WelcomeEvent,
+            WelcomeModal,
         },
         modal_shell::{
             action_button, modal_card, modal_shell_with_body, ButtonKind, ModalConfig, ModalSize,
@@ -764,6 +765,8 @@ pub struct Workspace {
     pub font_picker: Entity<FontPickerPopup>,
     pub dropdown_picker: Entity<DropdownPickerPopup>,
     pub settings_modal: Option<Entity<SettingsModal>>,
+    /// The setup of a new user, or the news of this version.
+    welcome: Option<Entity<WelcomeModal>>,
     pub plugins_modal: Option<Entity<PluginsModal>>,
     pub templates_modal: Option<Entity<TemplatesModal>>,
     /// Files to open once the engine is up.
@@ -1294,6 +1297,7 @@ impl Workspace {
             font_picker,
             dropdown_picker,
             settings_modal: None,
+            welcome: None,
             plugins_modal: None,
             templates_modal: None,
             waiting_files: Vec::new(),
@@ -1580,6 +1584,13 @@ impl Workspace {
                 }
             });
         }
+        if first && !cfg!(test) {
+            let page = snapshot.settings.as_ref().and_then(first_page);
+            if let Some(page) = page {
+                self.open_welcome(page, &snapshot, cx);
+            }
+        }
+        self.sync_welcome(&snapshot, cx);
         self.last_snapshot = snapshot;
         // What has to wait longer puts itself back.
         for path in std::mem::take(&mut self.waiting_files) {
@@ -1781,6 +1792,14 @@ impl Workspace {
                 cx.notify();
             }
             // Nothing below the dialog may take the key.
+            return true;
+        }
+        if let Some(welcome) = self.welcome.clone() {
+            welcome.update(cx, |welcome, cx| match keystroke.key.as_str() {
+                "enter" => welcome.advance(cx),
+                "escape" => welcome.back(cx),
+                _ => {}
+            });
             return true;
         }
         // Settings is where combinations are typed to be captured.
@@ -2150,6 +2169,9 @@ impl Workspace {
         if let Some(modal) = &self.settings_modal {
             seed!(modal);
         }
+        if let Some(modal) = &self.welcome {
+            seed!(modal);
+        }
         if let Some(modal) = &self.plugins_modal {
             seed!(modal);
         }
@@ -2336,6 +2358,78 @@ impl Workspace {
             self.state.active_modal = ActiveModal::SourceEditor(id.clone());
             self.open_source_properties_modal(&id, true, cx);
         }
+    }
+
+    fn open_welcome(&mut self, page: Page, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
+        let settings = snapshot
+            .settings
+            .clone()
+            .unwrap_or_else(revo_core::settings::default_settings);
+        let theme = self.theme;
+        let entity = cx.new(|_| WelcomeModal::new(page, settings, theme));
+        let subscription = cx.subscribe(&entity, |this, _, event, cx| match event {
+            WelcomeEvent::Save(settings) => {
+                let settings = (**settings).clone();
+                this.state.settings = Some(settings.clone());
+                this.dispatch([BackendCommand::SaveSettings { settings }], cx);
+            }
+            WelcomeEvent::Import(kind, path) => this.import_for_welcome(*kind, path, cx),
+            WelcomeEvent::Close(then) => {
+                this.welcome = None;
+                match then {
+                    Then::Nothing => {}
+                    Then::AddSource => this.route_event(ComponentEvent::AddSource, cx),
+                    Then::Templates => this.route_event(ComponentEvent::OpenTemplates, cx),
+                }
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(subscription);
+        self.welcome = Some(entity);
+        self.sync_welcome(snapshot, cx);
+    }
+
+    fn sync_welcome(&self, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
+        let Some(welcome) = &self.welcome else { return };
+        let options = snapshot.select_options.as_ref();
+        welcome.update(cx, |welcome, cx| {
+            welcome.sync(
+                snapshot.settings.as_ref(),
+                &snapshot.themes,
+                options.map(|options| {
+                    let inputs = options.audio_input_devices.as_slice();
+                    (inputs, options.audio_output_devices.as_slice())
+                }),
+            );
+            cx.notify();
+        });
+    }
+
+    fn import_for_welcome(
+        &mut self,
+        kind: Import,
+        path: &std::path::Path,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let file = path.to_string_lossy().into_owned();
+        let command = match kind {
+            Import::Package => {
+                let template = path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("revotemplate"));
+                // The dialog of a template asks what to take from it.
+                if template {
+                    if let Some(welcome) = self.welcome.clone() {
+                        welcome.update(cx, |welcome, cx| welcome.finish(Then::Nothing, cx));
+                    }
+                }
+                return self.open_file(path.to_path_buf(), cx);
+            }
+            Import::Profile => BackendCommand::ImportProfile { path: file },
+            Import::RevoScenes => BackendCommand::ImportRevoSceneCollection { path: file },
+            Import::ObsScenes => BackendCommand::ImportObsSceneCollection { path: file },
+        };
+        self.dispatch([command], cx);
     }
 
     fn open_templates_modal(&mut self, cx: &mut Context<'_, Self>) {
@@ -6558,6 +6652,19 @@ impl Render for Workspace {
                 this.open_file(path.clone(), cx);
             }
         }));
+        if let Some(welcome) = &self.welcome {
+            root = root.child(
+                div()
+                    .id("welcome-layer")
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .left_0()
+                    .occlude()
+                    .child(welcome.clone()),
+            );
+        }
         root = root.children(self.output_error_layer(cx));
         root = root.children(self.toast_layer(cx));
 
