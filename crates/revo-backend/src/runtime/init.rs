@@ -279,7 +279,6 @@ pub fn start_with_platform(
         obs_vst_enabled = settings.obs_vst_enabled.unwrap_or(false);
         built_in_browser_enabled = settings.built_in_browser_enabled.unwrap_or(false);
     }
-    crate::sources::browser::set_enabled(built_in_browser_enabled);
 
     let root = crate::settings::core::resolve_root_dir(root_dir)?;
     let data_dir = if root.join("data/share/obs/libobs/default.effect").exists() {
@@ -561,6 +560,14 @@ pub fn start_with_platform(
         eprintln!("[init] reset_video_audio ok: {video_config:?}");
 
         unsafe {
+            crate::sources::browser_native::prepare(
+                &core_plugins_dir,
+                saved_settings.ui_profile.as_ref(),
+            );
+            let snapshots =
+                built_in_browser_enabled && !crate::sources::browser_native::available();
+            crate::sources::browser::set_enabled(snapshots);
+
             let mut candidates: Vec<ModuleCandidate> = Vec::new();
             let mut loaded_module_paths = std::collections::HashSet::new();
             let mut duplicate_module_paths = 0usize;
@@ -630,7 +637,9 @@ pub fn start_with_platform(
                         && ["obs-qsv11", "obs-nvenc"]
                             .iter()
                             .any(|entry| normalized_name.contains(entry)));
-                if blocked {
+                let own_browser = std::fs::canonicalize(module_path)
+                    .is_ok_and(|path| crate::sources::browser_native::is_module(&path));
+                if blocked && !own_browser {
                     eprintln!("[plugins] skipped blocked module {}", module.name);
                     continue;
                 }
@@ -737,7 +746,7 @@ pub fn start_with_platform(
                     registered_capture_types.join(", ")
                 }
             );
-            if built_in_browser_enabled {
+            if snapshots {
                 if let Err(err) = crate::sources::browser::register() {
                     eprintln!("[browser] source registration unavailable: {err}");
                 }

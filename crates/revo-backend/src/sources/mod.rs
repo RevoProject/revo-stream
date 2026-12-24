@@ -1,6 +1,7 @@
 pub mod alsa;
 pub mod browser;
 pub mod browser_interact;
+pub mod browser_native;
 pub mod cdp;
 pub mod device_catalog;
 pub mod fonts;

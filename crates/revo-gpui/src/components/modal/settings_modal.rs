@@ -11,6 +11,7 @@ use gpui::{
     Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
     Render, ScrollHandle, SharedString, Subscription, Window,
 };
+use revo_core::settings::BROWSER_ACCELERATION_KEY;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -2383,6 +2384,10 @@ impl SettingsModal {
                     ));
             }
             SettingsSection::Other => {
+                let browser_accelerated = !self
+                    .draft
+                    .profile_value(BROWSER_ACCELERATION_KEY)
+                    .eq_ignore_ascii_case("false");
                 body = body
                     .child(self.group_label("Language"))
                     .child(self.dropdown_row_pairs(
@@ -2521,6 +2526,17 @@ impl SettingsModal {
                         self.draft.bool_value(|s| s.obs_vst_enabled),
                         "toggle-vst",
                         SettingsDraft::toggle_obs_vst,
+                        cx,
+                    ))
+                    .child(self.group_label("Browser sources"))
+                    .child(self.toggle_row(
+                        "Render pages on the graphics card (after restart)",
+                        browser_accelerated,
+                        "toggle-browser-acceleration",
+                        move |draft| {
+                            let next = (!browser_accelerated).to_string();
+                            draft.set_profile_value(BROWSER_ACCELERATION_KEY, next);
+                        },
                         cx,
                     ))
                     .child(self.group_label("Preview and encoding"))
