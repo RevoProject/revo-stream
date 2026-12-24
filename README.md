@@ -80,7 +80,7 @@ Finished checkpoints are listed in
 
 ## Requirements
 
-- Linux (X11 or Wayland), Windows 10/11, or macOS (beta), 64-bit.
+- Linux (X11 or Wayland), Windows 10/11, or macOS 13 or newer (beta), 64-bit.
 - **Linux graphics:** a Vulkan driver with `VK_KHR_dynamic_rendering` (part of
   Vulkan 1.3). Without it, for example with NVIDIA driver 470, RevoStream still
   runs, but the processor draws the window and the preview shows fewer frames.

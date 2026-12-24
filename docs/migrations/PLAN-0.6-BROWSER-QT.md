@@ -43,6 +43,10 @@ Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
 
 Do zrobienia:
 - **OBS 32.1.2 → 33.0.x** we wszystkich paczkach (etap 0 niżej), razem z kolejnymi funkcjami z 0.6.x
+  Skrypty są przygotowane, paczek jeszcze nie zbudowano. `[K]` Nowe wymagania: FFmpeg 8 (na Linuksie
+  budujemy go sami), Xcode 26.5, a dla użytkowników macOS 13 lub nowszy.
+- **WHIP w paczkach**: Linux buduje OBS z `ENABLE_WEBRTC=OFF`, a na Windows `cargo-obs-build` usuwa
+  `obs-webrtc`, więc w 0.5.0 WHIP tam nie działa. `[K]` Na Linuksie trzeba dobudować `libdatachannel`.
 
 ### 0.6.1: przeglądarka
 - źródła przeglądarki i doki przeglądarki (etapy 1-2 niżej), już na OBS 33 z 0.6.0
