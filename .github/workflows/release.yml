@@ -448,13 +448,17 @@ jobs:
 
   release:
     name: Create GitHub Release
-    if: github.event_name == 'push'
+    # One macOS build may fail; select-macos-packages.sh stops when both did.
+    if: >-
+      !cancelled() && github.event_name == 'push' &&
+      needs.version.result == 'success' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.macos.result != 'skipped'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
-    needs: [linux, windows, macos]
+    needs: [version, linux, windows, macos]
     steps:
       # Before the downloads, because it empties the directory.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -479,15 +483,31 @@ jobs:
           name: linux-x64
           path: release/linux
       - name: Download macOS ARM64 artifacts
+        id: macos_arm64
+        continue-on-error: ${{ needs.macos.result != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos-arm64
           path: release/macos-arm64
       - name: Download macOS x64 artifacts
+        id: macos_x64
+        continue-on-error: ${{ needs.macos.result != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos-x64
           path: release/macos-x64
+      - name: Select the macOS packages
+        id: macos
+        env:
+          ARM64: ${{ steps.macos_arm64.outcome }}
+          X64: ${{ steps.macos_x64.outcome }}
+        run: bash scripts/release/select-macos-packages.sh release
+      - name: Say in the notes which macOS package is missing
+        if: steps.macos.outputs.missing != '' && steps.notes.outputs.path != ''
+        env:
+          NOTES: ${{ steps.notes.outputs.path }}
+          MISSING: ${{ steps.macos.outputs.missing }}
+        run: printf '\n> The macOS %s package could not be built for this release.\n' "$MISSING" >> "$NOTES"
       - name: Show release files
         shell: bash
         run: find release -type f -print | sort
@@ -526,7 +546,11 @@ jobs:
 
   dev-release:
     name: Publish dev release
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_dev_release
+    # One macOS build may fail; select-macos-packages.sh stops when both did.
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_dev_release &&
+      needs.version.result == 'success' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.macos.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -550,15 +574,25 @@ jobs:
           name: linux-x64
           path: release/linux
       - name: Download macOS ARM64 artifacts
+        id: macos_arm64
+        continue-on-error: ${{ needs.macos.result != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos-arm64
           path: release/macos-arm64
       - name: Download macOS x64 artifacts
+        id: macos_x64
+        continue-on-error: ${{ needs.macos.result != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos-x64
           path: release/macos-x64
+      - name: Select the macOS packages
+        id: macos
+        env:
+          ARM64: ${{ steps.macos_arm64.outcome }}
+          X64: ${{ steps.macos_x64.outcome }}
+        run: bash scripts/release/select-macos-packages.sh release
       - name: Show dev release files
         shell: bash
         run: find release -type f -print | sort
@@ -582,6 +616,7 @@ jobs:
       - name: Prepare dev release filenames
         env:
           DEV_TAG: ${{ steps.devtag.outputs.tag }}
+          MACOS_ARCHES: ${{ steps.macos.outputs.present }}
         shell: bash
         run: |
           set -euo pipefail
@@ -606,14 +641,17 @@ jobs:
           copy_one release/windows '*.zip' "${PREFIX}-windows-x64.zip"
           copy_one release/windows '*.exe' "${PREFIX}-windows-x64-setup.exe"
           copy_one release/windows '*.msi' "${PREFIX}-windows-x64.msi"
-          copy_one release/macos-arm64 '*.dmg' "${PREFIX}-macos-arm64.dmg"
-          copy_one release/macos-x64 '*.dmg' "${PREFIX}-macos-x64.dmg"
+          MACOS_FILES=()
+          for arch in $MACOS_ARCHES; do
+            copy_one "release/macos-$arch" '*.dmg' "${PREFIX}-macos-$arch.dmg"
+            MACOS_FILES+=("${PREFIX}-macos-$arch.dmg")
+          done
           (
             cd "$DEST"
             sha256sum "${PREFIX}-linux-x64.AppImage" "${PREFIX}-linux-x64.deb" "${PREFIX}-linux-x64.rpm" \
               "${PREFIX}-linux-x64-portable.tar.gz" "${PREFIX}-linux-x64.run" \
               "${PREFIX}-windows-x64.zip" "${PREFIX}-windows-x64-setup.exe" "${PREFIX}-windows-x64.msi" \
-              "${PREFIX}-macos-arm64.dmg" "${PREFIX}-macos-x64.dmg" > "${PREFIX}-SHA256SUMS.txt"
+              "${MACOS_FILES[@]}" > "${PREFIX}-SHA256SUMS.txt"
           )
           find "$DEST" -type f -print | sort
       - name: Attest the dev packages
@@ -623,6 +661,8 @@ jobs:
       - name: Build release notes
         env:
           DEV_TAG: ${{ steps.devtag.outputs.tag }}
+          MACOS_ARCHES: ${{ steps.macos.outputs.present }}
+          MACOS_MISSING: ${{ steps.macos.outputs.missing }}
         shell: bash
         run: |
           set -euo pipefail
@@ -653,7 +693,11 @@ jobs:
             echo "| --- | --- |"
             echo "| Linux x64 | AppImage, DEB, RPM, portable tar.gz, self-extracting .run |"
             echo "| Windows x64 | portable ZIP, NSIS setup EXE, MSI |"
-            echo "| macOS arm64 / x64 | DMG |"
+            echo "| macOS ${MACOS_ARCHES// / / } | DMG |"
+            if [ -n "$MACOS_MISSING" ]; then
+              echo
+              echo "The macOS ${MACOS_MISSING} package could not be built for this release."
+            fi
             echo
             echo "### Commits"
             echo
