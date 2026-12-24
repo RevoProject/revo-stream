@@ -154,3 +154,7 @@ platform:
   `test-window-frame.ps1`.
 - **macOS:** build/audit OBS -> build GPUI + engine -> `package-gpui-app.sh` ->
   post-processing -> `smoke-test-gpui.sh` -> `build-dmg.sh`.
+
+A release needs the Linux and Windows builds and at least one of the two macOS
+builds. When one macOS build is missing, `scripts/release/select-macos-packages.sh`
+lets the release go out without it, and the notes say so.
