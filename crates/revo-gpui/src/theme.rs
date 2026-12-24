@@ -43,6 +43,8 @@ pub struct RevoTheme {
     pub focus_ring: Rgba,
     /// Text on accent, danger, and success backgrounds.
     pub on_accent: Rgba,
+    /// Snow on the buttons and lights below the header.
+    pub festive: bool,
 }
 
 /// Settings > Accessibility options (plan §10). Stored as strings in the
@@ -284,6 +286,22 @@ impl RevoTheme {
         }
     }
 
+    /// Background of the chosen page in a list of pages.
+    pub fn chosen(&self) -> Rgba {
+        match self.festive {
+            true => self.surface_selected,
+            false => self.surface_active,
+        }
+    }
+
+    /// Icons, lines, and frames that mark what is chosen.
+    pub fn chosen_mark(&self) -> Rgba {
+        match self.festive {
+            true => rgb(0xe45c68),
+            false => self.accent,
+        }
+    }
+
     /// Text on a colored background: the ordinary one where it can be read.
     pub fn text_on(&self, background: Rgba) -> Rgba {
         let contrast = |text| contrast_ratio(text, background).unwrap_or(0.);
@@ -324,6 +342,7 @@ impl RevoTheme {
             overlay: rgba(0x000000cc),
             focus_ring: rgb(0x5b7cfa),
             on_accent: rgb(0xffffff),
+            festive: false,
         }
     }
 
@@ -365,6 +384,7 @@ impl RevoTheme {
             overlay: rgba(0x000000d0),
             focus_ring: rgb(0xffffff),
             on_accent: rgb(0xffffff),
+            festive: false,
         }
     }
 
@@ -402,6 +422,42 @@ impl RevoTheme {
         theme
     }
 
+    /// Fir green and berry red, for Christmas.
+    pub fn christmas() -> Self {
+        Self {
+            background: rgb(0x08110d),
+            header: rgb(0x34101a),
+            surface: rgb(0x0d1a14),
+            surface_elevated: rgb(0x13241c),
+            surface_active: rgb(0x1c3529),
+            sidebar: rgb(0x0b1611),
+            surface_selected: rgb(0x451722),
+            border_subtle: rgb(0x1b3026),
+            border: rgb(0x274236),
+            border_strong: rgb(0x3a5c4c),
+            border_selected: rgb(0xb8404c),
+            text_strong: rgb(0xffffff),
+            text: rgb(0xeef3ee),
+            text_secondary: rgb(0xd0dbd3),
+            text_muted: rgb(0xa9b9ae),
+            text_disabled: rgb(0x6f8277),
+            accent: rgb(0x1f824a),
+            accent_hover: rgb(0x258f53),
+            accent_pressed: rgb(0x17663a),
+            danger: rgb(0xd03440),
+            danger_hover: rgb(0xd94a55),
+            danger_pressed: rgb(0xb02a35),
+            success: rgb(0x43c97b),
+            success_hover: rgb(0x62dc94),
+            success_active: rgb(0x15803d),
+            warning: rgb(0xf2c14e),
+            overlay: rgba(0x000000cc),
+            focus_ring: rgb(0xf2c14e),
+            on_accent: rgb(0xffffff),
+            festive: true,
+        }
+    }
+
     pub fn future() -> Self {
         Self {
             background: rgb(0x080810),
@@ -433,6 +489,7 @@ impl RevoTheme {
             overlay: rgba(0x000000cc),
             focus_ring: rgb(0x285cfc),
             on_accent: rgb(0xf4f7fc),
+            festive: false,
         }
     }
 }
@@ -486,6 +543,7 @@ mod tests {
         for (label, theme) in [
             ("classic", RevoTheme::classic()),
             ("future", RevoTheme::future()),
+            ("christmas", RevoTheme::christmas()),
             (
                 "classic high-contrast",
                 RevoTheme::high_contrast(ThemeKind::RevoClassic),
@@ -496,6 +554,10 @@ mod tests {
             ),
         ] {
             assert_text_contrast(&theme, label);
+        }
+        let christmas = RevoTheme::christmas();
+        for filled in [christmas.accent, christmas.danger, christmas.header] {
+            assert!(contrast_ratio(christmas.on_accent, filled).unwrap() >= 4.5);
         }
     }
 

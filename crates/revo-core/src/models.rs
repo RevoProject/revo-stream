@@ -202,6 +202,13 @@ pub struct SourcePropertySpec {
     /// Set for `int` and `float` properties.
     #[serde(default)]
     pub range: Option<PropertyRange>,
+    /// Whether the property means anything with the other values as they are.
+    #[serde(default = "shown")]
+    pub visible: bool,
+}
+
+const fn shown() -> bool {
+    true
 }
 
 /// Full settings payload for one source, mirroring the engine's

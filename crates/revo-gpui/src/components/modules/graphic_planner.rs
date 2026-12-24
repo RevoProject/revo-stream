@@ -16,8 +16,8 @@ use gpui::{
     SharedString, Window,
 };
 use revo_core::planner::{
-    normalize_angle, parse_resolution, snap, Handle, ItemRect, DEFAULT_SCENE_RESOLUTION, HANDLES,
-    MIN_ITEM_SIZE,
+    normalize_angle, parse_resolution, snap, Crop, Handle, ItemRect, DEFAULT_SCENE_RESOLUTION,
+    HANDLES, MIN_ITEM_SIZE,
 };
 use revo_core::service::BackendSnapshot;
 
@@ -49,10 +49,10 @@ pub struct PlannerSource {
     pub rect: ItemRect,
     /// `rect` as the backend last reported it.
     original: ItemRect,
+    pub crop: Crop,
+    original_crop: Crop,
     /// Unscaled, uncropped size.
     base: (f32, f32),
-    /// Full size divided by visible size, per axis.
-    crop_ratio: (f32, f32),
     /// Point of the item the backend's position means, as fractions of its size.
     anchor: (f32, f32),
 }
@@ -68,23 +68,30 @@ impl PlannerSource {
     }
 
     pub fn changed(&self) -> bool {
-        self.rect != self.original
+        self.rect != self.original || self.crop != self.original_crop
     }
 
-    fn item(&self, rect: ItemRect) -> PlannerApplyItem {
+    /// The source as if nothing were cut off.
+    fn uncropped(&self) -> ItemRect {
+        self.rect.recropped(self.base, self.crop, Crop::default())
+    }
+
+    fn item(&self, rect: ItemRect, crop: Crop) -> PlannerApplyItem {
         let (x, y) = rect.point(self.anchor.0, self.anchor.1);
+        let full = rect.recropped(self.base, crop, Crop::default());
         PlannerApplyItem {
             id: self.id.clone(),
             x: x.round() as i32,
             y: y.round() as i32,
-            width: (rect.width * self.crop_ratio.0).round() as i32,
-            height: (rect.height * self.crop_ratio.1).round() as i32,
+            width: full.width.round() as i32,
+            height: full.height.round() as i32,
             rotation: normalize_angle(rect.rotation).round() as i32 % 360,
+            crop,
         }
     }
 }
 
-/// Transform in backend terms: position, full size, and rotation.
+/// Transform in backend terms: position, full size, rotation, and crop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlannerApplyItem {
     pub id: String,
@@ -93,6 +100,7 @@ pub struct PlannerApplyItem {
     pub width: i32,
     pub height: i32,
     pub rotation: i32,
+    pub crop: Crop,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +138,7 @@ pub enum Arrange {
     RotateLeft,
     RotateRight,
     Reset,
+    Uncrop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,20 +148,44 @@ pub enum Field {
     Width,
     Height,
     Rotation,
+    CropLeft,
+    CropRight,
+    CropTop,
+    CropBottom,
 }
 
-const FIELDS: [(Field, &str); 5] = [
+impl Field {
+    /// The side whose crop it is.
+    fn crop(self, crop: &mut Crop) -> Option<&mut i32> {
+        match self {
+            Self::CropLeft => Some(&mut crop.left),
+            Self::CropRight => Some(&mut crop.right),
+            Self::CropTop => Some(&mut crop.top),
+            Self::CropBottom => Some(&mut crop.bottom),
+            _ => None,
+        }
+    }
+}
+
+const FIELDS: [(Field, &str); 9] = [
     (Field::X, "X"),
     (Field::Y, "Y"),
     (Field::Width, "W"),
     (Field::Height, "H"),
     (Field::Rotation, "°"),
+    (Field::CropLeft, "Left"),
+    (Field::CropRight, "Right"),
+    (Field::CropTop, "Top"),
+    (Field::CropBottom, "Bottom"),
 ];
+
+type Placement = (String, ItemRect, Crop);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grab {
     Move,
     Resize(Handle),
+    Crop(Handle),
     Rotate,
 }
 
@@ -162,6 +195,7 @@ struct Drag {
     /// Pointer and item when the drag began, in canvas coordinates.
     from: (f32, f32),
     rect: ItemRect,
+    crop: Crop,
     moved: bool,
 }
 
@@ -223,13 +257,15 @@ pub struct GraphicPlannerPanel {
     scene: Option<String>,
     /// Whether live preview has changed the scene.
     pushed: bool,
-    undo: Vec<Vec<(String, ItemRect)>>,
-    redo: Vec<Vec<(String, ItemRect)>>,
+    undo: Vec<Vec<Placement>>,
+    redo: Vec<Vec<Placement>>,
     /// Source and field of the running series of small steps, which share one
     /// undo entry.
     stepping: Option<(String, Option<Field>)>,
     drag: Option<Drag>,
     hover: Option<Grab>,
+    /// The handles crop instead of resizing, also without Alt.
+    cropping: bool,
     guides: (Option<f32>, Option<f32>),
     editing: Option<(Field, String)>,
     /// The first key replaces the value, as after selecting it all.
@@ -266,6 +302,7 @@ impl GraphicPlannerPanel {
             stepping: None,
             drag: None,
             hover: None,
+            cropping: false,
             guides: (None, None),
             editing: None,
             replace_on_type: false,
@@ -279,6 +316,7 @@ impl GraphicPlannerPanel {
     /// Starts editing the scene as it is now.
     pub fn open(&mut self, snapshot: &BackendSnapshot) {
         self.forget_edits();
+        self.cropping = false;
         self.needs_focus = true;
         let on_air = snapshot.streaming || snapshot.recording;
         self.live = !on_air && self.live_chosen.unwrap_or(true);
@@ -322,6 +360,8 @@ impl GraphicPlannerPanel {
             if let Some(source) = self.sources.iter_mut().find(|source| source.id == kept.id) {
                 source.rect = kept.rect;
                 source.original = kept.original;
+                source.crop = kept.crop;
+                source.original_crop = kept.original_crop;
             }
         }
         if self.selected().is_none() {
@@ -395,14 +435,14 @@ impl GraphicPlannerPanel {
         self.push_undo(state);
     }
 
-    fn state(&self) -> Vec<(String, ItemRect)> {
+    fn state(&self) -> Vec<Placement> {
         self.sources
             .iter()
-            .map(|source| (source.id.clone(), source.rect))
+            .map(|source| (source.id.clone(), source.rect, source.crop))
             .collect()
     }
 
-    fn push_undo(&mut self, state: Vec<(String, ItemRect)>) {
+    fn push_undo(&mut self, state: Vec<Placement>) {
         self.undo.push(state);
         let surplus = self.undo.len().saturating_sub(self.undo_limit);
         self.undo.drain(..surplus);
@@ -410,10 +450,11 @@ impl GraphicPlannerPanel {
         self.stepping = None;
     }
 
-    fn restore(&mut self, state: Vec<(String, ItemRect)>) {
-        for (id, rect) in state {
+    fn restore(&mut self, state: Vec<Placement>) {
+        for (id, rect, crop) in state {
             if let Some(source) = self.sources.iter_mut().find(|source| source.id == id) {
                 source.rect = rect;
+                source.crop = crop;
             }
         }
         self.stepping = None;
@@ -441,16 +482,30 @@ impl GraphicPlannerPanel {
     /// Changes the selected source, recording one undo step if that had an
     /// effect.
     fn edit(&mut self, change: impl FnOnce(ItemRect) -> ItemRect) -> bool {
+        self.edit_both(|rect, crop| (change(rect), crop))
+    }
+
+    /// Shows another part of the selected source.
+    fn edit_crop(&mut self, change: impl FnOnce(Crop) -> Crop) -> bool {
+        let base = self.selected().map(|source| source.base);
+        self.edit_both(|rect, crop| {
+            let next = change(crop);
+            (rect.recropped(base.unwrap_or_default(), crop, next), next)
+        })
+    }
+
+    fn edit_both(&mut self, change: impl FnOnce(ItemRect, Crop) -> (ItemRect, Crop)) -> bool {
         let Some(source) = self.selected().filter(|source| source.editable()) else {
             return false;
         };
-        let rect = change(source.rect);
-        if rect == source.rect {
+        let before = (source.rect, source.crop);
+        let (rect, crop) = change(before.0, before.1);
+        if (rect, crop) == before {
             return false;
         }
         self.remember();
         if let Some(source) = self.selected_mut() {
-            source.rect = rect;
+            (source.rect, source.crop) = (rect, crop);
         }
         true
     }
@@ -462,7 +517,13 @@ impl GraphicPlannerPanel {
         };
         let canvas = (self.canvas.0 as f32, self.canvas.1 as f32);
         let (left, top, right, bottom) = source.rect.bounds();
-        let (base, ratio, original) = (source.base, source.crop_ratio, source.original);
+        let (original, original_crop) = (source.original, source.original_crop);
+        let (base, visible) = (source.base, source.crop.visible(source.base));
+        match how {
+            Arrange::Uncrop => return self.edit_crop(|_| Crop::default()),
+            Arrange::Reset => return self.edit_both(|_, _| (original, original_crop)),
+            _ => {}
+        }
         let size = self.canvas;
         self.edit(|rect| match how {
             Arrange::Fit => rect.fitted(size),
@@ -476,8 +537,8 @@ impl GraphicPlannerPanel {
             Arrange::Original if base.0 > 0. && base.1 > 0. => {
                 let center = rect.center();
                 ItemRect {
-                    width: base.0 / ratio.0,
-                    height: base.1 / ratio.1,
+                    width: visible.0,
+                    height: visible.1,
                     ..rect
                 }
                 .centered_at(center)
@@ -491,23 +552,31 @@ impl GraphicPlannerPanel {
             Arrange::Bottom => rect.moved(0., canvas.1 - bottom),
             Arrange::RotateLeft => rect.rotated_to(rect.rotation - 90.),
             Arrange::RotateRight => rect.rotated_to(rect.rotation + 90.),
-            Arrange::Reset => original,
+            Arrange::Reset | Arrange::Uncrop => rect,
         })
     }
 
     pub fn field_value(&self, field: Field) -> Option<f32> {
-        let rect = self.selected()?.rect;
+        let source = self.selected()?;
+        let (rect, mut crop) = (source.rect, source.crop);
+        if let Some(side) = field.crop(&mut crop) {
+            return Some(*side as f32);
+        }
         Some(match field {
             Field::X => rect.x,
             Field::Y => rect.y,
             Field::Width => rect.width,
             Field::Height => rect.height,
-            Field::Rotation => rect.rotation,
+            _ => rect.rotation,
         })
     }
 
     pub fn set_field(&mut self, field: Field, value: f32) -> bool {
-        self.edit(|rect| with_field(rect, field, value))
+        let Some(source) = self.selected() else {
+            return false;
+        };
+        let base = source.base;
+        self.edit_both(|rect, crop| with_field(rect, crop, base, field, value))
     }
 
     /// Applies what was typed; text that is no number changes nothing.
@@ -543,16 +612,12 @@ impl GraphicPlannerPanel {
         let Some(source) = self.selected().filter(|source| source.editable()) else {
             return false;
         };
-        let rect = source.rect;
-        let next = match field {
-            Some(Field::X) => rect.moved(dx, 0.),
-            Some(Field::Y) => rect.moved(0., dx),
-            Some(Field::Width) => with_field(rect, Field::Width, rect.width + dx),
-            Some(Field::Height) => with_field(rect, Field::Height, rect.height + dx),
-            Some(Field::Rotation) => rect.rotated_to(rect.rotation + dx),
-            None => rect.moved(dx, dy),
+        let (rect, crop) = (source.rect, source.crop);
+        let next = match field.zip(field.and_then(|field| self.field_value(field))) {
+            Some((field, value)) => with_field(rect, crop, source.base, field, value + dx),
+            None => (rect.moved(dx, dy), crop),
         };
-        if next == rect {
+        if next == (rect, crop) {
             return false;
         }
         if self.stepping != series {
@@ -560,16 +625,16 @@ impl GraphicPlannerPanel {
             self.stepping = series;
         }
         if let Some(source) = self.selected_mut() {
-            source.rect = next;
+            (source.rect, source.crop) = next;
         }
         true
     }
 
-    fn changes(&self, pick: impl Fn(&PlannerSource) -> ItemRect) -> Vec<PlannerApplyItem> {
+    fn changes(&self, pick: fn(&PlannerSource) -> PlannerApplyItem) -> Vec<PlannerApplyItem> {
         self.sources
             .iter()
             .filter(|source| source.changed())
-            .map(|source| source.item(pick(source)))
+            .map(pick)
             .collect()
     }
 
@@ -577,8 +642,8 @@ impl GraphicPlannerPanel {
     pub fn apply(&mut self) -> PlannerEvent {
         self.commit_field();
         PlannerEvent::Apply {
-            items: self.changes(|source| source.rect),
-            previous: self.changes(|source| source.original),
+            items: self.changes(|source| source.item(source.rect, source.crop)),
+            previous: self.changes(|source| source.item(source.original, source.original_crop)),
         }
     }
 
@@ -591,7 +656,7 @@ impl GraphicPlannerPanel {
                 .iter()
                 .filter(|source| source.placed())
                 .filter(|source| source.changed() || self.touched(&source.id))
-                .map(|source| source.item(source.rect))
+                .map(|source| source.item(source.rect, source.crop))
                 .collect(),
         }
     }
@@ -605,7 +670,9 @@ impl GraphicPlannerPanel {
             .iter()
             .chain(&self.redo)
             .flatten()
-            .any(|(other, rect)| other == id && *rect != source.original)
+            .any(|(other, rect, crop)| {
+                other == id && (*rect != source.original || *crop != source.original_crop)
+            })
     }
 
     fn show_live(&mut self, changed: bool, cx: &mut Context<Self>) {
@@ -634,7 +701,7 @@ impl GraphicPlannerPanel {
             .iter()
             .filter(|source| source.changed() || self.touched(&source.id))
             .filter(|source| source.original.width > 0.)
-            .map(|source| source.item(source.original))
+            .map(|source| source.item(source.original, source.original_crop))
             .collect()
     }
 
@@ -670,13 +737,24 @@ impl GraphicPlannerPanel {
         }
     }
 
+    /// Whether the handles of the selection crop it.
+    fn crops(&self) -> bool {
+        match self.drag.map(|drag| drag.grab).or(self.hover) {
+            Some(Grab::Crop(_)) => true,
+            Some(Grab::Resize(_)) => false,
+            _ => self.cropping,
+        }
+    }
+
     fn view(&self) -> Option<View> {
         Some(View::new(self.area.get()?, self.canvas))
     }
 
     /// What a press at this position would take hold of. Handles of the
     /// selected source win over sources lying on top of it.
-    fn grab_at(&self, position: Point<Pixels>) -> Option<(String, Grab)> {
+    /// With `crop` the handles crop.
+    fn grab_at(&self, position: Point<Pixels>, crop: bool) -> Option<(String, Grab)> {
+        let crop = crop || self.cropping;
         let view = self.view()?;
         let at = view.to_canvas(position);
         let near = |target: (f32, f32)| {
@@ -690,7 +768,11 @@ impl GraphicPlannerPanel {
             let handles = HANDLES.iter().filter(|handle| handle.0 * handle.1 != 0);
             for handle in handles.chain(HANDLES.iter()) {
                 if near(source.rect.handle_position(*handle)) {
-                    return Some((source.id.clone(), Grab::Resize(*handle)));
+                    let grab = match crop {
+                        true => Grab::Crop(*handle),
+                        false => Grab::Resize(*handle),
+                    };
+                    return Some((source.id.clone(), grab));
                 }
             }
             // Keeps a covered selection movable.
@@ -714,14 +796,19 @@ impl GraphicPlannerPanel {
             .map(|source| source.id.clone())
     }
 
-    fn begin_drag(&mut self, position: Point<Pixels>, double: bool) -> Option<PlannerEvent> {
+    fn begin_drag(
+        &mut self,
+        position: Point<Pixels>,
+        double: bool,
+        crop: bool,
+    ) -> Option<PlannerEvent> {
         self.commit_field();
         let view = self.view()?;
         let at = view.to_canvas(position);
         // A double click reaches the source lying on top of the selection.
         let (id, grab) = match double.then(|| self.top_at(at)).flatten() {
             Some(top) => (top, Grab::Move),
-            None => self.grab_at(position)?,
+            None => self.grab_at(position, crop)?,
         };
         let event = self.select(&id);
         if let Some(source) = self.selected().filter(|source| source.editable()) {
@@ -729,6 +816,7 @@ impl GraphicPlannerPanel {
                 grab,
                 from: at,
                 rect: source.rect,
+                crop: source.crop,
                 moved: false,
             });
         }
@@ -763,6 +851,10 @@ impl GraphicPlannerPanel {
         let reach = if free { -1. } else { SNAP_DISTANCE / scale };
         let lines = self.snap_lines();
         let mut guides = (None, None);
+        let Some(base) = self.selected().map(|source| source.base) else {
+            return;
+        };
+        let mut crop = drag.crop;
         let rect = match drag.grab {
             Grab::Move => {
                 let mut rect = drag.rect.moved(dx, dy);
@@ -813,6 +905,21 @@ impl GraphicPlannerPanel {
                 }
                 rect
             }
+            Grab::Crop(handle) => {
+                let edge = drag.rect.handle_position(handle);
+                let edge = (edge.0 + dx, edge.1 + dy);
+                let straight = drag.rect.rotation == 0.;
+                let to_line = |moves: i8, edge: f32, lines: &[f32]| {
+                    snap(&[edge], lines, reach).filter(|_| straight && moves != 0)
+                };
+                let by_x = to_line(handle.0, edge.0, &lines.0);
+                let by_y = to_line(handle.1, edge.1, &lines.1);
+                guides = (by_x.map(|(_, line)| line), by_y.map(|(_, line)| line));
+                let dx = dx + by_x.map_or(0., |(by, _)| by);
+                let dy = dy + by_y.map_or(0., |(by, _)| by);
+                crop = drag.rect.crop_dragged(base, drag.crop, handle, dx, dy);
+                drag.rect.recropped(base, drag.crop, crop)
+            }
             Grab::Rotate => {
                 let center = drag.rect.center();
                 let mut angle = (at.1 - center.1).atan2(at.0 - center.0).to_degrees() + 90.;
@@ -831,8 +938,15 @@ impl GraphicPlannerPanel {
         self.drag = Some(drag);
         self.guides = guides;
         if let Some(source) = self.selected_mut() {
-            source.rect = rect;
+            (source.rect, source.crop) = (rect, crop);
         }
+    }
+
+    /// Whether these keys switch snapping off. Alt already means cropping when
+    /// that is what is being dragged.
+    fn places_freely(&self, keys: gpui::Modifiers) -> bool {
+        let crops = matches!(self.drag.map(|drag| drag.grab), Some(Grab::Crop(_)));
+        keys.control || (keys.alt && !crops)
     }
 
     /// Ends the drag; `true` when it changed something.
@@ -985,13 +1099,20 @@ impl GraphicPlannerPanel {
             .collect();
         let cursor = match self.drag.map(|drag| drag.grab).or(self.hover) {
             Some(Grab::Rotate) => CursorStyle::Crosshair,
-            Some(Grab::Resize((_, 0))) => CursorStyle::ResizeLeftRight,
-            Some(Grab::Resize((0, _))) => CursorStyle::ResizeUpDown,
-            Some(Grab::Resize((x, y))) if x == y => CursorStyle::ResizeUpLeftDownRight,
-            Some(Grab::Resize(_)) => CursorStyle::ResizeUpRightDownLeft,
+            Some(Grab::Resize((_, 0)) | Grab::Crop((_, 0))) => CursorStyle::ResizeLeftRight,
+            Some(Grab::Resize((0, _)) | Grab::Crop((0, _))) => CursorStyle::ResizeUpDown,
+            Some(Grab::Resize((x, y)) | Grab::Crop((x, y))) if x == y => {
+                CursorStyle::ResizeUpLeftDownRight
+            }
+            Some(Grab::Resize(_) | Grab::Crop(_)) => CursorStyle::ResizeUpRightDownLeft,
             Some(Grab::Move) => CursorStyle::PointingHand,
             None => CursorStyle::Arrow,
         };
+        let crops = self.crops();
+        let uncropped = self
+            .selected()
+            .filter(|source| crops && source.editable())
+            .map(PlannerSource::uncropped);
         let measured = Rc::clone(&self.area);
         let entity = cx.entity_id();
         div()
@@ -1011,8 +1132,9 @@ impl GraphicPlannerPanel {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     this.focus.focus(window);
-                    if let Some(selected) = this.begin_drag(event.position, event.click_count == 2)
-                    {
+                    let double = event.click_count == 2;
+                    let selected = this.begin_drag(event.position, double, event.modifiers.alt);
+                    if let Some(selected) = selected {
                         cx.emit(selected);
                     }
                     cx.notify();
@@ -1042,8 +1164,12 @@ impl GraphicPlannerPanel {
                             let _ = window.paint_image(page, Default::default(), frame, 0, false);
                         }
                         window.paint_quad(outline(page, theme.border_strong, BorderStyle::Solid));
+                        if let Some(rect) = uncropped {
+                            let corners = rect.corners().map(|corner| view.to_screen(corner));
+                            stroke(&corners, true, 1., theme.text_muted, window);
+                        }
                         for (rect, selected, editable) in items {
-                            paint_item(view, &rect, selected, editable, theme, window);
+                            paint_item(view, &rect, selected, editable, crops, theme, window);
                         }
                         let line = |from: (f32, f32), to: (f32, f32), window: &mut Window| {
                             stroke(
@@ -1202,6 +1328,9 @@ impl GraphicPlannerPanel {
         let editable = self.selected().is_some_and(PlannerSource::editable);
         let mut grid = div().flex().flex_row().flex_wrap().gap_2();
         for (field, label) in FIELDS {
+            if field == Field::CropLeft {
+                grid = grid.child(self.crop_switch(editable, cx));
+            }
             let editing = self.editing.as_ref().filter(|(other, _)| *other == field);
             let text = match editing {
                 Some((_, text)) if self.replace_on_type => text.clone(),
@@ -1271,6 +1400,29 @@ impl GraphicPlannerPanel {
         })
     }
 
+    /// Heads the crop fields and lets the handles crop without a key.
+    fn crop_switch(&self, editable: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .id("planner-crop")
+            .flex()
+            .items_center()
+            .justify_between()
+            .w(px(208.))
+            .text_size(crate::theme::text_px(12.))
+            .text_color(theme.text_secondary)
+            .child("Crop with the handles")
+            .child(switch(self.cropping, theme))
+            .when(editable, |row| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus.focus(window);
+                        this.cropping = !this.cropping;
+                        cx.notify();
+                    }))
+            })
+    }
+
     fn arrange_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let enabled = self.selected().is_some_and(PlannerSource::editable);
@@ -1299,6 +1451,7 @@ impl GraphicPlannerPanel {
                 &[
                     ("−90°", Arrange::RotateLeft),
                     ("+90°", Arrange::RotateRight),
+                    ("Uncrop", Arrange::Uncrop),
                     ("Reset", Arrange::Reset),
                 ],
             ),
@@ -1426,15 +1579,42 @@ impl GraphicPlannerPanel {
 }
 
 /// Sets one value; sizes grow from the item's own top-left corner.
-fn with_field(mut rect: ItemRect, field: Field, value: f32) -> ItemRect {
+fn with_field(
+    mut rect: ItemRect,
+    crop: Crop,
+    base: (f32, f32),
+    field: Field,
+    value: f32,
+) -> (ItemRect, Crop) {
+    let handle = match field {
+        Field::CropLeft => Some((-1, 0)),
+        Field::CropRight => Some((1, 0)),
+        Field::CropTop => Some((0, -1)),
+        Field::CropBottom => Some((0, 1)),
+        _ => None,
+    };
+    if let Some(handle) = handle {
+        // From an upright item of the source's own size, a pixel is a pixel.
+        let (width, height) = crop.visible(base);
+        let mut now = crop;
+        let side = field.crop(&mut now).map_or(0, |side| *side) as f32;
+        let by = (value - side) * -f32::from(handle.0 + handle.1);
+        let upright = ItemRect {
+            width,
+            height,
+            ..ItemRect::default()
+        };
+        let next = upright.crop_dragged(base, crop, handle, by, by);
+        return (rect.recropped(base, crop, next), next);
+    }
     match field {
         Field::X => rect.x = value,
         Field::Y => rect.y = value,
         Field::Width => rect.width = value.clamp(MIN_ITEM_SIZE, 16384.),
         Field::Height => rect.height = value.clamp(MIN_ITEM_SIZE, 16384.),
-        Field::Rotation => return rect.rotated_to(value),
+        _ => rect = rect.rotated_to(value),
     }
-    rect
+    (rect, crop)
 }
 
 fn read_sources(snapshot: &BackendSnapshot) -> Vec<PlannerSource> {
@@ -1448,16 +1628,19 @@ fn read_sources(snapshot: &BackendSnapshot) -> Vec<PlannerSource> {
                 .find(|placed| placed.id == item.id)
                 .cloned()
                 .unwrap_or_default();
-            let visible = (
-                (placed.width - placed.cropped.0) as f32,
-                (placed.height - placed.cropped.1) as f32,
-            );
+            let base = (placed.base.0 as f32, placed.base.1 as f32);
+            let full = ItemRect {
+                width: placed.width as f32,
+                height: placed.height as f32,
+                ..ItemRect::default()
+            };
+            let visible = full.recropped(base, Crop::default(), placed.crop);
             let anchor = (placed.anchor.0 as f32 / 2., placed.anchor.1 as f32 / 2.);
             let at_origin = ItemRect {
                 x: 0.,
                 y: 0.,
-                width: visible.0.max(0.),
-                height: visible.1.max(0.),
+                width: visible.width.max(0.),
+                height: visible.height.max(0.),
                 rotation: normalize_angle(placed.rotation as f32),
             };
             let (offset_x, offset_y) = at_origin.point(anchor.0, anchor.1);
@@ -1471,11 +1654,9 @@ fn read_sources(snapshot: &BackendSnapshot) -> Vec<PlannerSource> {
                 locked: snapshot.locked_sources.contains(&item.id),
                 rect,
                 original: rect,
-                base: (placed.base.0 as f32, placed.base.1 as f32),
-                crop_ratio: (
-                    placed.width as f32 / visible.0.max(1.),
-                    placed.height as f32 / visible.1.max(1.),
-                ),
+                crop: placed.crop,
+                original_crop: placed.crop,
+                base,
                 anchor,
             }
         })
@@ -1495,11 +1676,13 @@ fn paint_item(
     rect: &ItemRect,
     selected: bool,
     editable: bool,
+    crops: bool,
     theme: RevoTheme,
     window: &mut Window,
 ) {
     let corners = rect.corners().map(|corner| view.to_screen(corner));
     let color = match (selected, editable) {
+        (true, true) if crops => theme.success,
         (true, true) => theme.accent,
         (true, false) => theme.warning,
         (false, _) => Rgba {
@@ -1521,7 +1704,7 @@ fn paint_item(
         let bounds = Bounds::centered_at(at, size(px(HANDLE_SIZE), px(HANDLE_SIZE)));
         let quad = fill(bounds, theme.text_strong)
             .border_widths(1.)
-            .border_color(theme.accent)
+            .border_color(color)
             .corner_radii(px(if round { HANDLE_SIZE / 2. } else { 1. }));
         window.paint_quad(quad);
     };
@@ -1579,8 +1762,9 @@ impl Render for GraphicPlannerPanel {
             .child(
                 ScrollArea::new("planner-side", theme, controls).outer(|area| area.flex_initial()),
             );
-        let hint = "Arrows move by 1 px, Shift by 10. Alt: no snapping. Shift on a corner: free \
-                    proportions, while rotating: 15° steps. Tab: next source.";
+        let hint = "Arrows move by 1 px, Shift by 10. Alt on a handle: crop. Ctrl: no snapping. \
+                    Shift on a corner: free proportions, while rotating: 15° steps. Tab: next \
+                    source.";
         let body = div()
             .flex()
             .flex_row()
@@ -1626,7 +1810,7 @@ impl Render for GraphicPlannerPanel {
                                 this.drag_to(
                                     view.to_canvas(event.position),
                                     view.scale,
-                                    event.modifiers.alt,
+                                    this.places_freely(event.modifiers),
                                     event.modifiers.shift,
                                 );
                                 cx.notify();
@@ -1637,7 +1821,9 @@ impl Render for GraphicPlannerPanel {
                             }
                             return;
                         }
-                        let hover = this.grab_at(event.position).map(|(_, grab)| grab);
+                        let hover = this
+                            .grab_at(event.position, event.modifiers.alt)
+                            .map(|(_, grab)| grab);
                         if this.hover != hover {
                             this.hover = hover;
                             cx.notify();

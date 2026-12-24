@@ -473,6 +473,7 @@ impl Render for SourcesPanel {
                             ))
                             .text_color(self.theme.text_on(self.theme.accent))
                             .child("Add source")
+                            .map(|button| crate::festive::snowy(button, self.theme))
                             .on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::AddSource)),
                             ),

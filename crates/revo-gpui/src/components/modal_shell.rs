@@ -92,7 +92,7 @@ pub fn action_button(
         ButtonKind::Primary => (theme.accent, theme.accent_hover, theme.on_accent),
         ButtonKind::Danger => (theme.danger, theme.danger_hover, theme.on_accent),
     };
-    div()
+    let button = div()
         .id(id)
         .flex()
         .flex_none()
@@ -116,7 +116,11 @@ pub fn action_button(
                     .text_color(theme.text_disabled)
             }
         })
-        .child(label.into())
+        .child(label.into());
+    match enabled {
+        true => crate::festive::snowy(button, theme),
+        false => button,
+    }
 }
 
 /// On/off switch; the row around it takes the click.

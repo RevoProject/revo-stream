@@ -943,7 +943,7 @@ impl WindowsWindowInner {
         let handled = !func(input).propagate;
         self.state.borrow_mut().callbacks.input = Some(func);
 
-        if handled { Some(0) } else { None }
+        if handled && self.hide_title_bar { Some(0) } else { None }
     }
 
     fn handle_nc_mouse_down_msg(
@@ -976,12 +976,18 @@ impl WindowsWindowInner {
             let handled = !result.propagate || result.default_prevented;
             self.state.borrow_mut().callbacks.input = Some(func);
 
-            if handled {
+            // RevoStream: a frame that Windows draws also belongs to Windows.
+            if handled && self.hide_title_bar {
                 return Some(0);
             }
         } else {
             drop(lock);
         };
+
+        // RevoStream: so do its buttons, which Windows follows until release.
+        if !self.hide_title_bar {
+            return None;
+        }
 
         // Since these are handled in handle_nc_mouse_up_msg we must prevent the default window proc
         if button == MouseButton::Left {
@@ -1023,7 +1029,7 @@ impl WindowsWindowInner {
             let handled = !func(input).propagate;
             self.state.borrow_mut().callbacks.input = Some(func);
 
-            if handled {
+            if handled && self.hide_title_bar {
                 return Some(0);
             }
         } else {

@@ -161,6 +161,25 @@ pub struct ItemRect {
     pub rotation: f32,
 }
 
+/// What is cut off each side of a source, in its own pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Crop {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Crop {
+    /// What is left of a source of this size.
+    pub fn visible(&self, base: (f32, f32)) -> (f32, f32) {
+        (
+            base.0 - (self.left + self.right) as f32,
+            base.1 - (self.top + self.bottom) as f32,
+        )
+    }
+}
+
 /// Which sides a resize handle moves: -1 left/top, 0 neither, 1 right/bottom.
 pub type Handle = (i8, i8);
 
@@ -278,6 +297,62 @@ impl ItemRect {
         self.with_size(handle, width, height)
     }
 
+    /// Canvas pixels per source pixel, for an item showing this part of it.
+    pub fn scale(&self, base: (f32, f32), crop: Crop) -> Option<(f32, f32)> {
+        let visible = crop.visible(base);
+        (visible.0 >= 1. && visible.1 >= 1. && self.width > 0. && self.height > 0.)
+            .then(|| (self.width / visible.0, self.height / visible.1))
+    }
+
+    /// Shows another part of the source; what was visible stays where it is.
+    pub fn recropped(mut self, base: (f32, f32), from: Crop, to: Crop) -> Self {
+        let Some((scale_x, scale_y)) = self.scale(base, from) else {
+            return self;
+        };
+        let (x, y) = rotate(
+            (to.left - from.left) as f32 * scale_x,
+            (to.top - from.top) as f32 * scale_y,
+            self.rotation,
+        );
+        let visible = to.visible(base);
+        self.width = visible.0 * scale_x;
+        self.height = visible.1 * scale_y;
+        self.moved(x, y)
+    }
+
+    /// The crop after dragging a handle by a canvas distance.
+    pub fn crop_dragged(
+        &self,
+        base: (f32, f32),
+        crop: Crop,
+        handle: Handle,
+        dx: f32,
+        dy: f32,
+    ) -> Crop {
+        let Some((scale_x, scale_y)) = self.scale(base, crop) else {
+            return crop;
+        };
+        let (dx, dy) = rotate(dx, dy, -self.rotation);
+        // Enough stays visible to take hold of it again.
+        let side = |now: i32, other: i32, by: f32, full: f32, scale: f32| {
+            let least = (MIN_ITEM_SIZE / scale).ceil().max(1.) as i32;
+            let most = (full as i32 - other - least).max(now);
+            (now + by.round() as i32).clamp(0, most)
+        };
+        let mut next = crop;
+        match handle.0 {
+            -1 => next.left = side(crop.left, crop.right, dx / scale_x, base.0, scale_x),
+            1 => next.right = side(crop.right, crop.left, -dx / scale_x, base.0, scale_x),
+            _ => {}
+        }
+        match handle.1 {
+            -1 => next.top = side(crop.top, crop.bottom, dy / scale_y, base.1, scale_y),
+            1 => next.bottom = side(crop.bottom, crop.top, -dy / scale_y, base.1, scale_y),
+            _ => {}
+        }
+        next
+    }
+
     /// Largest size with the same proportions that fits the canvas, centered
     /// and upright.
     pub fn fitted(mut self, canvas: (u32, u32)) -> Self {
@@ -318,6 +393,58 @@ mod item_tests {
 
     fn close(a: (f32, f32), b: (f32, f32)) -> bool {
         (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01
+    }
+
+    #[test]
+    fn cropping_keeps_the_picture_in_place_at_any_angle() {
+        // Half size: two source pixels for one on the canvas.
+        let base = (800., 400.);
+        let from = Crop::default();
+        for rotation in [0., 30., 90., 200., 345.] {
+            let before = item().rotated_to(rotation);
+            for handle in HANDLES {
+                let inwards = rotate(
+                    -40. * f32::from(handle.0),
+                    -20. * f32::from(handle.1),
+                    rotation,
+                );
+                let to = before.crop_dragged(base, from, handle, inwards.0, inwards.1);
+                let expected = |side: bool, by| if side { by } else { 0 };
+                assert_eq!(to.left, expected(handle.0 < 0, 80));
+                assert_eq!(to.right, expected(handle.0 > 0, 80));
+                assert_eq!(to.top, expected(handle.1 < 0, 40));
+                assert_eq!(to.bottom, expected(handle.1 > 0, 40));
+                let after = before.recropped(base, from, to);
+                let opposite = (-handle.0, -handle.1);
+                assert!(close(
+                    before.handle_position(opposite),
+                    after.handle_position(opposite)
+                ));
+                let back = after.recropped(base, to, from);
+                assert!(close((back.x, back.y), (before.x, before.y)));
+                assert!(close(
+                    (back.width, back.height),
+                    (before.width, before.height)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn crops_stay_within_the_source() {
+        let base = (800., 400.);
+        let crop = Crop {
+            left: 100,
+            ..Crop::default()
+        };
+        let item = item();
+        let left = |dx| item.crop_dragged(base, crop, (-1, 0), dx, 0.).left;
+        assert_eq!(left(-9999.), 0);
+        let most = left(9999.);
+        let shown = item.recropped(base, crop, Crop { left: most, ..crop });
+        assert!(shown.width >= MIN_ITEM_SIZE && shown.width < MIN_ITEM_SIZE + 1.);
+        // Without a size there is nothing to crop.
+        assert_eq!(item.crop_dragged((0., 0.), crop, (-1, 0), 50., 0.), crop);
     }
 
     #[test]

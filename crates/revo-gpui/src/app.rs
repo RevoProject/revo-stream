@@ -227,6 +227,7 @@ fn transform_commands(items: Vec<PlannerApplyItem>) -> Vec<BackendCommand> {
             width: item.width,
             height: item.height,
             rotation: item.rotation,
+            crop: Some(item.crop),
         })
         .collect()
 }
@@ -775,6 +776,9 @@ pub struct Workspace {
     /// The interface style already applied from `ui_profile` (Svelte Look
     /// section); `None` until the first snapshot carries the profile.
     applied_theme_style: Option<String>,
+    /// Month and day, for the Christmas look.
+    today: fn() -> (u32, u32),
+    lights_task: Option<gpui::Task<()>>,
     /// Source settings fetched once per source when the first snapshots
     /// arrive and kept warm so the editor and quick actions open with an
     /// instant prefill (every open still revalidates in the background).
@@ -1115,6 +1119,7 @@ impl Workspace {
                 version: env!("REVO_BUILD_VERSION").into(),
                 ..HeaderBarState::default()
             },
+            lights: None,
             theme,
         });
         let scenes = cx.new(|_| ScenesPanel {
@@ -1297,6 +1302,8 @@ impl Workspace {
             source_properties_modal: None,
             pending_source: None,
             applied_theme_style: None,
+            today: crate::festive::today,
+            lights_task: None,
             source_settings_cache: std::collections::HashMap::new(),
             settings_warmed: std::collections::HashSet::new(),
             panel_band_height: 240.0,
@@ -2037,19 +2044,22 @@ impl Workspace {
     }
 
     fn apply_theme_style(&mut self, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
-        let Some(profile) = snapshot
-            .settings
-            .as_ref()
-            .and_then(|s| s.ui_profile.as_ref())
-        else {
+        let Some(settings) = snapshot.settings.as_ref() else {
             return;
         };
-        // Without a chosen style the other options still apply.
+        // Without a chosen style, or any profile, the other options still apply.
+        let profile = settings.ui_profile.as_ref();
+        let profile = profile.unwrap_or(&serde_json::Value::Null);
         let style = profile
             .get("interface_style")
             .and_then(|v| v.as_str())
             .unwrap_or("future");
-        let look = crate::themes::look(style, &snapshot.themes);
+        let mut look = crate::themes::look(style, &snapshot.themes);
+        let wanted = profile.get(crate::festive::PROFILE_KEY).is_none()
+            || Self::profile_flag(profile, crate::festive::PROFILE_KEY);
+        if wanted && crate::festive::in_season((self.today)()) {
+            look.theme = RevoTheme::christmas();
+        }
         // Plan §10: accessibility flags live in the same profile document and
         // must re-apply when only they change, so the cache key includes them.
         let a11y = crate::theme::Accessibility {
@@ -2079,6 +2089,28 @@ impl Workspace {
         self.ui_font = a11y.font_family.resolve(&cx.text_system().all_font_names());
         self.square_corners = look.square;
         self.apply_theme_to_views(look.theme.with_accessibility(look.kind, a11y), cx);
+        self.animate_lights(cx);
+    }
+
+    /// Lets the Christmas lights fade, as long as there are any.
+    fn animate_lights(&mut self, cx: &mut Context<'_, Self>) {
+        let animated = self.theme.festive && !self.state.accessibility.reduce_motion;
+        self.header.update(cx, |header, _| {
+            header.lights = animated.then(|| header.lights.unwrap_or(0));
+        });
+        self.lights_task = animated.then(|| {
+            let header = self.header.downgrade();
+            cx.spawn(async move |_, cx| loop {
+                cx.background_executor().timer(crate::festive::STEP).await;
+                let shown = header.update(cx, |header, cx| {
+                    header.lights = header.lights.map(|step| step.wrapping_add(1));
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            })
+        });
     }
 
     /// Re-seeds the shared palette on every view that renders with it
@@ -4269,6 +4301,7 @@ impl Workspace {
                                 width: previous.width,
                                 height: previous.height,
                                 rotation: previous.rotation,
+                                crop: None,
                             }],
                             redo: vec![BackendCommand::SetSourceTransform {
                                 id: id.clone(),
@@ -4277,6 +4310,7 @@ impl Workspace {
                                 width,
                                 height,
                                 rotation,
+                                crop: None,
                             }],
                         });
                     }
@@ -4289,6 +4323,7 @@ impl Workspace {
                             width,
                             height,
                             rotation,
+                            crop: None,
                         }],
                         cx,
                     );
@@ -4311,6 +4346,7 @@ impl Workspace {
                                 width: previous[2],
                                 height: previous[3],
                                 rotation: previous[4],
+                                crop: None,
                             }],
                             redo: vec![BackendCommand::SetSourceTransform {
                                 id: id.clone(),
@@ -4319,6 +4355,7 @@ impl Workspace {
                                 width: transform[2],
                                 height: transform[3],
                                 rotation: transform[4],
+                                crop: None,
                             }],
                         });
                     }
@@ -4367,6 +4404,7 @@ impl Workspace {
                             width,
                             height,
                             rotation,
+                            crop: None,
                         });
                     }
                     this.dispatch(commands, cx);
@@ -4397,6 +4435,36 @@ impl Workspace {
                     // so nothing is dropped while its own event is emitting.
                     this.route_event(ComponentEvent::EditSource(id), cx);
                 }
+                SourcePropertiesEvent::ReviseProperties {
+                    filter,
+                    draft,
+                    revision,
+                } => {
+                    let Some(modal) = this.source_properties_modal.clone() else {
+                        return;
+                    };
+                    let id = modal.read(cx).source_id.clone();
+                    let backend = this.backend.clone();
+                    cx.spawn(async move |_, cx| {
+                        let name = filter.as_ref().map(|(name, _)| name.clone());
+                        let settings = cx.background_executor().spawn(async move {
+                            use crate::services::{draft_source_settings, fetch_filter_settings};
+                            match filter {
+                                Some((name, kind)) => {
+                                    fetch_filter_settings(&backend, &id, &name, &kind, draft)
+                                }
+                                None => draft_source_settings(&backend, &id, draft),
+                            }
+                        });
+                        if let Some(settings) = settings.await {
+                            let specs = settings.source_properties;
+                            let _ = modal.update(cx, |modal, cx| {
+                                modal.properties_revised(revision, name.as_deref(), specs, cx)
+                            });
+                        }
+                    })
+                    .detach();
+                }
                 SourcePropertiesEvent::FetchFilterSettings { filter_name, kind } => {
                     // One background round trip for the expanded filter's
                     // typed settings; mock builds resolve to None and the
@@ -4418,6 +4486,7 @@ impl Workspace {
                                     &fetch_source,
                                     &fetch_name,
                                     &kind,
+                                    Default::default(),
                                 )
                             })
                             .await;

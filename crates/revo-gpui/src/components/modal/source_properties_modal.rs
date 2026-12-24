@@ -76,6 +76,13 @@ pub enum SourcePropertiesEvent {
     },
     /// Fetch one filter's typed settings for the per-filter accordion
     /// (editor mode); UI-only, never dispatches a backend command.
+    /// Asks which properties matter now that these values are as they are.
+    ReviseProperties {
+        /// Name and kind; without them it is the source itself.
+        filter: Option<(String, String)>,
+        draft: HashMap<String, String>,
+        revision: u64,
+    },
     FetchFilterSettings {
         filter_name: String,
         kind: String,
@@ -87,6 +94,47 @@ pub enum SourcePropertiesEvent {
 #[derive(Clone, Debug, Default)]
 struct NumberDraft {
     value: String,
+}
+
+fn list_options(spec: &SourcePropertySpec) -> Vec<(String, String)> {
+    spec.options
+        .iter()
+        .map(|option| (option.value.clone(), option.label.clone()))
+        .collect()
+}
+
+fn new_draft(spec: &SourcePropertySpec, value: Option<String>) -> ParamDraft {
+    match spec.kind.as_str() {
+        "bool" => ParamDraft::Bool(matches!(value.as_deref(), Some("true" | "1"))),
+        "list" => {
+            let options = list_options(spec);
+            // libobs reads a choice that was never made as one of these.
+            let unset = || {
+                let offered = |value: &&str| options.iter().any(|(other, _)| other == value);
+                ["", "false", "0"].into_iter().find(offered)
+            };
+            let value = value.unwrap_or_else(|| unset().unwrap_or_default().to_string());
+            ParamDraft::List { value, options }
+        }
+        _ => ParamDraft::Text(value.unwrap_or_default()),
+    }
+}
+
+/// An explanation when a number is none.
+fn valid_value(spec: &SourcePropertySpec, draft: &ParamDraft) -> Result<(), String> {
+    let ParamDraft::Text(text) = draft else {
+        return Ok(());
+    };
+    let (valid, what) = match spec.kind.as_str() {
+        "int" => (text.trim().parse::<i64>().is_ok(), "a whole number"),
+        "float" => (text.trim().parse::<f64>().is_ok(), "a number"),
+        _ => (true, ""),
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("{} must be {what}", spec.label))
+    }
 }
 
 /// Rebuilds the General-tab spec list: the libobs "font" property is a
@@ -107,6 +155,7 @@ fn rebuild_specs(specs: Vec<SourcePropertySpec>) -> Vec<SourcePropertySpec> {
                 hint: String::new(),
                 options: Vec::new(),
                 range: None,
+                visible: spec.visible,
             });
             rebuilt.push(SourcePropertySpec {
                 key: "font_size".into(),
@@ -115,6 +164,7 @@ fn rebuild_specs(specs: Vec<SourcePropertySpec>) -> Vec<SourcePropertySpec> {
                 hint: String::new(),
                 options: Vec::new(),
                 range: None,
+                visible: spec.visible,
             });
         } else {
             rebuilt.push(spec);
@@ -138,21 +188,10 @@ fn collected_filter_param_values(
             if spec.key == "font_size" && value.trim().is_empty() {
                 continue;
             }
-            match spec.kind.as_str() {
-                "int" => {
-                    let _ = value
-                        .trim()
-                        .parse::<i64>()
-                        .map_err(|_| format!("{} must be a whole number", spec.label))?;
-                }
-                "float" => {
-                    let _ = value
-                        .trim()
-                        .parse::<f64>()
-                        .map_err(|_| format!("{} must be a number", spec.label))?;
-                }
-                _ => {}
-            }
+        }
+        match valid_value(spec, draft) {
+            Err(_) if !spec.visible => continue,
+            checked => checked?,
         }
         out.push((spec.key.clone(), draft.value()));
     }
@@ -306,6 +345,8 @@ pub struct SourcePropertiesModal {
     name_draft: String,
     /// Typed property drafts seeded from the engine settings, in spec order.
     params: Vec<(SourcePropertySpec, ParamDraft)>,
+    /// Counts the changes of properties, so that late answers are dropped.
+    revision: u64,
     seeded_transform: Option<[i32; 5]>,
     /// Whether the engine settings payload arrived (mock builds keep the
     /// transform-only view).
@@ -440,6 +481,7 @@ impl SourcePropertiesModal {
                 .as_ref()
                 .map(|t| [t.x, t.y, t.width, t.height, t.rotation]),
             settings_loaded: false,
+            revision: 0,
             canvas: canvas.unwrap_or_else(|| "1920x1080".into()),
             error: None,
             notice: None,
@@ -465,71 +507,17 @@ impl SourcePropertiesModal {
 
     /// Seeds the typed property drafts from the engine settings payload
     /// (Svelte editParams parity: values normalized to strings).
-    pub fn load_settings(&mut self, mut data: SourceSettingsData, cx: &mut Context<Self>) {
+    pub fn load_settings(&mut self, data: SourceSettingsData, cx: &mut Context<Self>) {
         self.seeded_filters = self.filters.clone().unwrap_or_default();
-        // Text sources get a synthetic Text/Text-file mode spec: only one
-        // of the "text"/"text_file" fields is relevant at a time (Svelte
-        // editSourceMode parity).
-        let has_text_fields = data.source_properties.iter().any(|spec| spec.key == "text")
-            && data
-                .source_properties
-                .iter()
-                .any(|spec| spec.key == "text_file");
-        let mut specs = data.source_properties.clone();
-        if has_text_fields {
-            let mode_value = data
-                .params
-                .get("text_file")
-                .map(|file| file.trim().is_empty())
-                .unwrap_or(true);
-            specs.insert(
-                0,
-                SourcePropertySpec {
-                    key: "__mode".into(),
-                    label: "Mode".into(),
-                    kind: "list".into(),
-                    hint: String::new(),
-                    options: vec![
-                        revo_core::models::SourcePropertyOption {
-                            value: "Text".into(),
-                            label: "Text".into(),
-                        },
-                        revo_core::models::SourcePropertyOption {
-                            value: "Text file (UTF-8)".into(),
-                            label: "Text file (UTF-8)".into(),
-                        },
-                    ],
-                    range: None,
-                },
-            );
-            let mode_text = if mode_value {
-                "Text"
-            } else {
-                "Text file (UTF-8)"
-            };
-            data.params.insert("__mode".into(), mode_text.into());
-        }
         // Text sources: the libobs "font" property is a nested font object
         // the editor cannot type into; `rebuild_specs` swaps it for the
         // flat `font_face`/`font_size` pair.
-        specs = rebuild_specs(specs);
+        let specs = rebuild_specs(data.source_properties);
         self.params = specs
             .iter()
             .map(|spec| {
-                let raw = data.params.get(&spec.key).cloned().unwrap_or_default();
-                let draft = match spec.kind.as_str() {
-                    "bool" => ParamDraft::Bool(raw == "true" || raw == "1"),
-                    "list" => ParamDraft::List {
-                        value: raw,
-                        options: spec
-                            .options
-                            .iter()
-                            .map(|option| (option.value.clone(), option.label.clone()))
-                            .collect(),
-                    },
-                    _ => ParamDraft::Text(raw),
-                };
-                (spec.clone(), draft)
+                let value = data.params.get(&spec.key).cloned();
+                (spec.clone(), new_draft(spec, value))
             })
             .collect();
         self.loaded = self
@@ -592,27 +580,15 @@ impl SourcePropertiesModal {
             if self.loaded.get(&spec.key) == Some(&value) {
                 continue;
             }
-            if spec.key == "__mode" {
-                let file = value == "Text file (UTF-8)";
-                out.push(("from_file".to_string(), file.to_string()));
-                continue;
-            }
             if let ParamDraft::Text(text) = draft {
                 if spec.kind == "font" && text.trim().is_empty() {
                     continue;
                 }
-                let valid = match spec.kind.as_str() {
-                    "int" => text.trim().parse::<i64>().is_ok(),
-                    "float" => text.trim().parse::<f64>().is_ok(),
-                    _ => true,
-                };
-                if !valid {
-                    let what = match spec.kind.as_str() {
-                        "int" => "a whole number",
-                        _ => "a number",
-                    };
-                    return Err(format!("{} must be {what}", spec.label));
-                }
+            }
+            match valid_value(spec, draft) {
+                // Nobody can correct what is not shown.
+                Err(_) if !spec.visible => continue,
+                checked => checked?,
             }
             out.push((spec.key.clone(), value));
         }
@@ -1288,7 +1264,11 @@ impl SourcePropertiesModal {
                     .h(px(36.))
                     .cursor_pointer()
                     .border_b_2()
-                    .border_color(if active { theme.accent } else { theme.surface })
+                    .border_color(if active {
+                        theme.chosen_mark()
+                    } else {
+                        theme.surface
+                    })
                     .text_size(crate::theme::text_px(13.))
                     .text_color(color)
                     .hover(move |style| style.bg(theme.surface_elevated))
@@ -1388,6 +1368,7 @@ impl SourcePropertiesModal {
                             {
                                 *enabled = !*enabled;
                             }
+                            this.revise_properties(false, cx);
                             cx.notify();
                         })),
                 );
@@ -1753,22 +1734,8 @@ impl SourcePropertiesModal {
         }
         for index in 0..self.params.len() {
             let (spec, mut draft) = self.params[index].clone();
-            // The same choice as the mode.
-            if spec.key == "from_file" && self.loaded.contains_key("__mode") {
+            if !spec.visible {
                 continue;
-            }
-            // Text sources: only the field matching the selected mode shows.
-            if spec.key == "text" || spec.key == "text_file" {
-                let mode = self
-                    .params
-                    .iter()
-                    .find(|(mode_spec, _)| mode_spec.key == "__mode")
-                    .map(|(_, draft)| draft.value())
-                    .unwrap_or_else(|| "Text".into());
-                let file_mode = mode == "Text file (UTF-8)";
-                if (spec.key == "text") == file_mode {
-                    continue;
-                }
             }
             if spec.kind == "info" {
                 rows = rows.child(
@@ -1856,20 +1823,8 @@ impl SourcePropertiesModal {
             .source_properties
             .iter()
             .map(|spec| {
-                let raw = settings.params.get(&spec.key).cloned().unwrap_or_default();
-                let draft = match spec.kind.as_str() {
-                    "bool" => ParamDraft::Bool(raw == "true" || raw == "1"),
-                    "list" => ParamDraft::List {
-                        value: raw,
-                        options: spec
-                            .options
-                            .iter()
-                            .map(|option| (option.value.clone(), option.label.clone()))
-                            .collect(),
-                    },
-                    _ => ParamDraft::Text(raw),
-                };
-                (spec.clone(), draft)
+                let value = settings.params.get(&spec.key).cloned();
+                (spec.clone(), new_draft(spec, value))
             })
             .collect();
         self.filter_settings = Some(FilterSettingsDraft {
@@ -1913,6 +1868,7 @@ impl SourcePropertiesModal {
                 break;
             }
         }
+        self.revise_properties(false, cx);
         cx.notify();
     }
 
@@ -1935,6 +1891,69 @@ impl SourcePropertiesModal {
                 fd.set_from_text(value);
                 break;
             }
+        }
+        self.revise_properties(true, cx);
+        cx.notify();
+    }
+
+    /// Switches and choices decide which other properties matter, which only
+    /// the source or filter itself knows.
+    fn revise_properties(&mut self, in_filter: bool, cx: &mut Context<Self>) {
+        let (filter, drafts) = if in_filter {
+            let Some(open) = &self.filter_settings else {
+                return;
+            };
+            let kind = self
+                .filters
+                .iter()
+                .flatten()
+                .find(|item| item.name == open.filter_name)
+                .map(|item| item.kind.clone())
+                .unwrap_or_default();
+            (Some((open.filter_name.clone(), kind)), &open.drafts)
+        } else {
+            (None, &self.params)
+        };
+        let draft = drafts
+            .iter()
+            .filter(|(spec, draft)| valid_value(spec, draft).is_ok())
+            // An unset value stays unset.
+            .filter(|(_, draft)| !matches!(draft, ParamDraft::Text(text) if text.is_empty()))
+            .map(|(spec, draft)| (spec.key.clone(), draft.value()))
+            .collect();
+        self.revision += 1;
+        cx.emit(SourcePropertiesEvent::ReviseProperties {
+            filter,
+            draft,
+            revision: self.revision,
+        });
+    }
+
+    /// Takes over which properties matter and what lists offer, but no values.
+    pub fn properties_revised(
+        &mut self,
+        revision: u64,
+        filter: Option<&str>,
+        specs: Vec<SourcePropertySpec>,
+        cx: &mut Context<Self>,
+    ) {
+        if revision != self.revision {
+            return;
+        }
+        let drafts = match (filter, &mut self.filter_settings) {
+            (None, _) => &mut self.params,
+            (Some(name), Some(open)) if open.filter_name == name => &mut open.drafts,
+            _ => return,
+        };
+        for new in rebuild_specs(specs) {
+            let Some((spec, draft)) = drafts.iter_mut().find(|(spec, _)| spec.key == new.key)
+            else {
+                continue;
+            };
+            if let ParamDraft::List { options, .. } = draft {
+                *options = list_options(&new);
+            }
+            *spec = new;
         }
         cx.notify();
     }
@@ -2273,6 +2292,9 @@ impl SourcePropertiesModal {
         }
         for index in 0..draft.drafts.len() {
             let (spec, fd) = draft.drafts[index].clone();
+            if !spec.visible {
+                continue;
+            }
             if spec.kind == "info" {
                 body = body.child(
                     div()
@@ -2343,6 +2365,7 @@ impl SourcePropertiesModal {
                     {
                         *enabled = !*enabled;
                     }
+                    this.revise_properties(true, cx);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -2688,19 +2711,21 @@ impl Render for SourcePropertiesModal {
 }
 
 #[cfg(test)]
+fn spec(key: &str, kind: &str) -> SourcePropertySpec {
+    SourcePropertySpec {
+        key: key.into(),
+        label: key.into(),
+        kind: kind.into(),
+        hint: String::new(),
+        options: Vec::new(),
+        range: None,
+        visible: true,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn spec(key: &str, kind: &str) -> SourcePropertySpec {
-        SourcePropertySpec {
-            key: key.into(),
-            label: key.into(),
-            kind: kind.into(),
-            hint: String::new(),
-            options: Vec::new(),
-            range: None,
-        }
-    }
 
     #[test]
     fn a_picked_value_keeps_the_kind_of_control() {
@@ -2988,6 +3013,7 @@ mod source_caret_tests {
                 hint: String::new(),
                 options: Vec::new(),
                 range: None,
+                visible: true,
             };
             let specs = [
                 ("text", "text"),
@@ -3048,5 +3074,82 @@ mod source_caret_tests {
         entity.update(cx, |modal, _| {
             assert_eq!(modal.name_draft, "TXitle");
         });
+    }
+
+    #[gpui::test]
+    fn properties_that_do_not_matter_are_hidden(cx: &mut TestAppContext) {
+        let (entity, cx) = cx.add_window_view(|_, cx| {
+            SourcePropertiesModal::new_editor(
+                "src-1".into(),
+                "Text".into(),
+                "text_gdiplus_v3".into(),
+                Some(placed()),
+                None,
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        let mut events = cx.events(&entity);
+        let specs = |from_file: bool| {
+            let mut specs = vec![
+                spec("read_from_file", "bool"),
+                spec("text", "text"),
+                spec("file", "text"),
+                spec("size", "int"),
+            ];
+            specs[1].visible = !from_file;
+            specs[2].visible = from_file;
+            specs
+        };
+        entity.update(cx, |modal, cx| {
+            modal.load_settings(
+                SourceSettingsData {
+                    source_properties: specs(false),
+                    ..Default::default()
+                },
+                cx,
+            );
+            modal.set_param_value("text", "kept", cx);
+            modal.set_param_value("read_from_file", "true", cx);
+        });
+        assert!(events.try_recv().is_ok());
+        let Ok(SourcePropertiesEvent::ReviseProperties {
+            filter: None,
+            draft,
+            revision,
+        }) = events.try_recv()
+        else {
+            panic!("the source is asked");
+        };
+        assert_eq!(draft["read_from_file"], "true");
+        assert!(!draft.contains_key("size"), "an unset number is not sent");
+        entity.update(cx, |modal, cx| {
+            let shown = |modal: &SourcePropertiesModal| -> Vec<String> {
+                let shown = modal.params.iter().filter(|(spec, _)| spec.visible);
+                shown.map(|(spec, _)| spec.key.clone()).collect()
+            };
+            modal.properties_revised(revision - 1, None, specs(true), cx);
+            assert_eq!(shown(modal), ["read_from_file", "text", "size"], "too late");
+            modal.properties_revised(revision, None, specs(true), cx);
+            assert_eq!(shown(modal), ["read_from_file", "file", "size"]);
+            let edited = [("read_from_file", "true"), ("text", "kept")];
+            let edited = edited.map(|(key, value)| (key.to_string(), value.to_string()));
+            assert_eq!(modal.collected_params(), Ok(edited.to_vec()));
+        });
+    }
+
+    #[test]
+    fn a_choice_that_was_never_made_shows_what_applies() {
+        let mut list = spec("from_file", "list");
+        list.options = [("false", "Manual"), ("true", "From file")]
+            .map(|(value, label)| revo_core::models::SourcePropertyOption {
+                value: value.into(),
+                label: label.into(),
+            })
+            .to_vec();
+        assert_eq!(new_draft(&list, None).value(), "false");
+        assert_eq!(new_draft(&list, Some("true".into())).value(), "true");
+        list.options.remove(0);
+        assert_eq!(new_draft(&list, None).value(), "");
     }
 }

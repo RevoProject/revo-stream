@@ -468,7 +468,15 @@ impl BackendRuntime for MockBackendRuntime {
                 width,
                 height,
                 rotation,
+                crop,
             } => {
+                let before = self
+                    .snapshot
+                    .source_transforms
+                    .iter()
+                    .find(|source| source.id == id)
+                    .cloned()
+                    .unwrap_or_default();
                 let placed = PlacedSource {
                     id,
                     x,
@@ -476,7 +484,8 @@ impl BackendRuntime for MockBackendRuntime {
                     width,
                     height,
                     rotation,
-                    ..Default::default()
+                    crop: crop.unwrap_or(before.crop),
+                    ..before
                 };
                 if let Some(entry) = self
                     .snapshot
@@ -529,6 +538,14 @@ impl MockBackendRuntime {
     /// editor renders the same typeable fields (font face/size, text,
     /// URL, colors) on the mock backend.
     pub fn source_settings(&self, id: &str) -> Result<Option<SourceSettingsData>, BackendError> {
+        self.draft_settings(id, &Default::default())
+    }
+
+    pub fn draft_settings(
+        &self,
+        id: &str,
+        draft: &std::collections::HashMap<String, String>,
+    ) -> Result<Option<SourceSettingsData>, BackendError> {
         let Some(item) = self
             .snapshot
             .source_items
@@ -544,12 +561,22 @@ impl MockBackendRuntime {
                 params.insert(key.clone(), value.clone());
             }
         }
+        params.extend(draft.clone());
+        let mut source_properties = mock_source_specs(&item.source_type);
+        let from_file = params.get("from_file").is_some_and(|on| on == "true");
+        for spec in &mut source_properties {
+            match spec.key.as_str() {
+                "text" => spec.visible = !from_file,
+                "text_file" => spec.visible = from_file,
+                _ => {}
+            }
+        }
         Ok(Some(SourceSettingsData {
             id: item.id.clone(),
             name: item.name.clone(),
             source_type: item.source_type.clone(),
             params,
-            source_properties: mock_source_specs(&item.source_type),
+            source_properties,
         }))
     }
 
@@ -632,11 +659,14 @@ fn mock_source_specs(source_type: &str) -> Vec<SourcePropertySpec> {
         hint: String::new(),
         options: Vec::new(),
         range: None,
+        visible: true,
     };
     match source_type {
         "text_ft2_source_v2" => vec![
             spec("font", "Font", "text"),
+            spec("from_file", "Read from file", "bool"),
             spec("text", "Text", "text"),
+            spec("text_file", "Text file", "text"),
             spec("text_file", "Text file (UTF-8)", "path"),
             spec("color1", "Color", "color"),
         ],

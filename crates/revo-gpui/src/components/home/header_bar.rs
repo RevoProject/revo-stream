@@ -27,6 +27,8 @@ pub struct HeaderBarState {
 pub struct HeaderBar {
     pub state: HeaderBarState,
     pub theme: RevoTheme,
+    /// Changes of the Christmas lights so far; `None` while they stay still.
+    pub lights: Option<u32>,
 }
 
 impl gpui::EventEmitter<ComponentEvent> for HeaderBar {}
@@ -92,9 +94,12 @@ fn button(
     }
     let label = label.into();
     // Without a label only the icon is left.
-    match label.is_empty() {
-        true => row,
-        false => row.child(label),
+    if !label.is_empty() {
+        row = row.child(label);
+    }
+    match enabled {
+        true => crate::festive::snowy(row, theme),
+        false => row,
     }
 }
 
@@ -277,6 +282,9 @@ impl Render for HeaderBar {
             true => actions.child(save_replay).child(stop_replay),
             false => actions.child(start_replay),
         };
+        let stream = stream.when(self.theme.festive, |button| {
+            button.child(crate::festive::hat(false).right(px(-6.)).top(px(-9.)))
+        });
         actions = actions.child(record).child(stream);
 
         panel(self.theme)
@@ -284,6 +292,9 @@ impl Render for HeaderBar {
             .justify_between()
             .items_center()
             .bg(self.theme.header)
+            .when(self.theme.festive, |header| {
+                header.relative().child(crate::festive::lights(self.lights))
+            })
             .child(
                 div()
                     .flex()
@@ -311,6 +322,10 @@ impl Render for HeaderBar {
                                     .flex_none()
                                     .text_color(self.theme.accent),
                             )
+                            .when(self.theme.festive, |brand| {
+                                let hat = crate::festive::hat(false);
+                                brand.relative().child(hat.left(px(4.)).top(px(-8.)))
+                            })
                             .when(!short_brand, |brand| {
                                 brand.child(
                                     div().text_color(self.theme.text_strong).child("RevoStream"),

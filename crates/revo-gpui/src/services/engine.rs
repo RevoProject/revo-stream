@@ -708,10 +708,14 @@ impl EngineClient {
 
     /// Fetches one source's full settings (params + typed property specs)
     /// over IPC; an error when the engine cannot resolve the source.
-    pub fn source_settings(&mut self, id: &str) -> Result<SourceSettingsData, BackendError> {
+    pub fn source_settings(
+        &mut self,
+        id: &str,
+        draft: HashMap<String, String>,
+    ) -> Result<SourceSettingsData, BackendError> {
         let id = id.to_owned();
         let settings: Result<_, BackendError> = expect_reply!(
-            self.query(|request_id| UiToEngine::SourceSettings { request_id, id }),
+            self.query(|request_id| UiToEngine::SourceSettings { request_id, id, draft }),
             EngineToUi::SourceSettingsData { settings, .. } => settings);
         settings?.ok_or_else(|| BackendError::Runtime("source settings unavailable".into()))
     }
@@ -762,6 +766,7 @@ impl EngineClient {
         source_id: &str,
         filter_name: &str,
         kind: &str,
+        draft: HashMap<String, String>,
     ) -> Result<Option<SourceSettingsData>, BackendError> {
         expect_reply!(
             self.query(|request_id| UiToEngine::FilterSettings {
@@ -769,6 +774,7 @@ impl EngineClient {
                 source_id: source_id.to_owned(),
                 filter_name: filter_name.to_owned(),
                 kind: kind.to_owned(),
+                draft,
             }),
             EngineToUi::FilterSettingsData { settings, .. } => settings)
     }

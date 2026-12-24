@@ -595,6 +595,7 @@ pub fn remove_source(runtime: &mut crate::ObsRuntime, id: String) -> Result<Stri
 pub fn get_source_settings(
     runtime: &crate::ObsRuntime,
     id: String,
+    draft: &std::collections::HashMap<String, String>,
 ) -> Result<serde_json::Value, String> {
     let scene = crate::current_scene(runtime)?;
     let item = crate::resolve_scene_item(scene, id.as_str())
@@ -627,6 +628,14 @@ pub fn get_source_settings(
         if settings.is_null() {
             return Err("failed to get source settings".to_string());
         }
+        let settings = if draft.is_empty() {
+            settings
+        } else {
+            let copy = crate::sources::helpers::draft_settings(source, settings, draft);
+            revo_lib::obs::obs_data_release(settings);
+            copy
+        };
+
         let mut params = std::collections::HashMap::new();
         crate::extract_source_params(settings, &mut params);
         if source_type == "browser_source" {
@@ -1711,6 +1720,7 @@ pub fn get_filter_settings(
     source_id: String,
     filter_name: String,
     kind: String,
+    draft: &std::collections::HashMap<String, String>,
 ) -> Result<serde_json::Value, String> {
     let scene = crate::current_scene(runtime)?;
     let item = crate::resolve_scene_item(scene, source_id.as_str())
@@ -1773,6 +1783,14 @@ pub fn get_filter_settings(
             }
             return Err("failed to get filter settings".to_string());
         }
+
+        let settings = if draft.is_empty() {
+            settings
+        } else {
+            let copy = crate::sources::helpers::draft_settings(filter_source, settings, draft);
+            revo_lib::obs::obs_data_release(settings);
+            copy
+        };
 
         let mut params = std::collections::HashMap::new();
         crate::extract_source_params(settings, &mut params);
