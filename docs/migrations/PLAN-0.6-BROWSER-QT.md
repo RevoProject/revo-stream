@@ -51,7 +51,8 @@ Do zrobienia:
 - **Źródła przeglądarki (alerty, widżety)**, przeniesione z 0.6.1: silnik ładuje `obs-browser` z paczki
   i renderuje stronę. `[T]` na Linuksie, bez karty graficznej; akceleracja ma przełącznik w ustawieniach.
   Łatka `scripts/obs/patch-obs-browser.py` usuwa podpowiedzi oparte na Qt. `[T]` Paczki dla Linuksa
-  budują wtyczkę z CEF (`build-cef.sh`). Do zrobienia: interakcja, Windows i macOS.
+  (`build-cef.sh`) i Windows (`build-obs-browser.ps1`) budują wtyczkę z CEF; Windows sprawdza
+  w CI `scripts/core/test-browser.py`. Do zrobienia: interakcja i macOS.
 - **Narzędzia deweloperskie (F12)**: F12 albo menu źródła otwiera okno DevTools Chromium (elementy,
   konsola, sieć). `[T]` na X11. Ta sama łatka dodaje do tego procedurę `revo_open_dev_tools`, więc
   nie trzeba otwierać portu debugowania.
