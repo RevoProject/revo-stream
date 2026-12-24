@@ -16,6 +16,9 @@ echo "$SHA256  $ARCHIVE" | sha256sum --check --strict
 mkdir -p "$CEF_DIR"
 tar -xJf "$ARCHIVE" -C "$CEF_DIR" --strip-components=1
 rm "$ARCHIVE"
+# The archive brings the build directory of whoever packed it, and CMake refuses
+# a cache that was made in another place.
+rm -rf "$CEF_DIR/build"
 cmake -S "$CEF_DIR" -B "$CEF_DIR/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$CEF_DIR/build" --target libcef_dll_wrapper
 # More than a third of the library is symbols.
