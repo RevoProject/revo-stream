@@ -53,10 +53,9 @@ pub fn default_whip_url() -> Option<String> {
     Some("http://127.0.0.1:8080/whip".to_string())
 }
 
-/// `ui_profile` keys of the browser that OBS brings along. It reads both when it
-/// starts. Acceleration is on unless "false", the tools are off unless "true".
+/// `ui_profile` key: whether browser sources draw on the graphics card. On unless
+/// "false"; read when the browser starts.
 pub const BROWSER_ACCELERATION_KEY: &str = "browser_hw_acceleration";
-pub const BROWSER_DEV_TOOLS_KEY: &str = "browser_dev_tools";
 
 pub fn default_active_profile() -> Option<String> {
     Some("default".to_string())

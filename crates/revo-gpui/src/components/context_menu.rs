@@ -71,9 +71,12 @@ pub fn entries(target: &ContextMenuTarget) -> Vec<MenuEntry> {
             ]
         }
         ContextMenuTarget::Source {
-            visible, locked, ..
+            visible,
+            locked,
+            browser,
+            ..
         } => {
-            vec![
+            let mut entries = vec![
                 MenuEntry::Action(ContextMenuAction::Edit, "Properties".into()),
                 MenuEntry::Action(
                     ContextMenuAction::ToggleVisibility,
@@ -88,7 +91,12 @@ pub fn entries(target: &ContextMenuTarget) -> Vec<MenuEntry> {
                     children: move_children(),
                 },
                 MenuEntry::Action(ContextMenuAction::Remove, "Remove source".into()),
-            ]
+            ];
+            if *browser {
+                let tools = "Developer tools (F12)".into();
+                entries.insert(1, MenuEntry::Action(ContextMenuAction::DevTools, tools));
+            }
+            entries
         }
         ContextMenuTarget::Preview => vec![
             MenuEntry::Action(
@@ -551,6 +559,7 @@ mod tests {
             name: "Camera".into(),
             visible,
             locked,
+            browser: false,
         }
     }
 
@@ -610,6 +619,16 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn only_web_pages_offer_developer_tools() {
+        let mut target = source_target(true, false);
+        assert!(!direct_actions(&target).contains(&ContextMenuAction::DevTools));
+        if let ContextMenuTarget::Source { browser, .. } = &mut target {
+            *browser = true;
+        }
+        assert_eq!(direct_actions(&target)[1], ContextMenuAction::DevTools);
     }
 
     #[test]

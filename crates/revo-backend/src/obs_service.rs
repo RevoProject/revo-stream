@@ -751,6 +751,9 @@ impl ObsBackendRuntime {
             }
             BackendCommand::SplitRecording => recording::split(&self.runtime),
             BackendCommand::AddRecordingChapter => recording::add_chapter(&mut self.runtime),
+            BackendCommand::OpenDevTools(id) => {
+                crate::sources::browser_native::open_dev_tools(&self.runtime, &id)
+            }
             BackendCommand::StartReplay => {
                 let path = self.resolve_record_path();
                 crate::runtime::replay::start(&mut self.runtime, &path)

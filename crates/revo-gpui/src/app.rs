@@ -477,6 +477,7 @@ impl WorkspaceState {
             ComponentEvent::StopRecording => BackendCommand::StopRecording,
             ComponentEvent::SplitRecording => BackendCommand::SplitRecording,
             ComponentEvent::AddRecordingChapter => BackendCommand::AddRecordingChapter,
+            ComponentEvent::OpenDevTools(id) => BackendCommand::OpenDevTools(id),
             ComponentEvent::StartReplay => BackendCommand::StartReplay,
             ComponentEvent::StopReplay => BackendCommand::StopReplay,
             ComponentEvent::SaveReplay => BackendCommand::SaveReplay,
@@ -1832,6 +1833,13 @@ impl Workspace {
                     self.accept_pending_confirm(cx);
                     true
                 }
+                ("f12", ActiveModal::None) => {
+                    let Some(id) = self.sources.read(cx).selected_browser() else {
+                        return false;
+                    };
+                    self.route_event(ComponentEvent::OpenDevTools(id), cx);
+                    true
+                }
                 _ => false,
             };
         }
@@ -2488,6 +2496,7 @@ impl Workspace {
             BackendCommand::StartRecording => "Recording failed",
             BackendCommand::SplitRecording => "The recording was not split",
             BackendCommand::AddRecordingChapter => "The chapter was not added",
+            BackendCommand::OpenDevTools(_) => "The developer tools did not open",
             BackendCommand::StartReplay => "The replay buffer did not start",
             BackendCommand::SaveReplay => "The replay was not saved",
             BackendCommand::ImportTheme { .. } => "The theme was not installed",
@@ -3718,6 +3727,9 @@ impl Workspace {
                     return Vec::new();
                 };
                 vec![ComponentEvent::QuickSourceAction { id, action }]
+            }
+            (ContextMenuTarget::Source { id, .. }, ContextMenuAction::DevTools) => {
+                vec![ComponentEvent::OpenDevTools(id)]
             }
             (ContextMenuTarget::Source { id, .. }, ContextMenuAction::ToggleVisibility) => {
                 vec![ComponentEvent::ToggleSourceVisibility(id)]

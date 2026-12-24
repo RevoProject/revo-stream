@@ -37,6 +37,8 @@ pub enum BackendCommand {
     SplitRecording,
     /// Marks the current moment in the running recording.
     AddRecordingChapter,
+    /// Opens the developer tools for the page of a browser source.
+    OpenDevTools(String),
     /// Keeps the last seconds in memory, to be written by `SaveReplay`.
     StartReplay,
     StopReplay,

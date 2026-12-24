@@ -59,6 +59,7 @@ pub enum ComponentEvent {
     SetRecordingPaused(bool),
     SplitRecording,
     AddRecordingChapter,
+    OpenDevTools(String),
     StartReplay,
     StopReplay,
     SaveReplay,
@@ -213,6 +214,8 @@ pub enum ContextMenuTarget {
         name: String,
         visible: bool,
         locked: bool,
+        /// Shows a web page.
+        browser: bool,
     },
     Preview,
 }
@@ -227,6 +230,7 @@ pub enum ContextMenuAction {
     Remove,
     Edit,
     QuickAction,
+    DevTools,
     ToggleVisibility,
     ForcePreviewResolution,
     ToggleStudioMode,

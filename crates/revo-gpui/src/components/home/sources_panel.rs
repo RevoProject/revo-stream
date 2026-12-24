@@ -90,6 +90,13 @@ impl SourcesPanel {
         ))
     }
 
+    /// The selected source, if it shows a web page.
+    pub fn selected_browser(&self) -> Option<String> {
+        let id = self.selected_id.as_ref()?;
+        let source = self.sources.iter().find(|source| source.id == *id)?;
+        (source.source_type == "browser_source").then(|| id.clone())
+    }
+
     /// Quick action implied by one source's type; shared by the header
     /// "Quick action" button and the right-click context menu.
     pub fn quick_action_for(&self, id: &str) -> Option<QuickSourceAction> {
@@ -118,6 +125,7 @@ impl SourcesPanel {
                 name: source.name.clone(),
                 visible: source.visible,
                 locked: source.locked,
+                browser: source.source_type == "browser_source",
             },
             position,
         })
@@ -551,6 +559,7 @@ mod tests {
                     name: "Camera".into(),
                     visible: false,
                     locked: true,
+                    browser: false,
                 },
                 position: (12.0, 24.0),
             })

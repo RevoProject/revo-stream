@@ -290,6 +290,9 @@ impl BackendRuntime for MockBackendRuntime {
                 }
                 self.snapshot.recording_paused = paused;
             }
+            BackendCommand::OpenDevTools(_) => {
+                return Err(BackendError::Runtime("no browser in demo mode".into()));
+            }
             BackendCommand::SplitRecording | BackendCommand::AddRecordingChapter => {
                 if !self.snapshot.recording {
                     return Err(BackendError::Runtime("no recording is running".into()));
