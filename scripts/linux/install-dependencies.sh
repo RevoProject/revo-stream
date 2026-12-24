@@ -18,6 +18,8 @@ sudo apt-get install -y --no-install-recommends \
   libpipewire-0.3-dev libpulse-dev libasound2-dev \
   libjack-jackd2-dev libsndio-dev libspeexdsp-dev \
   libfontconfig-dev libfreetype6-dev libudev-dev libv4l-dev \
+  libnss3-dev libnspr4-dev libatk-bridge2.0-dev libcups2-dev libdbus-1-dev \
+  libgbm-dev libxdamage-dev libxrandr-dev libexpat1-dev \
   libva-dev libpci-dev libdrm-dev librist-dev libsrt-openssl-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-tools gstreamer1.0-plugins-base \

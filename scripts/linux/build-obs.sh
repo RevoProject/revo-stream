@@ -25,7 +25,11 @@ else
     echo "ERROR: frontend-tools could not be left out of OBS" >&2
     exit 1
   fi
-  bash "$(dirname "${BASH_SOURCE[0]}")/build-ffmpeg.sh" "$OBS_INSTALL"
+  SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  python3 "$SCRIPTS/obs/patch-obs-browser.py" "$OBS_SRC/plugins/obs-browser"
+  CEF_DIR="$RUNNER_TEMP/cef"
+  bash "$SCRIPTS/linux/build-cef.sh" "$CEF_DIR"
+  bash "$SCRIPTS/linux/build-ffmpeg.sh" "$OBS_INSTALL"
   export PKG_CONFIG_PATH="$OBS_INSTALL/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
   export LD_LIBRARY_PATH="$OBS_INSTALL/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   cmake -S "$OBS_SRC" -B "$OBS_BUILD" -G Ninja \
@@ -35,14 +39,21 @@ else
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
     -DENABLE_RELOCATABLE=ON \
-    -DENABLE_FRONTEND=OFF -DENABLE_BROWSER=OFF -DENABLE_SCRIPTING=OFF \
+    -DENABLE_BROWSER=ON -DENABLE_BROWSER_PANELS=OFF -DCEF_ROOT_DIR="$CEF_DIR" \
+    -DENABLE_FRONTEND=OFF -DENABLE_SCRIPTING=OFF \
     -DENABLE_AJA=OFF -DENABLE_DECKLINK=OFF -DENABLE_VLC=OFF \
     -DENABLE_VST=OFF -DENABLE_WEBRTC=OFF -DENABLE_WEBSOCKET=OFF \
     -DENABLE_NVENC=OFF -DENABLE_QSV11=OFF
   cmake --build "$OBS_BUILD" --parallel 2
   cmake --install "$OBS_BUILD"
+  # The browser runs without the sandbox, whose helper wants to be setuid root.
+  PLUGINS="$OBS_INSTALL/lib/obs-modules/core"
+  rm "$PLUGINS/chrome-sandbox"
+  cp "$CEF_DIR/LICENSE.txt" "$PLUGINS/CEF-LICENSE.txt"
+  cp "$CEF_DIR/CREDITS.html" "$PLUGINS/CEF-CREDITS.html"
 fi
 test -f "$OBS_INSTALL/lib/libobs.so"
+test -f "$OBS_INSTALL/lib/obs-modules/core/obs-browser.so"
 {
   echo "LIBOBS_PATH=$OBS_INSTALL/lib"
   echo "REVO_OBS_LIB_DIR=$OBS_INSTALL/lib"

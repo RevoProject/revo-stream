@@ -37,6 +37,19 @@ is_host_library() {
     libgtk-3.so*|libgdk-3.so*|libgdk_pixbuf-2.0.so*|libpango*.so*|libcairo*.so*|libatk*.so*|libatspi.so*) return 0 ;;
     libwebkit2gtk*.so*|libjavascriptcoregtk*.so*|libsoup*.so*|libgstreamer*.so*|libgst*.so*) return 0 ;;
     libGL.so*|libEGL.so*|libGLX.so*|libOpenGL.so*|libGLdispatch.so*) return 0 ;;
+    # Chromium: NSS loads modules of its own version, and the others belong to
+    # the graphics driver and the desktop.
+    libnss3.so*|libnssutil3.so*|libsmime3.so*|libssl3.so*|libnspr4.so*|libplc4.so*|libplds4.so*) return 0 ;;
+    libgbm.so*|libcups.so*|libdbus-1.so*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Files of Chromium, which find each other without our help; patchelf would
+# break libcef.so.
+is_chromium() {
+  case "$(basename "$1")" in
+    libcef.so|libEGL.so|libGLESv2.so|libvk_swiftshader.so|libvulkan.so.1) [[ "$1" == */obs-plugins/* ]] ;;
     *) return 1 ;;
   esac
 }
@@ -53,7 +66,7 @@ while IFS= read -r -d '' binary; do
   fi
   while IFS= read -r dependency; do
     name="$(basename "$dependency")"
-    if is_host_library "$name"; then
+    if is_host_library "$name" || is_chromium "$dependency"; then
       continue
     fi
     if [[ ! -e "$ROOT/core/lib/$name" ]]; then
@@ -68,6 +81,9 @@ chmod -R u+rwX "$ROOT/core"
 
 # DT_RUNPATH is not transitive: each private library needs its own relative path.
 while IFS= read -r -d '' binary; do
+  if is_chromium "$binary"; then
+    continue
+  fi
   if ! patchelf --print-rpath "$binary" >/dev/null 2>&1; then
     continue
   fi
@@ -97,3 +113,7 @@ test -f "$ROOT/core/lib/obs-plugins/obs-ffmpeg.so"
 test -f "$ROOT/core/lib/obs-plugins/obs-x264.so"
 test -f "$ROOT/core/lib/obs-plugins/rtmp-services.so"
 test -x "$ROOT/core/bin/obs-ffmpeg-mux"
+for file in obs-browser.so obs-browser-page libcef.so icudtl.dat resources.pak \
+  v8_context_snapshot.bin locales/en-US.pak; do
+  test -f "$ROOT/core/lib/obs-plugins/$file"
+done
