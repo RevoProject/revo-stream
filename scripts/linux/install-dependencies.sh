@@ -8,8 +8,8 @@ sudo apt-get install -y --no-install-recommends \
   libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev \
   libsimde-dev uthash-dev libjansson-dev nlohmann-json3-dev \
   libcurl4-openssl-dev libmbedtls-dev uuid-dev \
-  libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev \
-  libavutil-dev libswresample-dev libswscale-dev libx264-dev \
+  nasm libx264-dev libopus-dev libvpx-dev libdav1d-dev libaom-dev \
+  libsvtav1enc-dev libffmpeg-nvenc-dev libgnutls28-dev \
   libx11-dev libx11-xcb-dev libxcb-randr0-dev libxcb-shm0-dev \
   libxcb-xinerama0-dev libxcb-composite0-dev libxcb-xfixes0-dev \
   libxinerama-dev libxcomposite-dev libxss-dev libxkbcommon-dev \

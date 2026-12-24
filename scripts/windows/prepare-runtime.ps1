@@ -32,16 +32,19 @@ if (-not (Test-Path (Join-Path $Root "core\bin\obs-ffmpeg-mux.exe"))) {
     throw "obs-ffmpeg-mux.exe is missing from the OBS output"
 }
 
-$pluginSource = Join-Path $ObsOut "obs-plugins"
+# OBS 33 keeps every plugin in a directory of its own, core\<name>, with its data
+# below. The engine looks in the same place on every platform.
+$pluginSource = Join-Path $ObsOut "core"
 if (-not (Test-Path $pluginSource)) { throw "OBS plugin directory missing: $pluginSource" }
-$pluginBin = Get-ChildItem $pluginSource -Directory |
-    Where-Object { @(Get-ChildItem $_.FullName -Filter "*.dll" -File).Count -gt 0 } |
-    Select-Object -First 1
-if (-not $pluginBin) { $pluginBin = Get-Item $pluginSource }
-$excluded = @("libEGL.dll", "libGLESv2.dll", "libEGL.dll.lib", "libGLESv2.dll.lib")
-foreach ($plugin in Get-ChildItem $pluginBin.FullName -Filter "*.dll" -File) {
-    if ($excluded -notcontains $plugin.Name) {
-        Copy-Item $plugin.FullName (Join-Path $Root "core\lib\obs-plugins\$($plugin.Name)") -Force
+foreach ($plugin in Get-ChildItem $pluginSource -Directory) {
+    $dll = Join-Path $plugin.FullName "$($plugin.Name).dll"
+    if (-not (Test-Path $dll)) { continue }
+    Copy-Item $dll (Join-Path $Root "core\lib\obs-plugins") -Force
+    $pluginData = Join-Path $plugin.FullName "data"
+    if (Test-Path $pluginData) {
+        $target = Join-Path $Root "core\share\obs\obs-plugins\$($plugin.Name)"
+        New-Item -ItemType Directory -Force $target | Out-Null
+        Copy-Item (Join-Path $pluginData "*") $target -Recurse -Force
     }
 }
 
@@ -63,6 +66,7 @@ $required = @(
     (Join-Path $Root "core\bin\obs-ffmpeg-mux.exe"),
     (Join-Path $Root "core\lib\obs-plugins\obs-nvenc.dll"),
     (Join-Path $Root "core\share\obs\libobs\default.effect"),
+    (Join-Path $Root "core\share\obs\obs-plugins\win-capture\graphics-hook64.dll"),
     (Join-Path $Root "data\share\obs\libobs\default.effect")
 )
 foreach ($path in $required) {

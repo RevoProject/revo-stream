@@ -14,8 +14,8 @@ concurrency:
 
 env:
   RUST_VERSION: "1.100.1"
-  OBS_VERSION: 32.1.2
-  OBS_COMMIT: fb4d98bf88fae5fc85cb11fc57f7c5e309282194
+  OBS_VERSION: 33.0.3
+  OBS_COMMIT: f2aa9ce69caa7239ef26660b5889de4f53d9880e
 
 jobs:
   core:
@@ -54,7 +54,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/obs-install
-          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/linux/build-obs.sh', 'scripts/linux/install-dependencies.sh') }}
+          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/linux/build-obs.sh', 'scripts/linux/build-ffmpeg.sh', 'scripts/linux/install-dependencies.sh') }}
       - name: Build OBS
         if: steps.obs.outputs.cache-hit != 'true'
         run: bash scripts/linux/build-obs.sh

@@ -10,7 +10,7 @@ Write-Host "obs.dll size: $size bytes"
 if ($size -lt 500000) {
   throw "obs.dll is unexpectedly small"
 }
-$plugins = "$out/obs-plugins"
+$plugins = "$out/core"
 if (-not (Test-Path $plugins)) {
   throw "OBS plugin directory missing: $plugins"
 }

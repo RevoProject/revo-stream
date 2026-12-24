@@ -19,9 +19,13 @@ else
     echo "ERROR: OBS $OBS_VERSION is $OBS_HEAD, expected $OBS_COMMIT" >&2
     exit 1
   fi
+  bash "$(dirname "${BASH_SOURCE[0]}")/build-ffmpeg.sh" "$OBS_INSTALL"
+  export PKG_CONFIG_PATH="$OBS_INSTALL/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  export LD_LIBRARY_PATH="$OBS_INSTALL/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   cmake -S "$OBS_SRC" -B "$OBS_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$OBS_INSTALL" \
+    -DCMAKE_PREFIX_PATH="$OBS_INSTALL" \
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
     -DENABLE_RELOCATABLE=ON \

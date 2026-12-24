@@ -15,8 +15,8 @@ concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && 'release-dispatch' || format('release-{0}', github.ref) }}
   cancel-in-progress: false
 env:
-  OBS_VERSION: 32.1.2
-  OBS_COMMIT: fb4d98bf88fae5fc85cb11fc57f7c5e309282194
+  OBS_VERSION: 33.0.3
+  OBS_COMMIT: f2aa9ce69caa7239ef26660b5889de4f53d9880e
 
 # The release artifacts are built from the native GPUI application
 # (crates/revo-gpui UI process + crates/revo-backend engine process). No Tauri
@@ -100,7 +100,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/obs-install
-          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/linux/build-obs.sh', 'scripts/linux/install-dependencies.sh') }}
+          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/linux/build-obs.sh', 'scripts/linux/build-ffmpeg.sh', 'scripts/linux/install-dependencies.sh') }}
       - name: Build matching OBS runtime
         run: bash scripts/linux/build-obs.sh
       - name: Stage OBS libraries, plugins and helper dependencies
@@ -221,7 +221,9 @@ jobs:
     needs: [version]
     env:
       REVO_BUILD_VERSION: ${{ needs.version.outputs.version }}
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      # The oldest Xcode that builds OBS 33.
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       REVO_TARGET: ${{ matrix.target }}
       REVO_ARCH: ${{ matrix.arch }}
       REVO_CMAKE_ARCH: ${{ matrix.arch == 'x64' && 'x86_64' || matrix.arch }}
@@ -233,10 +235,10 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
+            runner: macos-26
             target: aarch64-apple-darwin
           - arch: x64
-            runner: macos-15-intel
+            runner: macos-26-intel
             target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -291,6 +293,10 @@ jobs:
             crates/revo-backend
           key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/macos/patch-libobs-*.py', 'scripts/macos/libobs_pins.py') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Xcode 26 no longer contains it, and GPUI compiles its shaders with it.
+      - name: Install the Metal compiler
+        shell: bash
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Install host media dependency
         shell: bash
         run: |

@@ -6,10 +6,16 @@ ROOT="${2:-src-tauri/resources/revo-root}"
 
 test -f "$OBS_INSTALL/lib/libobs.so"
 test -f "$OBS_INSTALL/share/obs/libobs/default.effect"
-test -d "$OBS_INSTALL/lib/obs-plugins"
+test -d "$OBS_INSTALL/lib/obs-modules/core"
 mkdir -p "$ROOT/core/lib" "$ROOT/core/bin" "$ROOT/core/share" "$ROOT/data"
 cp -a "$OBS_INSTALL/lib/." "$ROOT/core/lib/"
 cp -a "$OBS_INSTALL/share/." "$ROOT/core/share/"
+# OBS 33 keeps its own plugins under obs-modules/core. The engine looks in the
+# same place on every platform.
+rm -rf "$ROOT/core/lib/obs-plugins" "$ROOT/core/share/obs/obs-plugins"
+mv "$ROOT/core/lib/obs-modules/core" "$ROOT/core/lib/obs-plugins"
+mv "$ROOT/core/share/obs/obs-modules/core" "$ROOT/core/share/obs/obs-plugins"
+rmdir "$ROOT/core/lib/obs-modules" "$ROOT/core/share/obs/obs-modules"
 if [[ -d "$OBS_INSTALL/bin" ]]; then
   cp -a "$OBS_INSTALL/bin/." "$ROOT/core/bin/"
 fi

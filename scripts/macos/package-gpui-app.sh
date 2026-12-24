@@ -91,7 +91,7 @@ cat > "$APP/Contents/Info.plist" << EOF
     <key>CFBundleVersion</key>
     <string>$MACOS_BUILD_VERSION</string>
     <key>LSMinimumSystemVersion</key>
-    <string>${MACOSX_DEPLOYMENT_TARGET:-12.0}</string>
+    <string>${MACOSX_DEPLOYMENT_TARGET:-13.0}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>CFBundleDocumentTypes</key>
