@@ -47,6 +47,9 @@ foreach ($plugin in Get-ChildItem $pluginSource -Directory) {
         Copy-Item (Join-Path $pluginData "*") $target -Recurse -Force
     }
 }
+# Chromium has to lie next to the browser plugin, which starts its helper there.
+Get-ChildItem (Join-Path $pluginSource "obs-browser") -Exclude "data" |
+    Copy-Item -Destination (Join-Path $Root "core\lib\obs-plugins") -Recurse -Force
 
 $obsData = Join-Path $ObsOut "data"
 if (-not (Test-Path $obsData)) { throw "OBS data directory missing: $obsData" }
@@ -65,6 +68,11 @@ $required = @(
     (Join-Path $Root "core\lib\obs.dll"),
     (Join-Path $Root "core\bin\obs-ffmpeg-mux.exe"),
     (Join-Path $Root "core\lib\obs-plugins\obs-nvenc.dll"),
+    (Join-Path $Root "core\lib\obs-plugins\obs-browser.dll"),
+    (Join-Path $Root "core\lib\obs-plugins\obs-browser-page.exe"),
+    (Join-Path $Root "core\lib\obs-plugins\libcef.dll"),
+    (Join-Path $Root "core\lib\obs-plugins\locales\en-US.pak"),
+    (Join-Path $Root "core\share\obs\obs-plugins\obs-browser\locale\en-US.ini"),
     (Join-Path $Root "core\share\obs\libobs\default.effect"),
     (Join-Path $Root "core\share\obs\obs-plugins\win-capture\graphics-hook64.dll"),
     (Join-Path $Root "data\share\obs\libobs\default.effect")

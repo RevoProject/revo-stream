@@ -584,6 +584,9 @@ pub fn start_with_platform(
                 "libegl",
                 "libglesv2",
                 "libvk_swiftshader",
+                "chrome_elf",
+                "dxcompiler",
+                "dxil",
                 // obs-websocket reads its settings through the frontend config
                 // API (obs_frontend_get_app_config). The engine runs headless and
                 // never registers frontend callbacks, so that call returns NULL
