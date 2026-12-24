@@ -39,6 +39,9 @@ Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
   inne klawisze. Sprawdzone na atrapie portalu `[T]`; do sprawdzenia na prawdziwym KDE i GNOME.
 - **Dzielenie nagrania na pliki** co podany czas, po osiągnięciu rozmiaru albo skrótem. Nowy plik zaczyna
   się od klatki kluczowej, więc może być nieco dłuższy lub większy niż limit. `[T]`
+- **Kreator pierwszego uruchomienia**: pięć kroków (start lub import, motyw, obraz, dźwięk, pierwsza
+  scena). Kto ma już profil, widzi zamiast tego raz „Co nowego". `[T]` Import przez okno wyboru
+  pliku nie był klikany w teście.
 - **Rozdziały** dodawane skrótem; tylko MP4 i MOV, bo w MKV libobs ich nie zapisuje. `[T]`
 
 Do zrobienia:
@@ -66,7 +69,7 @@ Jeśli zakres okaże się za duży, pierwsze odpadają doki.
 ### 0.6.x
 - projektor pełnoekranowy i multiview
 - automatyczny bitrate przy słabym łączu, opóźnienie transmisji
-- powiadomienie o nowej wersji, kreator pierwszej konfiguracji
+- powiadomienie o nowej wersji
 
 ### 0.7
 - wtyczki OBS wymagające Qt, potem `obs-websocket` (opis niżej)

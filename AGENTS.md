@@ -128,6 +128,9 @@ are absent from the final architecture.
 - `crates/revo-gpui/src/festive.rs`: the Christmas look (palette, snow, hats,
   lights), which lies over the chosen theme from 24 December to 6 January unless
   `festive_look` is "false". Tests always run on a day outside the season.
+- `components/modal/welcome_modal.rs`: the five-step setup of a new user, or the news
+  for someone with an older profile. `ui_profile.welcome_seen` remembers it. For a new
+  version with news, change `NEWS`, `CHANGES`, and the title. Tests do not open it.
 - Shortcuts run through `Workspace::run_shortcut`; for those outside the window
   `services::hotkeys` polls the keyboard on X11 and uses the GlobalShortcuts
   portal on Wayland. `runtime/replay.rs` is the replay buffer; it and the
