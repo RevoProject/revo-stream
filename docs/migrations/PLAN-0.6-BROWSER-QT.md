@@ -48,6 +48,12 @@ Do zrobienia:
 - **WHIP w paczkach**: Linux buduje OBS z `ENABLE_WEBRTC=OFF`, a na Windows `cargo-obs-build` usuwa
   `obs-webrtc`, więc w 0.5.0 WHIP tam nie działa. `[K]` Na Linuksie trzeba dobudować `libdatachannel`.
 
+- **Źródła przeglądarki (alerty, widżety)**, przeniesione z 0.6.1: silnik ładuje `obs-browser` z paczki
+  i renderuje stronę. `[T]` na Linuksie, bez karty graficznej; akceleracja ma przełącznik w ustawieniach.
+  Do zrobienia: łatka na podpowiedzi, dołączenie CEF do paczek, interakcja, Windows i macOS.
+- **Narzędzia deweloperskie (F12)**: port Chromium działa, a jego strony narzędzi są w środku CEF. `[T]`
+  Do zrobienia: okno w programie. Bez łatki na podpowiedzi najechanie myszą wywraca silnik.
+
 ### 0.6.1: przeglądarka
 - źródła przeglądarki i doki przeglądarki (etapy 1-2 niżej), już na OBS 33 z 0.6.0
 - **Wirtualna kamera**: na każdym systemie wymaga innej instalacji, więc najpierw prototyp
