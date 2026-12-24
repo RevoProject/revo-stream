@@ -2,6 +2,15 @@ name: macOS packaging diagnostics
 
 on:
   workflow_dispatch:
+    inputs:
+      build:
+        description: "What to build"
+        type: choice
+        options:
+          - native
+          # A trial: GitHub will retire its Intel machines.
+          - intel-on-arm64
+        default: native
 
 permissions:
   contents: read
@@ -19,15 +28,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Apple-Silicon-arm64
-            runner: macos-26
-            target: aarch64-apple-darwin
-            arch: arm64
-          - name: Intel-x86_64
-            runner: macos-26-intel
-            target: x86_64-apple-darwin
-            arch: x86_64
+        include: >-
+          ${{ fromJSON(inputs.build == 'intel-on-arm64' && '[
+            {"name": "Intel-x86_64-on-arm64", "runner": "macos-26", "target": "x86_64-apple-darwin", "arch": "x86_64", "cross": true}
+          ]' || '[
+            {"name": "Apple-Silicon-arm64", "runner": "macos-26", "target": "aarch64-apple-darwin", "arch": "arm64", "cross": false},
+            {"name": "Intel-x86_64", "runner": "macos-26-intel", "target": "x86_64-apple-darwin", "arch": "x86_64", "cross": false}
+          ]') }}
     env:
       REVO_TARGET: ${{ matrix.target }}
       REVO_ARCH: ${{ matrix.arch }}
@@ -55,7 +62,10 @@ jobs:
             "$ROOT/install/obs" \
             "$ROOT/diagnostics/logs"
 
+      # The cross build uses no cache: it shares nothing with the Intel machine,
+      # and its time is compared with a release build, which has none either.
       - name: Restore OBS build cache
+        if: ${{ !matrix.cross }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -83,7 +93,16 @@ jobs:
             xcodebuild -version
             xcrun --sdk macosx --show-sdk-version
           } 2>&1 | tee "$REVO_DIAGNOSTICS/runner.txt"
-          test "$(uname -m)" = "$REVO_CMAKE_ARCH"
+          test "$(uname -m)" = "${{ matrix.cross && 'arm64' || matrix.arch }}"
+
+      # The smoke test starts the engine, which is a program for Intel.
+      - name: Make sure Rosetta runs Intel programs
+        if: ${{ matrix.cross }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
+          arch -x86_64 /usr/bin/true
 
       - name: Setup Rust target
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11
@@ -91,7 +110,10 @@ jobs:
           toolchain: "1.100.1"
           targets: ${{ matrix.target }}
 
+      # Homebrew has mpg123 only for the machine it runs on. The packages take
+      # nothing from Homebrew, so the cross build does without.
       - name: Record host media dependencies
+        if: ${{ !matrix.cross }}
         shell: bash
         run: |
           set -euo pipefail
@@ -123,6 +145,7 @@ jobs:
           } > "$REVO_DIAGNOSTICS/obs-provenance.txt"
 
       - name: Restore OBS dependency archives
+        if: ${{ !matrix.cross }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.REVO_OBS_SRC }}/.deps
