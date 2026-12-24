@@ -54,7 +54,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/obs-install
-          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/linux/build-obs.sh', 'scripts/linux/build-ffmpeg.sh', 'scripts/linux/build-cef.sh', 'scripts/obs/patch-obs-browser.py', 'scripts/linux/install-dependencies.sh') }}
+          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/linux/build-obs.sh', 'scripts/linux/build-ffmpeg.sh', 'scripts/linux/build-mbedtls.sh', 'scripts/linux/build-cef.sh', 'scripts/obs/patch-obs-browser.py', 'scripts/linux/install-dependencies.sh') }}
       - name: Build OBS
         if: steps.obs.outputs.cache-hit != 'true'
         run: bash scripts/linux/build-obs.sh

@@ -30,6 +30,7 @@ else
   CEF_DIR="$RUNNER_TEMP/cef"
   bash "$SCRIPTS/linux/build-cef.sh" "$CEF_DIR"
   bash "$SCRIPTS/linux/build-ffmpeg.sh" "$OBS_INSTALL"
+  bash "$SCRIPTS/linux/build-mbedtls.sh" "$OBS_INSTALL"
   export PKG_CONFIG_PATH="$OBS_INSTALL/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
   export LD_LIBRARY_PATH="$OBS_INSTALL/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   cmake -S "$OBS_SRC" -B "$OBS_BUILD" -G Ninja \
