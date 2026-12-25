@@ -157,6 +157,9 @@ platform:
   Both packages are built on Apple silicon. For a run started by hand,
   `macos_x64_runner` can choose an Intel machine for the Intel package.
 
-A release needs the Linux and Windows builds and at least one of the two macOS
-builds. When one macOS build is missing, `scripts/release/select-macos-packages.sh`
-lets the release go out without it, and the notes say so.
+A release, official or dev, goes out with the packages whose build succeeded.
+For each other one `scripts/release/select-packages.py` puts the reason into the
+notes, such as a step that failed or no free machine at GitHub. Without any
+package, or when someone cancels the run, nothing is published. To add a missing
+package to an official release, run its failed jobs again. A dev release needs a
+new run.
