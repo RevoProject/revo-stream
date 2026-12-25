@@ -9,6 +9,14 @@ on:
         required: false
         type: boolean
         default: true
+      macos_x64_runner:
+        description: "Machine for the macOS Intel package"
+        type: choice
+        options:
+          - macos-26
+          # Half as fast, but free when GitHub has no arm64 machine.
+          - macos-26-intel
+        default: macos-26
 permissions:
   contents: read
 concurrency:
@@ -251,8 +259,10 @@ jobs:
           - arch: arm64
             runner: macos-26
             target: aarch64-apple-darwin
+          # Built on Apple silicon as well: it takes half the time, and GitHub
+          # will retire its Intel machines.
           - arch: x64
-            runner: macos-26-intel
+            runner: ${{ inputs.macos_x64_runner || 'macos-26' }}
             target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -285,8 +295,14 @@ jobs:
             xcrun --sdk macosx --show-sdk-version
           } 2>&1 | tee "$REVO_DIAGNOSTICS/runner.txt"
           case "$REVO_CMAKE_ARCH:$(uname -m)" in
-            arm64:arm64|x64:x86_64|x86_64:x86_64)
+            arm64:arm64|x86_64:x86_64)
               echo "Runner architecture matches expected architecture."
+              ;;
+            x86_64:arm64)
+              # The smoke test starts the engine, which is a program for Intel.
+              echo "Building for Intel on Apple silicon."
+              arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
+              arch -x86_64 /usr/bin/true
               ;;
             *)
               echo "::error::Architecture mismatch: expected=$REVO_CMAKE_ARCH, uname=$(uname -m)"
@@ -305,18 +321,13 @@ jobs:
           workspaces: |
             crates/revo-gpui
             crates/revo-backend
-          key: obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/macos/patch-libobs-*.py', 'scripts/macos/libobs_pins.py') }}
+          # Both targets may be built on the same kind of machine.
+          key: ${{ matrix.target }}-obs-${{ env.OBS_COMMIT }}-${{ hashFiles('scripts/macos/patch-libobs-*.py', 'scripts/macos/libobs_pins.py') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Xcode 26 no longer contains it, and GPUI compiles its shaders with it.
       - name: Install the Metal compiler
         shell: bash
         run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
-      - name: Install host media dependency
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install mpg123 2>&1 | tee "$REVO_DIAGNOSTICS/logs/install-host-media.log"
-          brew info --json=v2 mpg123 > "$REVO_DIAGNOSTICS/homebrew-formulae.json"
       - name: Prepare project sources
         shell: bash
         run: |
