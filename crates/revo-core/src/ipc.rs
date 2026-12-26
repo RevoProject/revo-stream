@@ -306,6 +306,15 @@ pub enum UiToEngine {
     },
     /// Re-run the session's custom CSS/JS injection.
     InteractReapply { request_id: u64, source_id: String },
+    /// What the window around the page has to know; answered with
+    /// [`EngineToUi::InteractStateData`].
+    InteractState { request_id: u64, source_id: String },
+    /// Goes one page back or forward.
+    InteractNavigate {
+        request_id: u64,
+        source_id: String,
+        forward: bool,
+    },
     /// Close the source's CDP session and its headless browser.
     InteractClose { source_id: String },
     /// Fetch the engine's libobs debug-log history; answered with
@@ -413,6 +422,8 @@ pub enum EngineToUi {
         request_id: u64,
         data_uri: Option<String>,
     },
+    /// Correlated reply to [`UiToEngine::InteractState`].
+    InteractStateData { request_id: u64, state: PageState },
     /// Correlated reply to [`UiToEngine::DebugLogHistory`]: the engine
     /// process's libobs debug-log registry contents.
     DebugLogHistoryData {
@@ -487,6 +498,7 @@ impl EngineToUi {
             | Self::ShutdownComplete { request_id }
             | Self::PreviewUnavailable { request_id }
             | Self::InteractReply { request_id, .. }
+            | Self::InteractStateData { request_id, .. }
             | Self::DebugLogHistoryData { request_id, .. }
             | Self::DebugLogCleared { request_id }
             | Self::StreamKeyData { request_id, .. }
@@ -501,6 +513,15 @@ impl EngineToUi {
             | Self::Error { request_id, .. } => Some(*request_id),
         }
     }
+}
+
+/// A page the user is working in, apart from its picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageState {
+    /// Shape the page gives the pointer, a `cef_cursor_type_t` of Chromium.
+    pub cursor: u32,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
 }
 
 /// Names a source itself in a capture request, in whichever scene it is.

@@ -12,19 +12,21 @@ use std::time::Duration;
 use std::time::Instant;
 
 use gpui::{
-    canvas, div, prelude::*, px, Context, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, RenderImage, ScrollDelta,
-    ScrollWheelEvent, SharedString, Task, Window,
+    canvas, div, prelude::*, px, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent,
+    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
+    Render, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Task, Window,
 };
 
+use crate::components::popup;
 #[cfg(feature = "obs-backend")]
 use crate::services::{
     interact_close_session, interact_dispatch_key, interact_dispatch_mouse, interact_frame,
-    interact_reapply, open_interaction_session,
+    interact_navigate, interact_reapply, interact_state, open_interaction_session,
 };
 use crate::services::{AnyBackend, BackendError, InteractKeyPayload, InteractMousePayload};
 use crate::theme::RevoTheme;
 use crate::windows::frame::framed;
+use revo_core::ipc::PageState;
 
 /// Viewport used for coordinate scaling (the Svelte window hardcodes the
 /// same 1280x720 surface).
@@ -154,6 +156,31 @@ pub fn wheel_delta_xy(delta: ScrollDelta) -> (f64, f64) {
             f64::from(delta.x) * LINE_HEIGHT_PX,
             f64::from(delta.y) * LINE_HEIGHT_PX,
         ),
+    }
+}
+
+/// The pointer of Chromium (`cef_cursor_type_t`) as one of GPUI.
+pub fn page_cursor(kind: u32) -> CursorStyle {
+    match kind {
+        1 | 31 => CursorStyle::Crosshair,
+        2 => CursorStyle::PointingHand,
+        3 => CursorStyle::IBeam,
+        6 | 13 | 15 => CursorStyle::ResizeLeftRight,
+        7 | 10 | 14 => CursorStyle::ResizeUpDown,
+        8 | 12 | 16 => CursorStyle::ResizeUpRightDownLeft,
+        9 | 11 | 17 => CursorStyle::ResizeUpLeftDownRight,
+        18 => CursorStyle::ResizeColumn,
+        19 => CursorStyle::ResizeRow,
+        29 | 41 => CursorStyle::OpenHand,
+        30 => CursorStyle::IBeamCursorForVerticalLayout,
+        32 => CursorStyle::ContextualMenu,
+        33 => CursorStyle::DragLink,
+        35 | 38 => CursorStyle::OperationNotAllowed,
+        36 => CursorStyle::DragCopy,
+        // A page hides it to draw its own.
+        37 => CursorStyle::None,
+        42 => CursorStyle::ClosedHand,
+        _ => CursorStyle::Arrow,
     }
 }
 
@@ -412,6 +439,9 @@ pub struct InteractWindow {
     pub status: String,
     pub keys_held: Vec<String>,
     pub last_pointer: Option<(i64, i64, i64)>,
+    pub page: PageState,
+    /// Where the menu of the right button is open.
+    menu: Option<(f32, f32)>,
     theme: RevoTheme,
     #[cfg_attr(not(feature = "obs-backend"), allow(dead_code))]
     backend: AnyBackend,
@@ -455,6 +485,8 @@ impl InteractWindow {
             status: "Starting interaction session...".into(),
             keys_held: Vec::new(),
             last_pointer: None,
+            page: PageState::default(),
+            menu: None,
             theme,
             frame_bounds: Arc::new(Mutex::new(None)),
             move_throttle: MoveThrottle::default(),
@@ -529,10 +561,20 @@ impl InteractWindow {
             let source_id = source_id.clone();
             let frame = cx
                 .background_executor()
-                .spawn(async move { interact_frame(&backend, &source_id) })
+                .spawn(async move {
+                    let page = interact_state(&backend, &source_id);
+                    (interact_frame(&backend, &source_id), page)
+                })
                 .await;
             let alive = window
-                .update(cx, |window, cx| window.apply_frame(frame, cx))
+                .update(cx, |window, cx| {
+                    let (frame, page) = frame;
+                    if let Some(page) = page.ok().filter(|page| *page != window.page) {
+                        window.page = page;
+                        cx.notify();
+                    }
+                    window.apply_frame(frame, cx);
+                })
                 .is_ok();
             if !alive {
                 return;
@@ -561,6 +603,88 @@ impl InteractWindow {
             }
         }
         cx.notify();
+    }
+
+    /// Goes one page back or forward.
+    pub fn navigate(&mut self, forward: bool, cx: &mut Context<'_, Self>) {
+        self.menu = None;
+        cx.notify();
+        #[cfg(feature = "obs-backend")]
+        if matches!(self.backend, AnyBackend::Obs(_)) {
+            let backend = self.backend.clone();
+            let source_id = self.source_id.clone().unwrap_or_default();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = interact_navigate(&backend, &source_id, forward);
+                })
+                .detach();
+        }
+        let _ = forward;
+    }
+
+    /// The menu of the right button, over a layer that closes it.
+    fn menu_layer(&self, at: (f32, f32), cx: &Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let entry = |label: &'static str, keys: &'static str, enabled: bool| {
+            div()
+                .id(label)
+                .flex()
+                .justify_between()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .text_color(match enabled {
+                    true => theme.text,
+                    false => theme.text_disabled,
+                })
+                .child(label)
+                .child(div().text_color(theme.text_muted).child(keys))
+                .when(enabled, |entry| {
+                    entry
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_selected))
+                })
+        };
+        let (back, forward) = (self.page.can_go_back, self.page.can_go_forward);
+        let menu = div()
+            .id("interact-menu")
+            .occlude()
+            .w(px(190.))
+            .p_1()
+            .rounded_md()
+            .bg(theme.surface_elevated)
+            .border_1()
+            .border_color(theme.border_strong)
+            .shadow_md()
+            .text_size(crate::theme::text_px(12.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(entry("Back", "Alt+Left", back).when(back, |entry| {
+                entry.on_click(cx.listener(|this, _, _, cx| this.navigate(false, cx)))
+            }))
+            .child(
+                entry("Forward", "Alt+Right", forward).when(forward, |entry| {
+                    entry.on_click(cx.listener(|this, _, _, cx| this.navigate(true, cx)))
+                }),
+            )
+            .child(
+                entry("Reload", "", true).on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.reapply(cx);
+                })),
+            );
+        let close =
+            |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.menu = None;
+                cx.notify();
+            };
+        div()
+            .id("interact-menu-layer")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(close))
+            .on_mouse_down(MouseButton::Right, cx.listener(close))
+            .child(popup::menu_at(at, menu))
     }
 
     /// Re-runs custom CSS/JS injection (the Svelte "Reapply code" button).
@@ -682,8 +806,18 @@ impl Render for InteractWindow {
                 window.focus(&this.surface_focus.clone());
                 cx.notify();
             }))
+            .cursor(page_cursor(self.page.cursor))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let keystroke = &event.keystroke;
+                if this.menu.is_some() && keystroke.key == "escape" {
+                    this.menu = None;
+                    cx.notify();
+                    return;
+                }
+                if keystroke.modifiers.alt && matches!(&*keystroke.key, "left" | "right") {
+                    this.navigate(keystroke.key == "right", cx);
+                    return;
+                }
                 let (key, code, key_code, text) = map_keystroke(
                     &keystroke.key,
                     keystroke.key_char.as_deref(),
@@ -772,11 +906,27 @@ impl Render for InteractWindow {
                     cx,
                 );
             }));
+        for direction in [NavigationDirection::Back, NavigationDirection::Forward] {
+            surface = surface.on_mouse_down(
+                MouseButton::Navigate(direction),
+                cx.listener(move |this, _, _, cx| {
+                    this.navigate(direction == NavigationDirection::Forward, cx);
+                }),
+            );
+        }
         for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
             surface = surface
                 .on_mouse_down(
                     button,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        // As in Firefox, Shift asks for the menu of the page.
+                        if button == MouseButton::Right && !event.modifiers.shift {
+                            let at = event.position;
+                            this.menu = Some((f32::from(at.x), f32::from(at.y)));
+                            window.focus(&this.surface_focus);
+                            cx.notify();
+                            return;
+                        }
                         let Some((x, y)) = this.page_point_from(event.position) else {
                             return;
                         };
@@ -795,6 +945,9 @@ impl Render for InteractWindow {
                 .on_mouse_up(
                     button,
                     cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                        if button == MouseButton::Right && !event.modifiers.shift {
+                            return;
+                        }
                         let Some((x, y)) = this.page_point_from(event.position) else {
                             return;
                         };
@@ -829,6 +982,7 @@ impl Render for InteractWindow {
         surface = surface.child(frame_overlay);
 
         let content = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -869,7 +1023,8 @@ impl Render for InteractWindow {
                             })),
                     ),
             )
-            .child(surface);
+            .child(surface)
+            .children(self.menu.map(|at| self.menu_layer(at, cx)));
         framed(
             "Browser Interaction - RevoStream",
             theme,
@@ -885,6 +1040,14 @@ impl Render for InteractWindow {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_pointer_takes_the_shape_the_page_wants() {
+        assert_eq!(page_cursor(0), CursorStyle::Arrow);
+        assert_eq!(page_cursor(2), CursorStyle::PointingHand);
+        assert_eq!(page_cursor(3), CursorStyle::IBeam);
+        assert_eq!(page_cursor(999), CursorStyle::Arrow);
+    }
 
     #[test]
     fn page_point_scales_window_coordinates_onto_the_viewport() {

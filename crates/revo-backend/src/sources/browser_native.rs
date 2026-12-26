@@ -3,10 +3,12 @@
 //! Without it, `super::browser` offers snapshots of an installed browser.
 
 use std::{
+    ffi::CStr,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
 
+use revo_core::ipc::PageState;
 use revo_core::settings::BROWSER_ACCELERATION_KEY;
 
 use crate::runtime::preview::{capture_view_pixels, CapturedPreviewFrame};
@@ -64,6 +66,36 @@ pub unsafe fn prepare(plugins: &Path, profile: Option<&serde_json::Value>) {
     eprintln!("[browser] obs-browser: acceleration={accelerated}");
 }
 
+/// Calls a procedure that `scripts/obs/patch-obs-browser.py` adds, with numbers
+/// that it may read and change.
+///
+/// # Safety
+/// `source` has to stay alive during the call.
+unsafe fn call(
+    source: *mut revo_lib::obs::obs_source,
+    procedure: &CStr,
+    values: &mut [(&CStr, i64)],
+) -> Result<(), String> {
+    use revo_lib::obs::*;
+    let mut arguments: calldata = std::mem::zeroed();
+    let size = std::mem::size_of::<i64>();
+    for (name, value) in values.iter() {
+        let value: *const i64 = value;
+        calldata_set_data(&mut arguments, name.as_ptr(), value.cast(), size);
+    }
+    let procedures = obs_source_get_proc_handler(source);
+    let known = proc_handler_call(procedures, procedure.as_ptr(), &mut arguments);
+    for (name, value) in values.iter_mut() {
+        let value: *mut i64 = value;
+        calldata_get_data(&arguments, name.as_ptr(), value.cast(), size);
+    }
+    bfree(arguments.stack.cast());
+    match known {
+        true => Ok(()),
+        false => Err("the browser of OBS in this version cannot do that".into()),
+    }
+}
+
 /// Opens the developer tools of Chromium for the page of a source, in a window
 /// of their own.
 pub fn open_dev_tools(runtime: &crate::ObsRuntime, id: &str) -> Result<String, String> {
@@ -71,20 +103,10 @@ pub fn open_dev_tools(runtime: &crate::ObsRuntime, id: &str) -> Result<String, S
         return Err("this version of RevoStream comes without the browser of OBS".into());
     }
     super::source_flags::with_scene_item(runtime, id, |_, source| {
-        // SAFETY: the scene keeps the source alive during this call, and the
-        // procedure, added by our patch of obs-browser, takes no arguments.
-        let opened = unsafe {
-            let procedures = revo_lib::obs::obs_source_get_proc_handler(source);
-            let mut arguments: revo_lib::obs::calldata = std::mem::zeroed();
-            let name = c"revo_open_dev_tools".as_ptr();
-            let opened = revo_lib::obs::proc_handler_call(procedures, name, &mut arguments);
-            revo_lib::obs::bfree(arguments.stack.cast());
-            opened
-        };
-        match opened {
-            true => Ok("developer tools opened".to_string()),
-            false => Err("this source has no developer tools".to_string()),
-        }
+        // SAFETY: the scene keeps the source alive during this call.
+        unsafe { call(source, c"revo_open_dev_tools", &mut []) }
+            .map(|()| "developer tools opened".to_string())
+            .map_err(|_| "this source has no developer tools".to_string())
     })?
 }
 
@@ -218,6 +240,26 @@ impl Page {
             event.text = typed.as_ptr().cast_mut();
             revo_lib::obs::obs_source_send_key_click(source, &event, up);
         })
+    }
+
+    pub fn state(&self) -> Result<PageState, String> {
+        let mut values = [(c"cursor", 0), (c"back", 0), (c"forward", 0)];
+        // SAFETY: `with` holds the source.
+        self.with(|source| unsafe {
+            // Without our patch the pointer keeps its shape.
+            let _ = call(source, c"revo_page_state", &mut values);
+        })?;
+        Ok(PageState {
+            cursor: values[0].1 as u32,
+            can_go_back: values[1].1 != 0,
+            can_go_forward: values[2].1 != 0,
+        })
+    }
+
+    pub fn navigate(&self, forward: bool) -> Result<(), String> {
+        let mut values = [(c"forward", i64::from(forward))];
+        // SAFETY: `with` holds the source.
+        self.with(|source| unsafe { call(source, c"revo_navigate", &mut values) })?
     }
 
     /// Loads the page again, past its cache.

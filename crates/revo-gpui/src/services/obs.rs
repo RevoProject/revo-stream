@@ -274,6 +274,35 @@ pub fn interact_reapply(backend: &super::AnyBackend, source_id: &str) -> Result<
     }
 }
 
+/// The pointer and the history of the page. Background threads only.
+pub fn interact_state(
+    backend: &super::AnyBackend,
+    source_id: &str,
+) -> Result<revo_core::ipc::PageState, BackendError> {
+    let source_id = source_id.to_owned();
+    match backend {
+        super::AnyBackend::Obs(service) => {
+            detached(service, move |client| client.interact_state(&source_id))
+        }
+        super::AnyBackend::Mock(_) => Ok(Default::default()),
+    }
+}
+
+/// Goes one page back or forward. Background threads only.
+pub fn interact_navigate(
+    backend: &super::AnyBackend,
+    source_id: &str,
+    forward: bool,
+) -> Result<(), BackendError> {
+    let source_id = source_id.to_owned();
+    match backend {
+        super::AnyBackend::Obs(service) => detached(service, move |client| {
+            client.interact_navigate(&source_id, forward)
+        }),
+        super::AnyBackend::Mock(_) => Ok(()),
+    }
+}
+
 /// Closes the source's CDP session and its headless browser (Svelte
 /// `obs_interact_close`). Fire-and-forget: errors cannot reach the UI once
 /// the window is gone.

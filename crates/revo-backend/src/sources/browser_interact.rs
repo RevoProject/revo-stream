@@ -495,6 +495,29 @@ pub fn reapply_code(source_id: &str) -> Result<(), String> {
     }))
 }
 
+/// This browser is not asked for the shape of the pointer or its history, so
+/// both ways stay open.
+pub fn page_state() -> revo_core::ipc::PageState {
+    revo_core::ipc::PageState {
+        cursor: 0,
+        can_go_back: true,
+        can_go_forward: true,
+    }
+}
+
+pub fn go(source_id: &str, forward: bool) -> Result<(), String> {
+    let session = session(source_id)?;
+    let expression = match forward {
+        true => "history.forward()",
+        false => "history.back()",
+    };
+    session.send_only(&serde_json::json!({
+        "id": session.next_rpc_id(),
+        "method": "Runtime.evaluate",
+        "params": { "expression": expression }
+    }))
+}
+
 pub fn navigate_session(source_id: &str, url: &str) -> Result<(), String> {
     let session = session(source_id)?;
     session.navigate(&super::browser::validate_url(url)?)?;

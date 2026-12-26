@@ -466,6 +466,35 @@ fn apply_request(
                 });
             }
         }
+        UiToEngine::InteractState {
+            request_id,
+            source_id,
+        } => {
+            let state = if browser_native::available() {
+                let page = backend.pages.get(&source_id).ok_or(PAGE_CLOSED.into());
+                page.and_then(|page| page.state())
+            } else {
+                Ok(browser_interact::page_state())
+            };
+            browser.run(request_id, move || {
+                state.map(|state| EngineToUi::InteractStateData { request_id, state })
+            });
+        }
+        UiToEngine::InteractNavigate {
+            request_id,
+            source_id,
+            forward,
+        } => {
+            if browser_native::available() {
+                let page = backend.pages.get(&source_id).ok_or(PAGE_CLOSED.into());
+                let sent = page.and_then(|page| page.navigate(forward));
+                browser.interact(request_id, move || sent.map(|()| None));
+            } else {
+                browser.interact(request_id, move || {
+                    browser_interact::go(&source_id, forward).map(|()| None)
+                });
+            }
+        }
         UiToEngine::InteractReapply {
             request_id,
             source_id,

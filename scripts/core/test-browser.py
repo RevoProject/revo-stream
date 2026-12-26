@@ -5,7 +5,9 @@
 
 STAGE is the portable tree, with the engine and revo-root. The engine must know
 the browser of OBS, run a script of the page, pass clicks and keys to it, apply
-CSS, open the developer tools, and quit by itself afterwards. Needs a desktop session, since the tools are a window.
+CSS, tell the shape of the pointer, go back and forward, open the developer
+tools, and quit by itself afterwards. Needs a desktop session, since the
+tools are a window.
 """
 import ctypes
 import functools
@@ -29,8 +31,9 @@ CLICKED, TYPED = "revo page clicked", "revo page typed a.b"
 STYLED = "revo page styled"
 PAGE = f"""<!doctype html><title>test</title><style>body {{ margin: 0; background: #fff }}
 button {{ position: absolute; left: 40px; top: 40px; width: 80px; height: 40px }}
-input {{ position: absolute; left: 40px; top: 120px; width: 200px }}</style>
-<button></button><input><script>
+input {{ position: absolute; left: 40px; top: 120px; width: 200px }}
+a {{ position: absolute; left: 40px; top: 200px; width: 80px; height: 40px; background: #ccc }}</style>
+<button></button><input><a href="/other"></a><script>
 const report = text => setTimeout(() => {{ throw new Error(text) }});
 document.querySelector("button").onclick = () => report("{CLICKED}");
 document.querySelector("input").onkeydown = event => {{
@@ -126,7 +129,7 @@ def interact(engine, source, log):
     def ask(request, **values):
         reply = engine.request(
             lambda i: {request: {"request_id": i, "source_id": source, **values}})
-        return reply.get("size")
+        return reply.get("state") or reply.get("size")
 
     def click(x, y):
         for kind, buttons in (("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)):
@@ -147,8 +150,35 @@ def interact(engine, source, log):
                 text=text if kind == "char" else "")
     if not until(lambda: TYPED in log(), 10):
         raise SystemExit("the page did not get the typed text")
-    engine.send({"InteractClose": {"source_id": source}})
     print("  the page can be clicked and typed into")
+
+    def points(y, shape):
+        ask("InteractMouse", kind="mouseMoved", x=80, y=y, button="left", buttons=0,
+            click_count=0, delta_x=0, delta_y=0)
+        return ask("InteractState")["cursor"] == shape
+
+    for y, shape, place in ((130, 3, "text"), (220, 2, "a link"), (320, 0, "nothing")):
+        if not until(lambda: points(y, shape), 5):
+            raise SystemExit(f"the pointer has the wrong shape over {place}")
+    print("  the pointer has the shape the page wants")
+
+    def history():
+        state = ask("InteractState")
+        return state["can_go_back"], state["can_go_forward"]
+
+    if history() != (False, False):
+        raise SystemExit("the page has a history from the start")
+    click(80, 220)
+    if not until(lambda: history() == (True, False), 10):
+        raise SystemExit("a followed link is not in the history")
+    ask("InteractNavigate", forward=False)
+    if not until(lambda: history() == (False, True), 10):
+        raise SystemExit("the page did not go back")
+    ask("InteractNavigate", forward=True)
+    if not until(lambda: history() == (True, False), 10):
+        raise SystemExit("the page did not go forward")
+    engine.send({"InteractClose": {"source_id": source}})
+    print("  it goes back and forward")
 
 
 def check(engine, log):

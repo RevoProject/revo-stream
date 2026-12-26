@@ -28,7 +28,9 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use revo_core::ipc::{encode_frame, DebugLogEntry, EngineToUi, PreviewFrame, UiToEngine};
+use revo_core::ipc::{
+    encode_frame, DebugLogEntry, EngineToUi, PageState, PreviewFrame, UiToEngine,
+};
 use revo_core::models::{SourceFilterItem, SourceSettingsData, SourceTypeItem};
 use revo_core::service::{BackendCommand, BackendError, BackendRuntime, BackendSnapshot};
 use revo_core::transport::{connect, EngineEndpoint, EngineStream};
@@ -680,6 +682,29 @@ impl EngineClient {
         self.interact(|request_id| UiToEngine::InteractReapply {
             request_id,
             source_id,
+        })
+        .map(|_| ())
+    }
+
+    pub fn interact_state(&mut self, source_id: &str) -> Result<PageState, BackendError> {
+        let source_id = source_id.to_owned();
+        expect_reply!(
+            self.connection()?.request(INTERACT_TIMEOUT, |request_id| {
+                UiToEngine::InteractState { request_id, source_id }
+            }),
+            EngineToUi::InteractStateData { state, .. } => state)
+    }
+
+    pub fn interact_navigate(
+        &mut self,
+        source_id: &str,
+        forward: bool,
+    ) -> Result<(), BackendError> {
+        let source_id = source_id.to_owned();
+        self.interact(|request_id| UiToEngine::InteractNavigate {
+            request_id,
+            source_id,
+            forward,
         })
         .map(|_| ())
     }

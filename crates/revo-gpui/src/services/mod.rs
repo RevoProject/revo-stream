@@ -16,7 +16,8 @@ pub use mock::MockBackendRuntime;
 #[cfg(feature = "obs-backend")]
 pub use obs::{
     capture_preview_frame, capture_scene_frame, interact_close_session, interact_dispatch_key,
-    interact_dispatch_mouse, interact_frame, interact_reapply, open_interaction_session,
+    interact_dispatch_mouse, interact_frame, interact_navigate, interact_reapply, interact_state,
+    open_interaction_session,
 };
 pub use revo_core::service::{BackendCommand, BackendError, BackendRuntime, BackendSnapshot};
 
