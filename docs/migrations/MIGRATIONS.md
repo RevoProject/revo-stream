@@ -337,8 +337,8 @@ Use native constants instead of scattering pixel values across views:
 | Side dock | Default `420px`, minimum `280px`, maximum `62%` of window width. |
 | Bottom dock | Clamp height between `220px` and `460px`, targeting `33%` of window height. |
 | Dock header | `34px` high. |
-| Medium breakpoint | Below `1200px`, the tools are a row of buttons above Scenes and Sources, which stay beside each other. |
-| Compact breakpoint | Below `800px`, Scenes and Sources take turns as tabs under the row of tools. |
+| Medium breakpoint | Below `1200px`, the tools are a row of buttons below Scenes and Sources, which stay beside each other. |
+| Compact breakpoint | Below `800px`, Scenes and Sources take turns as tabs above the row of tools. |
 
 The native shell should follow this structure:
 

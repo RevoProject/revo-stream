@@ -25,7 +25,8 @@ Wychodzi z `main`, z OBS 32.1.2 i bez funkcji z 0.6. Przed tagiem: paczka Window
 uruchamia się na 13 lub 14. Każda binarka w obu DMG z `build-20261223-0139` deklaruje minimum 12.0
 lub starsze `[T]`; samo uruchomienie na 13/14 trzeba sprawdzić na komputerze.
 
-### 0.6.0: nagrywanie, skróty i OBS 33
+### 0.6.1: nagrywanie, skróty, przeglądarka i OBS 33
+Pierwsze wydanie z serii 0.6; numeru 0.6.0 nie będzie.
 Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
 - **Replay Buffer**: zapis ostatnich sekund przyciskiem, skrótem albo automatycznie przy transmisji.
   Używa enkoderów nagrania, jeśli ono trwa, więc obraz koduje się raz. `[T]`
@@ -43,8 +44,14 @@ Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
   `[T]` Skróty z Ctrl, np. kopiowanie i wklejanie, jeszcze nie docierają do strony.
 - **CSS strony w dużym edytorze** z Close i Save. `[T]` Przy okazji naprawione: silnik zapisywał
   tylko adres i rozmiar strony, a pozostałe jej ustawienia pomijał.
-- **Nowy układ dolnych paneli**: kafelki narzędzi, a w mniejszym oknie jeden ich rząd nad scenami
+- **Nowy układ dolnych paneli**: kafelki narzędzi, a w mniejszym oknie jeden ich rząd pod scenami
   i źródłami. Podgląd wypełnia ramkę także w dużym oknie i w trybie studio. `[T]`
+- **Przeciąganie scen i źródeł**, a przyciski przy źródle od razu je zaznaczają. `[T]`
+- **Wstecz, dalej i odświeżenie strony** prawym przyciskiem w oknie Interact; wskaźnik przyjmuje kształt,
+  którego chce strona. `[T]` na X11.
+- **User agent strony** z listy (Chrome, Firefox, Android, iPhone) albo własny. `[T]`
+- **Podgląd źródła w osobnym oknie** z menu źródła, ikony w menu i przy serwisach transmisji. `[T]`
+- **Pytanie przed usunięciem** sceny lub źródła, z polem do zaznaczenia. `[T]`
 - **Mniej pracy bez karty graficznej**: okno 2560x1413 z ruchomą sceną zajmuje ok. 3 rdzeni zamiast 10. `[T]`
 - **Ramka okna na Waylandzie**, gdy pulpit jej nie rysuje: pasek z przyciskami, przesuwanie i zmiana
   rozmiaru. `[T]` w Westonie; do sprawdzenia na prawdziwym GNOME.
@@ -60,7 +67,7 @@ Do zrobienia:
 - **WHIP w paczkach**: Linux buduje OBS z `ENABLE_WEBRTC=OFF`, a na Windows `cargo-obs-build` usuwa
   `obs-webrtc`, więc w 0.5.0 WHIP tam nie działa. `[K]` Na Linuksie trzeba dobudować `libdatachannel`.
 
-- **Źródła przeglądarki (alerty, widżety)**, przeniesione z 0.6.1: silnik ładuje `obs-browser` z paczki
+- **Źródła przeglądarki (alerty, widżety)**, przeniesione z późniejszej wersji: silnik ładuje `obs-browser` z paczki
   i renderuje stronę. `[T]` na Linuksie, bez karty graficznej; akceleracja ma przełącznik w ustawieniach.
   Łatka `scripts/obs/patch-obs-browser.py` usuwa podpowiedzi oparte na Qt. `[T]` Paczki dla Linuksa
   (`build-cef.sh`) i Windows (`build-obs-browser.ps1`) budują wtyczkę z CEF; Windows sprawdza
@@ -69,8 +76,8 @@ Do zrobienia:
   konsola, sieć). `[T]` na X11. Ta sama łatka dodaje do tego procedurę `revo_open_dev_tools`, więc
   nie trzeba otwierać portu debugowania.
 
-### 0.6.1: przeglądarka
-- źródła przeglądarki i doki przeglądarki (etapy 1-2 niżej), już na OBS 33 z 0.6.0
+### 0.6.2: przeglądarka
+- źródła przeglądarki i doki przeglądarki (etapy 1-2 niżej), już na OBS 33 z 0.6.1
 - **Wirtualna kamera**: na każdym systemie wymaga innej instalacji, więc najpierw prototyp
 
 Jeśli zakres okaże się za duży, pierwsze odpadają doki.
@@ -152,7 +159,7 @@ Paczki wyraźnie urosną. Do decyzji: jedna duża paczka albo przeglądarka pobi
 | B. **Osobny proces, własne okna** | natywna klawiatura, IME, schowek i popupy; awaria nie rusza transmisji | dok nie jest wbudowany w okno główne |
 | C. Osobny proces, obraz w panelu GPUI | dok w układzie okna | trzeba samemu obsłużyć IME, kursor, popupy, menu |
 
-**Rekomendacja: B w 0.6.1, C później na tym samym procesie.** Wstawienie obcego okna do okna GPUI
+**Rekomendacja: B w 0.6.2, C później na tym samym procesie.** Wstawienie obcego okna do okna GPUI
 odpada jako wspólne rozwiązanie: na Wayland nie ma na to ogólnego mechanizmu. `[S]`
 
 - Nowy program `revo-browser`, uruchamiany dopiero po otwarciu pierwszego doku, z typowanym IPC
@@ -217,11 +224,11 @@ prawdziwą konfigurację. Awaria wtyczki nadal zatrzyma silnik, więc zostaje zg
 2. Doki: `cef-rs` z CEF od OBS, okno na X11, Wayland, Windows i macOS, polskie znaki i IME.
 3. Qt (niezależnie od 1 i 2): `QApplication` na głównym wątku silnika i prosta wtyczka z dokiem, potem `obs-websocket`.
 
-Wynik prototypu 3 nie wstrzymuje wersji 0.6.1.
+Wynik prototypu 3 nie wstrzymuje wersji 0.6.2.
 
 ## Do decyzji
 
-- Czy doki w osobnych oknach wystarczą na 0.6.1 (ADR-004 mówi o doku w aplikacji)?
+- Czy doki w osobnych oknach wystarczą na 0.6.2 (ADR-004 mówi o doku w aplikacji)?
 - Przeglądarka w każdej paczce czy jako osobny dodatek?
 - Czy `obs-websocket` ma pierwszeństwo przed pozostałymi wtyczkami Qt?
 

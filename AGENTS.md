@@ -144,7 +144,11 @@ are absent from the final architecture.
   as paths: GPUI goes over the whole window for each group of them.
 - The lower panels (`Workspace::lower_panels`) no longer follow the Svelte layout:
   every list scrolls by itself, and the tools are tiles, or below `1200px` a row of
-  buttons. Below `800px`, Scenes and Sources take turns as tabs.
+  buttons below the lists. Below `800px`, Scenes and Sources take turns as tabs.
+  Rows are dragged through `components/drag_row.rs`; `ReorderScene` and
+  `ReorderSource` take the index in the new list.
+- Removing a scene or source asks (`PendingConfirm::sure`, a box to check first)
+  unless `confirm_delete` is "false"; see `ON_BY_DEFAULT` in `revo-core::settings`.
 - `components/modal/text_editor.rs` is the large editor for text of many lines.
   Properties of the kind `multiline` open it; CSS always does.
 - `windows/frame.rs` draws the title bar and resize edges where the desktop does not
@@ -152,8 +156,9 @@ are absent from the final architecture.
 - Browser sources come from `obs-browser` when the runtime has it
   (`sources/browser_native.rs`), and so does the interaction window (`Page` there).
   `browser_interact.rs`, with an installed Chromium, is only used without it. `scripts/obs/patch-obs-browser.py` changes it:
-  no Qt tooltips, which crash an engine without a Qt application, and the
-  procedure `revo_open_dev_tools` behind F12.
+  no Qt tooltips, which crash an engine without a Qt application, the
+  procedures `revo_open_dev_tools` behind F12, `revo_page_state` (pointer and
+  history), and `revo_navigate`, and the user agent as a setting of the source.
 - The version the program shows comes from `crates/revo-core/build_version.rs`:
   the tag of a clean commit (`v0.5.0`, `build-...`), else `dev-YYYYMMDD-HHMM`
   (UTC). The release workflow sets `REVO_BUILD_VERSION`. A release tag must match
