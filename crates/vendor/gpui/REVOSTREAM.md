@@ -28,6 +28,11 @@ without its examples and tests, except for the changes below, marked
    blurs small text. The contrast correction of gray text stays on for it: sharper
    than in other programs, and preferred by the user over the plain look of Cairo.
    Everywhere else text is drawn as before.
+8. **Windows that open in full screen on X11** (`toggle_fullscreen` in
+   `src/platform/linux/x11/window.rs`). GPUI asked for it before the window was
+   shown, which window managers ignore, and they chose the monitor themselves.
+9. **`X11_WINDOW_ICON`** (`src/platform.rs`, `src/platform/linux/x11/window.rs`).
+   Without a desktop entry, as in the portable package, the desktop knows no icon.
 
 Two literals in `src/taffy.rs` are also typed, which newer compilers ask for.
 

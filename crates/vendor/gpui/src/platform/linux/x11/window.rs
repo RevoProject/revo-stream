@@ -64,6 +64,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_FULLSCREEN,
+        _NET_WM_ICON,
         _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_FOCUSED,
         _NET_ACTIVE_WINDOW,
@@ -503,6 +504,18 @@ impl X11WindowState {
                     },
                     size_hints.set_normal_hints(xcb, x_window),
                 )?;
+            }
+
+            // RevoStream: the icon of the program.
+            if let Some(icon) = crate::X11_WINDOW_ICON.get() {
+                xcb.change_property32(
+                    xproto::PropMode::REPLACE,
+                    x_window,
+                    atoms._NET_WM_ICON,
+                    xproto::AtomEnum::CARDINAL,
+                    icon,
+                )
+                .log_err();
             }
 
             let reply = get_reply(|| "X11 GetGeometry failed.", xcb.get_geometry(x_window))?;
@@ -1418,6 +1431,35 @@ impl PlatformWindow for X11Window {
 
     fn toggle_fullscreen(&self) {
         let state = self.0.state.borrow();
+        // RevoStream: window managers ignore the message below for a window that
+        // is not shown yet, and read these properties when it is.
+        let attributes = self.0.xcb.get_window_attributes(self.0.x_window);
+        let attributes = attributes.ok().and_then(|cookie| cookie.reply().ok());
+        if attributes.is_some_and(|it| it.map_state == xproto::MapState::UNMAPPED) {
+            let hints = WmSizeHints::get_normal_hints(&*self.0.xcb, self.0.x_window);
+            let hints = hints.ok().and_then(|cookie| cookie.reply().ok());
+            let mut hints = hints.flatten().unwrap_or_default();
+            let origin = state.bounds.origin.scale(state.scale_factor);
+            hints.position = Some((
+                x11rb::properties::WmSizeHintsSpecification::UserSpecified,
+                origin.x.0 as i32,
+                origin.y.0 as i32,
+            ));
+            hints
+                .set_normal_hints(&*self.0.xcb, self.0.x_window)
+                .log_err();
+            self.0
+                .xcb
+                .change_property32(
+                    xproto::PropMode::REPLACE,
+                    self.0.x_window,
+                    state.atoms._NET_WM_STATE,
+                    xproto::AtomEnum::ATOM,
+                    &[state.atoms._NET_WM_STATE_FULLSCREEN],
+                )
+                .log_err();
+            return;
+        }
         self.set_wm_hints(
             || "X11 SendEvent to fullscreen a window failed.",
             WmHintPropertyState::Toggle,

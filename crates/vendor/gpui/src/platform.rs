@@ -120,6 +120,11 @@ pub(crate) fn current_platform(headless: bool) -> Rc<dyn Platform> {
     }
 }
 
+/// RevoStream: the icon X11 windows opened from now on have, as `_NET_WM_ICON`
+/// wants it: width, height, and the pixels as ARGB, for each size.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub static X11_WINDOW_ICON: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+
 /// Return which compositor we're guessing we'll use.
 /// Does not attempt to connect to the given compositor
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
