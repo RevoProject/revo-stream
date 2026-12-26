@@ -62,6 +62,9 @@ Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
 - **Kreator pierwszego uruchomienia**: pięć kroków (start lub import, motyw, obraz, dźwięk, pierwsza
   scena). Kto ma już profil, widzi zamiast tego raz „Co nowego". `[T]` Import przez okno wyboru
   pliku nie był klikany w teście.
+- **Powiadomienia** o początku i końcu nagrywania, streamu i powtórek; kliknięcie zapisanego pliku
+  otwiera jego folder. `[T]` dla nagrania i powtórki; stream tylko w teście jednostkowym.
+- **Sprawdzanie ścieżek** przy zapisie ustawień: folder nagrań jest tworzony i próbnie zapisywany. `[T]`
 - **Rozdziały** dodawane skrótem; tylko MP4 i MOV, bo w MKV libobs ich nie zapisuje. `[T]`
 
 Do zrobienia:

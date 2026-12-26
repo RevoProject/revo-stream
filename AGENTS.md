@@ -149,6 +149,12 @@ are absent from the final architecture.
   `ReorderSource` take the index in the new list.
 - Removing a scene or source asks (`PendingConfirm::sure`, a box to check first)
   unless `confirm_delete` is "false"; see `ON_BY_DEFAULT` in `revo-core::settings`.
+- Save in the settings runs `settings_state::check_paths` on the background executor: it
+  creates the folder of recordings and writes a probe there. `validation_errors` runs with
+  every frame and must not touch the disk; what the check found is kept in `path_issues`.
+- `output_toasts` compares two snapshots and tells what began or ended; failures have a
+  dialog instead. `Notice::file` and `recorded_file` name the file whose folder a click
+  opens. Start programs of the desktop with `desktop_command`, without our libraries.
 - `components/modal/text_editor.rs` is the large editor for text of many lines.
   Properties of the kind `multiline` open it; CSS always does.
 - `windows/frame.rs` draws the title bar and resize edges where the desktop does not
