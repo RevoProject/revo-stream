@@ -139,6 +139,11 @@ are absent from the final architecture.
   several places is one libobs source (`AddExistingSource`). Collections with
   `"format": 2` hold the typed JSON of libobs under `settings`; older ones hold
   flattened text and are only read.
+- Without a usable GPU every redraw costs the CPU the whole window. Do not notify a
+  view when nothing changed (`services::unless_shown`), and do not draw decorations
+  as paths: GPUI goes over the whole window for each group of them.
+- `components/modal/text_editor.rs` is the large editor for text of many lines.
+  Properties of the kind `multiline` open it; CSS always does.
 - `windows/frame.rs` draws the title bar and resize edges where the desktop does not
   (GNOME on Wayland). Every window has to pass its content through `framed`.
 - Browser sources come from `obs-browser` when the runtime has it
