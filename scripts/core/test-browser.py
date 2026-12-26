@@ -5,7 +5,7 @@
 
 STAGE is the portable tree, with the engine and revo-root. The engine must know
 the browser of OBS, run a script of the page, pass clicks and keys to it, apply
-CSS, tell the shape of the pointer, go back and forward, open the developer
+CSS, block addresses, tell the shape of the pointer, go back and forward, open the developer
 tools, and quit by itself afterwards. Needs a desktop session, since the
 tools are a window.
 """
@@ -46,8 +46,10 @@ const styled = setInterval(() => {{
   clearInterval(styled); report("{STYLED}") }}, 200)</script>"""
 
 
-# What the server was told.
-AGENTS = []
+# What the server was told, and asked for.
+AGENTS, PATHS = [], []
+# Pages besides PAGE, by their path.
+PAGES = {}
 
 
 class PackagedEngine(Engine):
@@ -118,10 +120,16 @@ def serve():
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             AGENTS.append(self.headers.get("User-Agent", ""))
+            PATHS.append(self.headers.get("Host", "").split(":")[0] + self.path)
+            if self.path == "/moved":
+                self.send_response(302)
+                self.send_header("Location", f"http://b.localhost:{server.server_port}/blocked-moved")
+                self.end_headers()
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(PAGE.encode())
+            self.wfile.write(PAGES.get(self.path, PAGE).encode())
 
         def log_message(self, *_):
             pass
@@ -188,7 +196,33 @@ def interact(engine, source, log):
     print("  it goes back and forward")
 
 
-def check(engine, log):
+def block(engine, source, address, workdir):
+    """Loads a page whose requests are partly blocked, by the list and a file."""
+    port = address.rsplit(":", 1)[1].strip("/")
+    wanted = ["localhost/open", "a.localhost/open", "c.localhost/open", "localhost/part/open"]
+    refused = ["b.localhost/listed", "x.d.localhost/below", "e.localhost/from-file",
+               "f.localhost/from-hosts", "localhost/part/ads/1"]
+    urls = [f"http://{item.replace('/', f':{port}/', 1)}" for item in [*refused, *wanted]]
+    script = "".join(f"<img src='{url}'>" for url in [*urls, f"http://localhost:{port}/moved"])
+    script += f"""<script>fetch("http://b.localhost:{port}/blocked-fetch", {{mode: "no-cors"}}).catch(() => 0);
+setTimeout(() => fetch("http://localhost:{port}/done", {{mode: "no-cors"}}), 1500)</script>"""
+    PAGES["/blocks"], names = script, workdir / "names.txt"
+    names.write_text("# names\r\ne.localhost\r\n0.0.0.0 localhost f.localhost # one\r\n", encoding="utf-8")
+    params = {"revo_blocked": "b.localhost\n*.d.localhost\nhttp://localhost/part/ads\n",
+              "revo_blocked_file": str(names), "url": address + "blocks"}
+    PATHS.clear()
+    engine.command({"UpdateSource": {"update": {
+        "id": source, "name": "", "source_type": "", "params": params}}})
+    if not until(lambda: "localhost/done" in PATHS, 20):
+        raise SystemExit("the page with blocked addresses did not load")
+    missing = [item for item in [*wanted, "localhost/moved"] if item not in PATHS]
+    loaded = [item for item in PATHS if item in refused or "/blocked-" in item]
+    if missing or loaded:
+        raise SystemExit(f"blocked by mistake: {missing}; loaded though blocked: {loaded}")
+    print("  blocked addresses are not loaded, others are")
+
+
+def check(engine, log, workdir):
     engine.command("StartObs")
     kinds = {kind["id"]: kind.get("plugin") for kind in engine.snapshot()["available_source_types"]}
     if kinds.get("browser_source") != "obs-browser":
@@ -197,7 +231,8 @@ def check(engine, log):
 
     engine.command({"AddSource": {"name": "page", "source_type": "browser_source"}})
     source = next(item["id"] for item in engine.snapshot()["source_items"] if item["name"] == "page")
-    params = {"url": serve(), "width": "640", "height": "360"}
+    address = serve()
+    params = {"url": address, "width": "640", "height": "360"}
     engine.command({"UpdateSource": {"update": {
         "id": source, "name": "", "source_type": "", "params": params}}})
     if not until(lambda: MARK in log(), 40):
@@ -224,6 +259,8 @@ def check(engine, log):
         raise SystemExit("the developer tools did not open")
     print("  the developer tools are open")
 
+    block(engine, source, address, workdir)
+
     engine.command({"RemoveSource": source})
     if not until(lambda: not tools_window(), 10):
         raise SystemExit("the developer tools stayed open without their source")
@@ -243,7 +280,7 @@ def main():
     engine = PackagedEngine(Path(sys.argv[1]).resolve(), workdir)
     log = functools.partial((workdir / "engine.log").read_text, encoding="utf-8", errors="replace")
     try:
-        check(engine, log)
+        check(engine, log, workdir)
     except BaseException:
         lines = [line for line in log().splitlines() if not re.search("token", line, re.I)]
         print("\n".join(lines[-60:]), file=sys.stderr)

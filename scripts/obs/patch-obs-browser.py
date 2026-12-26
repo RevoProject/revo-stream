@@ -8,6 +8,7 @@
 - "revo_page_state" tells the shape of the pointer over the page and whether
   there is a page to go back or forward to, and "revo_navigate" goes there.
 - A setting chooses what the page takes the browser for, its user agent.
+- Addresses can be blocked, from a list in the settings and from a file.
 
 Usage: patch-obs-browser.py OBS_BROWSER_SOURCE
 Running it twice changes nothing; a source it does not know is an error.
@@ -48,7 +49,40 @@ bool BrowserClient::OnTooltip(""",
     ),
 ]
 
+CLIENT += [
+    (
+        """	if (request->GetHeaderByName("origin") == "null") {
+""",
+        """	/* Asked again when a request is sent on to another address. */
+	if (!revo_blocked.empty()) {
+		return this;
+	}
+
+	if (request->GetHeaderByName("origin") == "null") {
+""",
+    ),
+    (
+        """									   CefRefPtr<CefRequest>,
+									   CefRefPtr<CefCallback>)
+{
+	return RV_CONTINUE;
+""",
+        """									   CefRefPtr<CefRequest> request,
+									   CefRefPtr<CefCallback>)
+{
+	return revo_blocked.blocks(request->GetURL()) ? RV_CANCEL : RV_CONTINUE;
+""",
+    ),
+]
+
 CLIENT_HEADER = [
+    (
+        "	BrowserSource *bs;\n",
+        """	BrowserSource *bs;
+	/* Set before the page is made, and read by other threads after. */
+	RevoBlockList revo_blocked;
+""",
+    ),
     (
         "	virtual bool OnTooltip(CefRefPtr<CefBrowser> browser, CefString &text) override;\n",
         """	virtual bool OnTooltip(CefRefPtr<CefBrowser> browser, CefString &text) override;
@@ -59,6 +93,10 @@ CLIENT_HEADER = [
 ]
 
 SOURCE_HEADER = [
+    (
+        "#include <string>\n",
+        "#include <sstream>\n#include <string>\n#include <unordered_set>\n#include <vector>\n",
+    ),
     (
         "extern bool hwaccel;\n",
         """extern bool hwaccel;
@@ -88,12 +126,142 @@ inline const RevoUserAgent revo_user_agents[] = {
 	 "Version/18.5 Mobile/15E148 Safari/604.1"},
 	{"custom", "Custom", ""},
 };
+
+/* Addresses a page may not load, one in a line: "example.com" is that host,
+ * "*.example.com" those below it, and "example.com/ads" a part of it. Lines of
+ * a hosts file ("0.0.0.0 example.com") work too, "#" starts a comment. */
+class RevoBlockList {
+	std::unordered_set<std::string> hosts;
+	std::unordered_set<std::string> parents;
+	std::vector<std::string> host_globs;
+	std::vector<std::string> url_globs;
+
+	static std::string lower(std::string text)
+	{
+		for (char &c : text) {
+			c = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+		}
+		return text;
+	}
+
+	static bool glob(const std::string &pattern, const std::string &text)
+	{
+		size_t p = 0, t = 0, star = std::string::npos, mark = 0;
+		while (t < text.size()) {
+			if (p < pattern.size() && pattern[p] == '*') {
+				star = p++;
+				mark = t;
+			} else if (p < pattern.size() && pattern[p] == text[t]) {
+				p++;
+				t++;
+			} else if (star != std::string::npos) {
+				p = star + 1;
+				t = ++mark;
+			} else {
+				return false;
+			}
+		}
+		return pattern.find_first_not_of('*', p) == std::string::npos;
+	}
+
+	void add(std::string entry)
+	{
+		const size_t scheme = entry.find("://");
+		if (scheme != std::string::npos) {
+			entry.erase(0, scheme + 3);
+		}
+		const size_t slash = entry.find('/');
+		const std::string host = lower(entry.substr(0, slash));
+		if (host.empty()) {
+			return;
+		}
+		if (slash != std::string::npos && slash + 1 < entry.size()) {
+			url_globs.push_back(host + entry.substr(slash) + "*");
+		} else if (host.find('*') == std::string::npos) {
+			hosts.insert(host);
+		} else if (host.rfind("*.", 0) == 0 && host.find('*', 1) == std::string::npos) {
+			parents.insert(host.substr(2));
+		} else {
+			host_globs.push_back(host);
+		}
+	}
+
+public:
+	RevoBlockList() = default;
+
+	explicit RevoBlockList(const std::string &text)
+	{
+		std::istringstream lines(text);
+		for (std::string line; std::getline(lines, line);) {
+			std::istringstream words(line);
+			std::string word;
+			if (!(words >> word) || word[0] == '#') {
+				continue;
+			}
+			if (word != "0.0.0.0" && word != "127.0.0.1" && word != "::" && word != "::1") {
+				add(word);
+				continue;
+			}
+			bool alone = true;
+			while (words >> word && word[0] != '#') {
+				alone = false;
+				/* Every hosts file has these names of the computer. */
+				if (word != "localhost" && word != "0.0.0.0") {
+					add(word);
+				}
+			}
+			if (alone) {
+				add(line.substr(line.find_first_not_of(" \\t"), line.find_last_not_of(" \\t\\r") + 1));
+			}
+		}
+	}
+
+	bool empty() const { return hosts.empty() && parents.empty() && host_globs.empty() && url_globs.empty(); }
+
+	bool blocks(const std::string &url) const
+	{
+		const size_t scheme = url.find("://");
+		if (scheme == std::string::npos) {
+			return false;
+		}
+		const std::string rest = url.substr(scheme + 3);
+		const size_t end = rest.find_first_of("/?#");
+		std::string host = rest.substr(0, end);
+		host = lower(host.substr(host.rfind('@') + 1));
+		const std::string path = end == std::string::npos ? "" : rest.substr(end);
+		const size_t colon = host.find(':', host[0] == '[' ? host.find(']') : 0);
+		const std::string name = host.substr(0, colon);
+
+		for (const std::string &text : {name, host}) {
+			if (hosts.count(text)) {
+				return true;
+			}
+			for (size_t dot = text.find('.'); dot != std::string::npos; dot = text.find('.', dot + 1)) {
+				if (parents.count(text.substr(dot + 1))) {
+					return true;
+				}
+			}
+			for (const std::string &pattern : host_globs) {
+				if (glob(pattern, text)) {
+					return true;
+				}
+			}
+			for (const std::string &pattern : url_globs) {
+				if (glob(pattern, text + path)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+};
 """,
     ),
     (
         "	std::string css;\n",
         """	std::string css;
 	std::string revo_user_agent;
+	std::string revo_blocked;
 """,
     ),
     (
@@ -119,11 +287,25 @@ PLUGIN = [
 	});
 	obs_properties_add_text(props, "user_agent", "Custom user agent", OBS_TEXT_DEFAULT);
 
+	obs_property_t *blocked =
+		obs_properties_add_text(props, "revo_blocked", "Blocked addresses", OBS_TEXT_MULTILINE);
+	obs_property_set_long_description(blocked, "One in a line, such as example.com or *.example.com");
+	blocked = obs_properties_add_path(props, "revo_blocked_file", "Blocked addresses from a file", OBS_PATH_FILE,
+					  "Text files (*.txt *.hosts *.list);;All files (*.*)", nullptr);
+	obs_property_set_long_description(blocked, "A text file with such lines, or a hosts file");
+
 	obs_property_t *p = obs_properties_add_text(props, "css",""",
     ),
 ]
 
 SOURCE = [
+    (
+        """			new BrowserClient(this, hwaccel && tex_sharing_avail, reroute_audio, webpage_control_level);
+""",
+        """			new BrowserClient(this, hwaccel && tex_sharing_avail, reroute_audio, webpage_control_level);
+		browserClient->revo_blocked = RevoBlockList(revo_blocked);
+""",
+    ),
     (
         """		auto browser = CefBrowserHost::CreateBrowserSync(windowInfo, browserClient, url, cefBrowserSettings,
 								 CefRefPtr<CefDictionaryValue>(), nullptr);
@@ -146,6 +328,7 @@ SOURCE = [
         "		std::string n_css;\n",
         """		std::string n_css;
 		std::string n_agent;
+		std::string n_blocked;
 """,
     ),
     (
@@ -162,16 +345,29 @@ SOURCE = [
 				}
 			}
 		}
+		n_blocked = obs_data_get_string(settings, "revo_blocked");
+		const char *blocked_file = obs_data_get_string(settings, "revo_blocked_file");
+		if (*blocked_file) {
+			char *lines = os_quick_read_utf8_file(blocked_file);
+			if (lines) {
+				n_blocked += "\\n";
+				n_blocked += lines;
+				bfree(lines);
+			} else {
+				blog(LOG_WARNING, "[obs-browser]: the file of blocked addresses cannot be read");
+			}
+		}
 """,
     ),
     (
         "n_restart == restart && n_css == css &&",
-        "n_restart == restart && n_css == css && n_agent == revo_user_agent &&",
+        "n_restart == restart && n_css == css && n_agent == revo_user_agent && n_blocked == revo_blocked &&",
     ),
     (
         "		css = n_css;\n",
         """		css = n_css;
 		revo_user_agent = n_agent;
+		revo_blocked = n_blocked;
 """,
     ),
     (
@@ -183,7 +379,7 @@ SOURCE = [
 static mutex browser_list_mutex;
 """,
     ),
-    ("#include <QApplication>\n", ""),
+    ("#include <QApplication>\n", "#include <util/platform.h>\n"),
     (
         "#ifdef ENABLE_BROWSER_QT_LOOP\n#include <QEventLoop>\n",
         "#ifdef ENABLE_BROWSER_QT_LOOP\n#include <QApplication>\n#include <QEventLoop>\n",
