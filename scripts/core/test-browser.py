@@ -207,15 +207,17 @@ def block(engine, source, address, workdir):
     port = address.rsplit(":", 1)[1].strip("/")
     wanted = ["localhost/open", "a.localhost/open", "c.localhost/open", "localhost/part/open"]
     refused = ["b.localhost/listed", "x.d.localhost/below", "e.localhost/from-file",
-               "f.localhost/from-hosts", "localhost/part/ads/1"]
+               "f.localhost/from-hosts", "g.localhost/from-url", "localhost/part/ads/1"]
     urls = [f"http://{item.replace('/', f':{port}/', 1)}" for item in [*refused, *wanted]]
     script = "".join(f"<img src='{url}'>" for url in [*urls, f"http://localhost:{port}/moved"])
     script += f"""<script>fetch("http://b.localhost:{port}/blocked-fetch", {{mode: "no-cors"}}).catch(() => 0);
 setTimeout(() => fetch("http://localhost:{port}/done", {{mode: "no-cors"}}), 1500)</script>"""
     PAGES["/blocks"], names = script, workdir / "names.txt"
+    PAGES["/list"] = "# a list\ng.localhost\n"
     names.write_text("# names\r\ne.localhost\r\n0.0.0.0 localhost f.localhost # one\r\n", encoding="utf-8")
     params = {"revo_blocked": "b.localhost\n*.d.localhost\nhttp://localhost/part/ads\n",
-              "revo_blocked_file": str(names), "url": address + "blocks"}
+              "revo_blocked_file": str(names),
+              "revo_blocked_url": address + "list", "url": address + "blocks"}
     PATHS.clear()
     engine.command({"UpdateSource": {"update": {
         "id": source, "name": "", "source_type": "", "params": params}}})
@@ -226,6 +228,14 @@ setTimeout(() => fetch("http://localhost:{port}/done", {{mode: "no-cors"}}), 150
     if missing or loaded:
         raise SystemExit(f"blocked by mistake: {missing}; loaded though blocked: {loaded}")
     print("  blocked addresses are not loaded, others are")
+
+    # The server answers with a page, which is no list.
+    PATHS.clear()
+    engine.command({"UpdateSource": {"update": {"id": source, "name": "", "source_type": "",
+                                                "params": {"revo_blocked_url": address + "no-list"}}}})
+    if not until(lambda: "localhost/done" in PATHS, 20):
+        raise SystemExit("a list that cannot be loaded keeps the page away")
+    print("  the page is shown without a list that cannot be loaded")
 
 
 def check(engine, log, workdir):

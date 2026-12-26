@@ -8,7 +8,8 @@
 - "revo_page_state" tells the shape of the pointer over the page, whether
   there is a page to go back or forward to, and whether it is loading, and "revo_navigate" goes there.
 - A setting chooses what the page takes the browser for, its user agent.
-- Addresses can be blocked, from a list in the settings and from a file.
+- Addresses can be blocked, from a list in the settings, from a file, and from
+  a list on the web, which is kept and loaded again once a day.
 - A new source shows the page of RevoStream.
 
 Usage: patch-obs-browser.py OBS_BROWSER_SOURCE
@@ -313,6 +314,8 @@ PLUGIN = [
 	blocked = obs_properties_add_path(props, "revo_blocked_file", "Blocked addresses from a file", OBS_PATH_FILE,
 					  "Text files (*.txt *.hosts *.list);;All files (*.*)", nullptr);
 	obs_property_set_long_description(blocked, "A text file with such lines, or a hosts file");
+	blocked = obs_properties_add_text(props, "revo_blocked_url", "Blocked addresses from a URL", OBS_TEXT_DEFAULT);
+	obs_property_set_long_description(blocked, "Address of such a file on the web, loaded again once a day");
 
 	obs_property_t *p = obs_properties_add_text(props, "css",""",
     ),
@@ -382,6 +385,10 @@ SOURCE = [
 				blog(LOG_WARNING, "[obs-browser]: the file of blocked addresses cannot be read");
 			}
 		}
+		const char *blocked_url = obs_data_get_string(settings, "revo_blocked_url");
+		if (*blocked_url) {
+			n_blocked += "\\n" + RevoWebList(blocked_url, source);
+		}
 """,
     ),
     (
@@ -400,6 +407,135 @@ SOURCE = [
         """class DevToolsClient : public CefClient {
 	IMPLEMENT_REFCOUNTING(DevToolsClient);
 };
+
+/* Lists of blocked addresses on the web, by their address. */
+struct RevoWebListState {
+	bool loading = false;
+	time_t tried = 0;
+	std::vector<obs_weak_source_t *> waiting;
+};
+static std::mutex revo_web_lists_mutex;
+static std::unordered_map<std::string, RevoWebListState> revo_web_lists;
+
+/* Keeps a list that was loaded, and lets the sources that wait for it go on. */
+static void RevoWebListLoaded(const std::string &url, const std::string &path, bool found, const std::string &data)
+{
+	if (!found) {
+		blog(LOG_WARNING, "[obs-browser]: the list of blocked addresses cannot be loaded");
+	} else if (!os_quick_write_utf8_file_safe(path.c_str(), data.c_str(), data.size(), false, "tmp", nullptr)) {
+		blog(LOG_WARNING, "[obs-browser]: the list of blocked addresses cannot be kept");
+	}
+	std::vector<obs_weak_source_t *> waiting;
+	{
+		std::lock_guard<std::mutex> lock(revo_web_lists_mutex);
+		RevoWebListState &list = revo_web_lists[url];
+		list.loading = false;
+		waiting.swap(list.waiting);
+	}
+	for (obs_weak_source_t *weak : waiting) {
+		obs_source_t *source = obs_weak_source_get_source(weak);
+		if (source) {
+			obs_source_update(source, nullptr);
+			obs_source_release(source);
+		}
+		obs_weak_source_release(weak);
+	}
+}
+
+class RevoWebListRequest : public CefURLRequestClient {
+	static constexpr size_t max_size = 32 * 1024 * 1024;
+	const std::string url;
+	const std::string path;
+	std::string data;
+
+public:
+	RevoWebListRequest(const std::string &url_, const std::string &path_) : url(url_), path(path_) {}
+
+	void OnRequestComplete(CefRefPtr<CefURLRequest> request) override
+	{
+		CefRefPtr<CefResponse> response = request->GetResponse();
+		/* A page that starts with "<" is no list but tells of an error. */
+		const size_t start = data.find_first_not_of(" \\t\\r\\n");
+		const bool found = request->GetRequestStatus() == UR_SUCCESS && !!response &&
+				   response->GetStatus() == 200 && data.size() <= max_size &&
+				   start != std::string::npos && data[start] != '<';
+		RevoWebListLoaded(url, path, found, data);
+	}
+
+	void OnDownloadData(CefRefPtr<CefURLRequest>, const void *part, size_t size) override
+	{
+		if (data.size() <= max_size) {
+			data.append((const char *)part, size);
+		}
+	}
+
+	void OnUploadProgress(CefRefPtr<CefURLRequest>, int64_t, int64_t) override {}
+	void OnDownloadProgress(CefRefPtr<CefURLRequest>, int64_t, int64_t) override {}
+	bool GetAuthCredentials(bool, const CefString &, int, const CefString &, const CefString &,
+				CefRefPtr<CefAuthCallback>) override
+	{
+		return false;
+	}
+
+	IMPLEMENT_REFCOUNTING(RevoWebListRequest);
+};
+
+class RevoCancelRequest : public CefTask {
+	CefRefPtr<CefURLRequest> request;
+
+public:
+	explicit RevoCancelRequest(CefRefPtr<CefURLRequest> request_) : request(request_) {}
+	void Execute() override { request->Cancel(); }
+
+	IMPLEMENT_REFCOUNTING(RevoCancelRequest);
+};
+
+/* The list as it was loaded last. The first time everything is blocked until it
+ * is there, so that the page does not load without it; if it cannot be loaded
+ * within 20 seconds, the page is shown all the same. */
+static std::string RevoWebList(const std::string &url, obs_source_t *source)
+{
+	if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) {
+		blog(LOG_WARNING, "[obs-browser]: the list of blocked addresses needs an address with https://");
+		return "";
+	}
+	char name[48];
+	snprintf(name, sizeof(name), "blocked-%016llx.txt", (unsigned long long)std::hash<std::string>()(url));
+	char *config_path = obs_module_config_path(name);
+	const std::string path = config_path ? config_path : "";
+	bfree(config_path);
+
+	const time_t now = time(nullptr);
+	struct stat info;
+	const bool kept = os_stat(path.c_str(), &info) == 0;
+	std::lock_guard<std::mutex> lock(revo_web_lists_mutex);
+	RevoWebListState &list = revo_web_lists[url];
+	const bool old = !kept || now - info.st_mtime > 24 * 60 * 60;
+	if (old && !list.loading && now - list.tried > 60) {
+		list.tried = now;
+		list.loading = QueueCEFTask([url, path]() {
+			CefRefPtr<CefRequest> request = CefRequest::Create();
+			request->SetURL(url);
+			CefRefPtr<CefURLRequest> started =
+				CefURLRequest::Create(request, new RevoWebListRequest(url, path), nullptr);
+			if (!started) {
+				RevoWebListLoaded(url, path, false, "");
+				return;
+			}
+			CefPostDelayedTask(TID_UI, new RevoCancelRequest(started), 20000);
+		});
+	}
+	if (list.loading) {
+		list.waiting.push_back(obs_source_get_weak_source(source));
+	}
+	if (!kept) {
+		return list.loading ? "*" : "";
+	}
+	char *lines = os_quick_read_utf8_file(path.c_str());
+	const std::string text = lines ? lines : "";
+	bfree(lines);
+	return text;
+}
 
 /* Loads the page once Chromium has answered that its user agent is set. */
 class RevoAgentSetter : public CefDevToolsMessageObserver {
@@ -436,7 +572,7 @@ public:
 static mutex browser_list_mutex;
 """,
     ),
-    ("#include <QApplication>\n", "#include <util/platform.h>\n"),
+    ("#include <QApplication>\n", "#include <util/platform.h>\n#include <include/cef_urlrequest.h>\n#include <sys/stat.h>\n#include <unordered_map>\n"),
     (
         "#ifdef ENABLE_BROWSER_QT_LOOP\n#include <QEventLoop>\n",
         "#ifdef ENABLE_BROWSER_QT_LOOP\n#include <QApplication>\n#include <QEventLoop>\n",
