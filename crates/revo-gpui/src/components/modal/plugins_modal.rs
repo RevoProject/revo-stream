@@ -155,7 +155,7 @@ impl PluginsModal {
             .rounded_md()
             .border_1()
             .border_color(if focused {
-                theme.accent
+                theme.accent_line()
             } else {
                 theme.border_strong
             })

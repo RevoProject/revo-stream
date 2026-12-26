@@ -523,7 +523,7 @@ impl Render for SourcesPanel {
                                 "plus",
                                 12.,
                             ))
-                            .text_color(self.theme.text_on(self.theme.accent))
+                            .text_color(self.theme.text_on(self.theme.accent_line()))
                             .child("Add source")
                             .map(|button| crate::festive::snowy(button, self.theme))
                             .on_click(

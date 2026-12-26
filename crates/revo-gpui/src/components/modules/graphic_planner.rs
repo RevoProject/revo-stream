@@ -1286,7 +1286,7 @@ impl GraphicPlannerPanel {
                     .text_color(if dim { theme.text_muted } else { theme.text })
                     .child(icon(
                         if selected {
-                            theme.accent
+                            theme.accent_line()
                         } else {
                             theme.text_secondary
                         },
@@ -1353,7 +1353,7 @@ impl GraphicPlannerPanel {
                     .rounded_md()
                     .border_1()
                     .border_color(if editing.is_some() {
-                        theme.accent
+                        theme.accent_line()
                     } else {
                         theme.border_strong
                     })

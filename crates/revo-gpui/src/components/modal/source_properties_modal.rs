@@ -800,7 +800,7 @@ impl SourcePropertiesModal {
             .relative()
             .border_1()
             .border_color(if focused {
-                self.theme.accent
+                self.theme.accent_line()
             } else {
                 self.theme.border_strong
             })
@@ -1636,7 +1636,7 @@ impl SourcePropertiesModal {
             .rounded_md()
             .border_1()
             .border_color(theme.border_strong)
-            .hover(|style| style.border_color(theme.accent))
+            .hover(|style| style.border_color(theme.accent_line()))
             .bg(theme.surface_elevated)
             .text_size(crate::theme::text_px(12.))
             .text_color(if empty { theme.text_muted } else { theme.text })
@@ -1802,7 +1802,7 @@ impl SourcePropertiesModal {
             .relative()
             .border_1()
             .border_color(if focused {
-                self.theme.accent
+                self.theme.accent_line()
             } else {
                 self.theme.border_strong
             })
@@ -2132,7 +2132,7 @@ impl SourcePropertiesModal {
                 .rounded_md()
                 .border_1()
                 .border_color(if expanded {
-                    self.theme.accent
+                    self.theme.accent_line()
                 } else {
                     self.theme.border
                 })
@@ -2166,7 +2166,7 @@ impl SourcePropertiesModal {
                         })
                         .border_1()
                         .border_color(if expanded {
-                            self.theme.accent
+                            self.theme.accent_line()
                         } else {
                             self.theme.border_strong
                         })
@@ -2303,7 +2303,7 @@ impl SourcePropertiesModal {
                             .relative()
                             .border_1()
                             .border_color(if self.focused_field == Some(FILTER_NAME_SLOT) {
-                                self.theme.accent
+                                self.theme.accent_line()
                             } else {
                                 self.theme.border_strong
                             })
@@ -2648,7 +2648,7 @@ impl SourcePropertiesModal {
             .relative()
             .border_1()
             .border_color(if focused {
-                self.theme.accent
+                self.theme.accent_line()
             } else {
                 self.theme.border_strong
             })

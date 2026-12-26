@@ -415,7 +415,7 @@ impl SettingsModal {
             .border_color(if issue.is_some() {
                 self.theme.danger
             } else if focused {
-                self.theme.accent
+                self.theme.accent_line()
             } else {
                 self.theme.border_strong
             })

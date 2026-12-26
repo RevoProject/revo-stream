@@ -3036,7 +3036,7 @@ impl Workspace {
                     .flex()
                     .gap_3()
                     .child(match error.info {
-                        true => icon(theme.accent, "info", 24.),
+                        true => icon(theme.accent_line(), "info", 24.),
                         false => icon(theme.danger, "error", 24.),
                     })
                     .child(
@@ -5329,7 +5329,11 @@ impl Workspace {
                 this.route_event(event.clone(), cx);
                 cx.stop_propagation();
             }))
-            .child(crate::components::icon::icon(theme.accent, icon, 14.))
+            .child(crate::components::icon::icon(
+                theme.accent_line(),
+                icon,
+                14.,
+            ))
             .child(
                 div()
                     .flex()
@@ -5764,7 +5768,7 @@ impl Workspace {
                 .py_1()
                 .border_b_2()
                 .border_color(match shown {
-                    true => theme.accent,
+                    true => theme.accent_line(),
                     false => theme.border,
                 })
                 .text_color(match shown {
@@ -6392,7 +6396,7 @@ impl Render for Workspace {
                                 .path("brand/mark.svg")
                                 .w(px(64.))
                                 .h(px(64.))
-                                .text_color(self.theme.accent),
+                                .text_color(self.theme.accent_line()),
                         )
                         .child(
                             div()
@@ -6413,7 +6417,7 @@ impl Render for Workspace {
                                 .w(px(16.))
                                 .h(px(16.))
                                 .mt_1p5()
-                                .text_color(self.theme.accent)
+                                .text_color(self.theme.accent_line())
                                 .with_transformation(spin),
                         ),
                 );

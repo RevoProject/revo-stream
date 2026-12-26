@@ -476,7 +476,7 @@ impl AddSourceModal {
             .rounded_md()
             .border_1()
             .border_color(if self.plugin.is_some() {
-                theme.accent
+                theme.accent_line()
             } else {
                 theme.border_strong
             })
@@ -515,7 +515,11 @@ impl AddSourceModal {
             .rounded_md()
             .border_1()
             // What Enter chooses.
-            .border_color(if first { theme.accent } else { theme.border })
+            .border_color(if first {
+                theme.accent_line()
+            } else {
+                theme.border
+            })
             .bg(theme.surface_elevated)
             .hover(move |style| style.bg(theme.surface_active))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -639,7 +643,11 @@ impl AddSourceModal {
             .cursor_pointer()
             .rounded_md()
             .border_1()
-            .border_color(if selected { theme.accent } else { theme.border })
+            .border_color(if selected {
+                theme.accent_line()
+            } else {
+                theme.border
+            })
             .bg(if selected {
                 theme.surface_selected
             } else {
@@ -695,7 +703,11 @@ impl AddSourceModal {
             .p_3()
             .rounded_md()
             .border_1()
-            .border_color(if creating { theme.accent } else { theme.border })
+            .border_color(if creating {
+                theme.accent_line()
+            } else {
+                theme.border
+            })
             .bg(theme.surface_elevated)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reuse = None;

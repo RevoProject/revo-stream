@@ -318,7 +318,11 @@ impl Render for AudioMixerAdvancedModal {
                     .py_1()
                     .rounded_md()
                     .border_1()
-                    .border_color(if active { theme.accent } else { theme.border })
+                    .border_color(if active {
+                        theme.accent_line()
+                    } else {
+                        theme.border
+                    })
                     .bg(if active {
                         theme.accent
                     } else {

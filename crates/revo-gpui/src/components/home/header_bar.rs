@@ -320,7 +320,7 @@ impl Render for HeaderBar {
                                     .w(px(20.))
                                     .h(px(20.))
                                     .flex_none()
-                                    .text_color(self.theme.accent),
+                                    .text_color(self.theme.accent_line()),
                             )
                             .when(self.theme.festive, |brand| {
                                 let hat = crate::festive::hat(false);

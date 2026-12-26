@@ -650,7 +650,11 @@ impl TransitionsPanel {
             .cursor_pointer()
             .rounded_md()
             .border_1()
-            .border_color(if selected { theme.accent } else { theme.border })
+            .border_color(if selected {
+                theme.accent_line()
+            } else {
+                theme.border
+            })
             .bg(if selected {
                 theme.surface_selected
             } else {
@@ -731,7 +735,11 @@ impl TransitionsPanel {
             .cursor_pointer()
             .rounded_md()
             .border_1()
-            .border_color(if selected { theme.accent } else { theme.border })
+            .border_color(if selected {
+                theme.accent_line()
+            } else {
+                theme.border
+            })
             .bg(if selected {
                 theme.surface_selected
             } else {
@@ -908,7 +916,11 @@ impl TransitionsPanel {
             .cursor_pointer()
             .rounded_md()
             .border_1()
-            .border_color(if selected { theme.accent } else { theme.border })
+            .border_color(if selected {
+                theme.accent_line()
+            } else {
+                theme.border
+            })
             .bg(if selected {
                 theme.surface_selected
             } else {
@@ -1121,7 +1133,11 @@ impl TransitionsPanel {
                     .cursor_pointer()
                     .rounded_md()
                     .border_2()
-                    .border_color(if selected { theme.accent } else { theme.border })
+                    .border_color(if selected {
+                        theme.accent_line()
+                    } else {
+                        theme.border
+                    })
                     .bg(parse_color(color).unwrap_or(gpui::rgb(0)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_param("color", color.into());
@@ -1495,7 +1511,7 @@ impl Render for TransitionsPanel {
                 .border_color(theme.border_strong)
                 .text_size(crate::theme::text_px(13.))
                 .text_color(theme.text_secondary)
-                .hover(move |style| style.border_color(theme.accent))
+                .hover(move |style| style.border_color(theme.accent_line()))
                 .child(icon(theme.text_secondary, "plus", 14.))
                 .child("New custom transition")
                 .on_click(cx.listener(|this, _, window, cx| {

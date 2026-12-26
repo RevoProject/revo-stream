@@ -188,7 +188,7 @@ impl ShortcutCaptureModal {
             } else if empty {
                 self.theme.border_strong
             } else {
-                self.theme.accent
+                self.theme.accent_line()
             })
             .bg(self.theme.surface_elevated)
             .text_size(crate::theme::text_px(19.))

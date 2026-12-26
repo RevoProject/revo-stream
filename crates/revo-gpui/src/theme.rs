@@ -311,6 +311,20 @@ impl RevoTheme {
         }
     }
 
+    /// The accent for icons, words, and lines on the dark surfaces.
+    pub fn accent_line(&self) -> Rgba {
+        if !self.festive {
+            return self.accent;
+        }
+        let brighter = |part: f32| (part * 1.5).min(1.);
+        Rgba {
+            r: brighter(self.accent.r),
+            g: brighter(self.accent.g),
+            b: brighter(self.accent.b),
+            a: self.accent.a,
+        }
+    }
+
     pub fn classic() -> Self {
         Self {
             background: rgb(0x0f1115),
@@ -441,9 +455,11 @@ impl RevoTheme {
             text_secondary: rgb(0xd0dbd3),
             text_muted: rgb(0xa9b9ae),
             text_disabled: rgb(0x6f8277),
-            accent: rgb(0x1f824a),
-            accent_hover: rgb(0x258f53),
-            accent_pressed: rgb(0x17663a),
+            // Dark enough that white text on it is sharp: on a green in the
+            // middle, two of the three parts of a pixel do all the work.
+            accent: rgb(0x155f35),
+            accent_hover: rgb(0x1a7340),
+            accent_pressed: rgb(0x0f4a29),
             danger: rgb(0xd03440),
             danger_hover: rgb(0xd94a55),
             danger_pressed: rgb(0xb02a35),
@@ -558,6 +574,10 @@ mod tests {
         let christmas = RevoTheme::christmas();
         for filled in [christmas.accent, christmas.danger, christmas.header] {
             assert!(contrast_ratio(christmas.on_accent, filled).unwrap() >= 4.5);
+        }
+        assert!(contrast_ratio(christmas.on_accent, christmas.accent).unwrap() >= 7.);
+        for surface in [christmas.surface, christmas.surface_elevated] {
+            assert!(contrast_ratio(christmas.accent_line(), surface).unwrap() >= 3.);
         }
     }
 

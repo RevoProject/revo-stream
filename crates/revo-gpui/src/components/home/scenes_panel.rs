@@ -418,7 +418,7 @@ impl Render for ScenesPanel {
                 .bg(background)
                 .border_1()
                 .border_color(if preview {
-                    self.theme.accent
+                    self.theme.accent_line()
                 } else {
                     self.theme.border
                 })
@@ -513,7 +513,7 @@ impl Render for ScenesPanel {
                             )
                             .when(scene.active, |row| {
                                 row.child(crate::components::icon::icon(
-                                    self.theme.accent,
+                                    self.theme.accent_line(),
                                     "record",
                                     10.,
                                 ))
@@ -582,7 +582,7 @@ impl Render for ScenesPanel {
                                 "plus",
                                 12.,
                             ))
-                            .text_color(self.theme.text_on(self.theme.accent))
+                            .text_color(self.theme.text_on(self.theme.accent_line()))
                             .child("Add scene")
                             .map(|button| crate::festive::snowy(button, self.theme))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ComponentEvent::AddScene))),

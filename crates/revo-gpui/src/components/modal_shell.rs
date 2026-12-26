@@ -135,7 +135,7 @@ pub fn switch(on: bool, theme: RevoTheme) -> gpui::Div {
         .rounded_full()
         .border_1()
         .border_color(if on {
-            theme.accent
+            theme.accent_line()
         } else {
             theme.border_strong
         })

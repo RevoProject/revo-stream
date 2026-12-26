@@ -40,7 +40,7 @@ pub fn reorderable<List: 'static>(
     let (place, theme) = (dragged.place, dragged.theme);
     let row = row
         .drag_over::<DraggedRow<List>>(move |style, dragged, _, _| {
-            let style = style.border_color(theme.accent);
+            let style = style.border_color(theme.accent_line());
             match dragged.place.cmp(&place) {
                 std::cmp::Ordering::Less => style.border_b(px(3.)),
                 std::cmp::Ordering::Equal => style,
@@ -81,7 +81,7 @@ impl Render for Ghost {
                     .truncate()
                     .rounded_md()
                     .border_1()
-                    .border_color(self.theme.accent)
+                    .border_color(self.theme.accent_line())
                     .bg(self.theme.surface_elevated)
                     .text_color(self.theme.text)
                     .text_size(crate::theme::text_px(12.))

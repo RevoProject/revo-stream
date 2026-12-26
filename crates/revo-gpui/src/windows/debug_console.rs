@@ -563,7 +563,7 @@ impl Render for DebugConsoleWindow {
                             .items_center()
                             .child(
                                 div()
-                                    .text_color(theme.accent)
+                                    .text_color(theme.accent_line())
                                     .text_size(crate::theme::text_px(11.))
                                     .child(SharedString::from(format_time_of_day(
                                         row.entry.timestamp_ms,

@@ -691,7 +691,7 @@ impl InteractWindow {
                     .path("icons/spinner.svg")
                     .w(px(28.))
                     .h(px(28.))
-                    .text_color(theme.accent)
+                    .text_color(theme.accent_line())
                     .with_transformation(Transformation::rotate(percentage(turn))),
             )
             .child(

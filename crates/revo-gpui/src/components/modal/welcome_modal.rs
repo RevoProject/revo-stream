@@ -341,7 +341,11 @@ impl WelcomeModal {
             .gap_3()
             .rounded_lg()
             .border_2()
-            .border_color(if chosen { theme.accent } else { theme.border })
+            .border_color(if chosen {
+                theme.accent_line()
+            } else {
+                theme.border
+            })
             .bg(theme.surface)
             .hover(move |style| style.bg(theme.surface_active))
     }
@@ -399,7 +403,7 @@ impl WelcomeModal {
             .items_center()
             .justify_center()
             .h(px(200.))
-            .child(icon(theme.accent, "user", 48.))
+            .child(icon(theme.accent_line(), "user", 48.))
             .child(
                 div()
                     .text_size(text_px(20.))
@@ -461,7 +465,7 @@ impl WelcomeModal {
         grid(kinds.map(|(kind, picture, title, text)| {
             self.card(format!("welcome-import-{kind:?}"), false)
                 .w_full()
-                .child(icon(theme.accent, picture, 22.))
+                .child(icon(theme.accent_line(), picture, 22.))
                 .child(self.words(title, text))
                 .on_click(cx.listener(move |this, _, _, cx| this.browse(kind, cx)))
         }))
@@ -636,7 +640,7 @@ impl WelcomeModal {
         grid(ways.map(|(then, picture, title, text)| {
             self.card(format!("welcome-then-{then:?}"), false)
                 .w_full()
-                .child(icon(theme.accent, picture, 22.))
+                .child(icon(theme.accent_line(), picture, 22.))
                 .child(self.words(title, text))
                 .on_click(cx.listener(move |this, _, _, cx| this.finish(then, cx)))
         }))
@@ -654,7 +658,7 @@ impl WelcomeModal {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.surface)
-                .child(icon(theme.accent, picture, 22.))
+                .child(icon(theme.accent_line(), picture, 22.))
                 .child(self.words(title, text))
         }))
     }

@@ -483,7 +483,7 @@ impl Render for AudioMixerPanel {
                                         .bg(self.theme.surface_active)
                                         .child(crate::components::icon::icon(
                                             if channel.locked {
-                                                self.theme.accent
+                                                self.theme.accent_line()
                                             } else {
                                                 self.theme.text_muted
                                             },

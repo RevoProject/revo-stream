@@ -598,7 +598,7 @@ impl TemplatesModal {
             .rounded_sm()
             .border_1()
             .border_color(match (on, enabled) {
-                (true, _) => theme.accent,
+                (true, _) => theme.accent_line(),
                 (_, true) => theme.border_strong,
                 _ => theme.border,
             })
@@ -624,8 +624,8 @@ impl TemplatesModal {
                 .border_1()
                 .border_color(theme.border_strong)
                 .bg(theme.surface_elevated)
-                .hover(move |style| style.border_color(theme.accent))
-                .child(icon(theme.accent, icon_name, 26.))
+                .hover(move |style| style.border_color(theme.accent_line()))
+                .child(icon(theme.accent_line(), icon_name, 26.))
                 .child(div().text_size(crate::theme::text_px(15.)).child(title))
                 .child(
                     div()

@@ -91,7 +91,7 @@ impl AddSceneModal {
             .rounded_md()
             .border_1()
             .border_color(if focused {
-                self.theme.accent
+                self.theme.accent_line()
             } else {
                 self.theme.border_strong
             })
