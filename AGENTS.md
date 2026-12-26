@@ -142,6 +142,9 @@ are absent from the final architecture.
 - Without a usable GPU every redraw costs the CPU the whole window. Do not notify a
   view when nothing changed (`services::unless_shown`), and do not draw decorations
   as paths: GPUI goes over the whole window for each group of them.
+- The lower panels (`Workspace::lower_panels`) no longer follow the Svelte layout:
+  every list scrolls by itself, and the tools are tiles, or below `1200px` a row of
+  buttons. Below `800px`, Scenes and Sources take turns as tabs.
 - `components/modal/text_editor.rs` is the large editor for text of many lines.
   Properties of the kind `multiline` open it; CSS always does.
 - `windows/frame.rs` draws the title bar and resize edges where the desktop does not

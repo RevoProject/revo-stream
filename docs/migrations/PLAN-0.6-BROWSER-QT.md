@@ -43,6 +43,8 @@ Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
   `[T]` Skróty z Ctrl, np. kopiowanie i wklejanie, jeszcze nie docierają do strony.
 - **CSS strony w dużym edytorze** z Close i Save. `[T]` Przy okazji naprawione: silnik zapisywał
   tylko adres i rozmiar strony, a pozostałe jej ustawienia pomijał.
+- **Nowy układ dolnych paneli**: kafelki narzędzi, a w mniejszym oknie jeden ich rząd nad scenami
+  i źródłami. Podgląd wypełnia ramkę także w dużym oknie i w trybie studio. `[T]`
 - **Mniej pracy bez karty graficznej**: okno 2560x1413 z ruchomą sceną zajmuje ok. 3 rdzeni zamiast 10. `[T]`
 - **Ramka okna na Waylandzie**, gdy pulpit jej nie rysuje: pasek z przyciskami, przesuwanie i zmiana
   rozmiaru. `[T]` w Westonie; do sprawdzenia na prawdziwym GNOME.

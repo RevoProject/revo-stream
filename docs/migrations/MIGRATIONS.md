@@ -327,18 +327,18 @@ Use native constants instead of scattering pixel values across views:
 | RevoFuture header | `84px` high. |
 | Main content maximum | `1400px` where the current theme applies it. |
 | Workspace gap/padding | `12px` gap and `12px 12px 0` padding. |
-| Preview wrapper | Maximum width `960px`, centered, flexible height. |
+| Preview wrapper | Centered, as large as the space allows. |
 | Preview frame | Preserve source aspect ratio, usually `16:9`, black background, `1px` border, `18px` radius. |
-| Lower panel band | Default `240px`, minimum `180px`; preserve at least `200px` for preview while resizing. |
-| Three lower columns | Equal-width Scenes, Sources, Tools columns with `16px` gap. |
-| Lower panel container | `20px` padding, `24px` outer margin, `12px` radius. |
+| Lower panel band | A fifth of the window height within `240px` and `360px` until the user drags it; preserve at least `200px` for preview while resizing. |
+| Three lower columns | Equal-width Scenes and Sources, and Tools between `320px` and `400px`, with `16px` gap. |
+| Lower panel container | `16px`/`12px` padding, `24px` outer margin, `12px` radius. |
 | RevoFuture spacing scale | `4, 8, 12, 16, 20, 24, 28, 32px`. |
 | RevoFuture radius scale | `6, 8, 10, 12, 16, 20px`, plus pill radius. |
 | Side dock | Default `420px`, minimum `280px`, maximum `62%` of window width. |
 | Bottom dock | Clamp height between `220px` and `460px`, targeting `33%` of window height. |
 | Dock header | `34px` high. |
-| Medium breakpoint | At `1200px`, use two columns: Scenes/Tools above Sources. |
-| Compact breakpoint | At `800px`, stack Scenes, Tools, Sources and stack dock/workspace vertically. |
+| Medium breakpoint | Below `1200px`, the tools are a row of buttons above Scenes and Sources, which stay beside each other. |
+| Compact breakpoint | Below `800px`, Scenes and Sources take turns as tabs under the row of tools. |
 
 The native shell should follow this structure:
 
@@ -413,7 +413,7 @@ in one function. The final implementation should split each panel into its own
   documented exception.
 - The preview aspect ratio and containment must match exactly; content must
   never stretch.
-- At `1200px` and `800px`, verify the same responsive panel ordering described
+- At `1200px` and `800px`, verify the responsive panels described
   above.
 - Verify default, hover, pressed, selected, disabled, focus, success, warning,
   danger, recording, and streaming states.
