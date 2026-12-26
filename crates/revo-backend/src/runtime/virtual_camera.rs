@@ -39,10 +39,19 @@ fn check_available() -> Result<(), String> {
     if super::encoders::output_id_available(OUTPUT) {
         return Ok(());
     }
-    Err(if cfg!(target_os = "windows") {
-        "the virtual camera is not registered in Windows yet. Run virtualcam-install.bat as \
-         administrator, then start RevoStream again"
-    } else if cfg!(target_os = "macos") {
+    #[cfg(target_os = "windows")]
+    {
+        let folder = crate::settings::core::resolve_root_dir(None)
+            .map(|root| root.join(r"core\share\obs\obs-plugins\win-dshow"))
+            .unwrap_or_default();
+        return Err(format!(
+            "the virtual camera is not registered in Windows yet. Run virtualcam-install.bat as \
+             administrator, then start RevoStream again. It is in {}",
+            folder.display()
+        ));
+    }
+    #[cfg(not(target_os = "windows"))]
+    Err(if cfg!(target_os = "macos") {
         "this build has no virtual camera: macOS accepts one only from a signed program"
     } else {
         "the virtual camera appears after RevoStream is started again with v4l2loopback loaded"

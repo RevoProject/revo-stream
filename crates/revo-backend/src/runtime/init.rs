@@ -546,16 +546,11 @@ pub fn start_with_platform(
                 .map(|c| c.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         );
-        if !reset_video_audio(&video_config, &audio_config) {
+        if let Err(error) = reset_video_audio(&video_config, &audio_config) {
             // obs_startup already created the core, so retrying without a
             // teardown would hit "Tried to call obs_startup more than once".
             eprintln!("[init] reset_video_audio failed, releasing obs core");
-            return Err(if cfg!(windows) {
-                "the graphics or audio could not be set up; check the graphics driver (Direct3D 11)"
-            } else {
-                "the graphics or audio could not be set up; check the graphics driver (OpenGL 3.3)"
-            }
-            .to_string());
+            return Err(error);
         }
         runtime.scene_resolution = format!("{}x{}", video_config.base.0, video_config.base.1);
         runtime.video_config = Some(video_config);
@@ -995,7 +990,7 @@ fn add_library_directory(dir: &std::path::Path) {
 pub fn reset_video_audio(
     config: &crate::settings::output_config::VideoConfig,
     audio: &crate::settings::output_config::AudioConfig,
-) -> bool {
+) -> Result<(), String> {
     unsafe {
         let mut ovi = super::helpers::video_info(config);
 
@@ -1003,9 +998,22 @@ pub fn reset_video_audio(
         // makes Metal device creation flaky, so fall back to OpenGL.
         let candidates = super::helpers::graphics_module_candidates();
         let mut video_ok = false;
+        let mut missing = false;
         for module in &candidates {
             ovi.graphics_module = module.as_ptr();
-            let code = revo_lib::obs::obs_reset_video(&mut ovi as *mut _);
+            let mut code = revo_lib::obs::obs_reset_video(&mut ovi as *mut _);
+            // The first adapter of a virtual machine may have no Direct3D 11,
+            // while the software adapter of Windows after it does.
+            while cfg!(windows)
+                && ovi.adapter < 3
+                && (code == revo_lib::obs::OBS_VIDEO_FAIL
+                    || code == revo_lib::obs::OBS_VIDEO_NOT_SUPPORTED)
+            {
+                eprintln!("[init] graphics adapter {} failed: {code}", ovi.adapter);
+                ovi.adapter += 1;
+                code = revo_lib::obs::obs_reset_video(&mut ovi as *mut _);
+            }
+            missing |= code == revo_lib::obs::OBS_VIDEO_MODULE_NOT_FOUND;
             eprintln!(
                 "[init] obs_reset_video with {} -> {code}",
                 module.to_string_lossy()
@@ -1017,7 +1025,20 @@ pub fn reset_video_audio(
             }
         }
         if !video_ok {
-            return false;
+            return Err(match (missing, cfg!(windows)) {
+                (true, true) => {
+                    "libobs-d3d11.dll or a library it needs was not found; install RevoStream \
+                     again, or the Visual C++ Redistributable (x64) of Microsoft"
+                }
+                (true, false) => "the graphics library of OBS was not found",
+                (false, true) => {
+                    "the graphics could not be set up; check the graphics driver (Direct3D 11)"
+                }
+                (false, false) => {
+                    "the graphics could not be set up; check the graphics driver (OpenGL 3.3)"
+                }
+            }
+            .into());
         }
 
         let mut oai: revo_lib::obs::obs_audio_info2 = std::mem::zeroed();
@@ -1028,7 +1049,10 @@ pub fn reset_video_audio(
             oai.max_buffering_ms = 20;
             oai.fixed_buffering = true;
         }
-        revo_lib::obs::obs_reset_audio2(&oai)
+        match revo_lib::obs::obs_reset_audio2(&oai) {
+            true => Ok(()),
+            false => Err("the audio could not be set up".into()),
+        }
     }
 }
 
