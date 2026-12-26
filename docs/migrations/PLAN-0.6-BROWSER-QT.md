@@ -98,7 +98,8 @@ Gałąź `feature/0.6.2`. Gotowe:
 - **Wirtualna kamera**: `[T]` na Linuksie z `v4l2loopback`. Na Windows trzeba ją najpierw zarejestrować
   jako administrator, a macOS przyjmuje ją tylko z podpisanego programu. `[K]`
 - **OBS na Windows**: od przejścia na OBS 33 żadna paczka nie znajdowała `libobs-d3d11`, więc OBS nie
-  startował. `[T]` w logach CI. Test paczki teraz uruchamia OBS, a nie tylko sam silnik.
+  startował. `[T]` w logach CI; w Wine biblioteka po poprawce się ładuje. Paczki mają też biblioteki
+  Visual C++, których czysty Windows nie ma, a ich test uruchamia teraz OBS.
 - **Nowy identyfikator `com.revoproject.stream`** i przeniesienie danych: pytanie przy pierwszym starcie
   oraz kreator w ustawieniach. Hasła przechodzą razem z danymi, a stary folder zostaje. `[T]` na Linuksie.
 - **Cofnięcie usunięcia sceny** przywraca ją ze źródłami; wcześniej wracała pusta. `[T]`

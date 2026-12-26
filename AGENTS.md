@@ -170,6 +170,7 @@ are absent from the final architecture.
 - libobs 33 on Windows loads libraries without looking at `PATH`. `add_library_directory` in
   `runtime/init.rs` names `core\lib` to the system; without it no graphics library is found.
   `smoke-test-gpui.ps1` starts OBS to catch that.
+  The packages bring the C++ runtime along, which a clean Windows does not have.
 - The application id is `com.revoproject.stream` since 0.6.2 (`STANDALONE_APP_ID`), before it
   `com.klubuntuprojects.revo` (`OLD_APP_ID`). It names the data directory, the entries in the
   password store, and the desktop entry. `settings/migration.rs` takes old data over: the answer
