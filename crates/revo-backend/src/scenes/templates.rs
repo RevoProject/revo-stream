@@ -376,6 +376,18 @@ impl Drop for Created {
 }
 
 impl Created {
+    /// A scene there is, to be shown in another.
+    pub(super) fn scene(runtime: &crate::ObsRuntime, name: &str) -> Option<Self> {
+        // SAFETY: the runtime keeps the scene alive; this takes a reference of
+        // its own.
+        let source = unsafe { obs::obs_source_get_ref(runtime.scenes.get(name)?.scene_source) };
+        (!source.is_null()).then(|| Self {
+            source,
+            name: name.to_string(),
+            browser: false,
+        })
+    }
+
     pub(super) fn load(saved: &serde_json::Value, name: &str) -> Result<Self, String> {
         let id = source_type(saved).to_string();
         // A template may have been made with a newer OBS.

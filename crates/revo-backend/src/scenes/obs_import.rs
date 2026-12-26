@@ -140,8 +140,12 @@ pub(super) fn apply(runtime: &mut crate::ObsRuntime, doc: &Value) -> Result<Load
             loaded.skipped.push(what);
         }
     };
-    for scene in scene_names(doc) {
-        super::collection_io::add_empty_scene(runtime, &scene)?;
+    let scenes = scene_names(doc);
+    // All of them first: one may show another that comes later.
+    for scene in &scenes {
+        super::collection_io::add_empty_scene(runtime, scene)?;
+    }
+    for scene in scenes {
         crate::set_current_scene_internal(runtime, &scene)?;
         for item in items(catalog[scene.as_str()], &catalog) {
             let Some(saved) = catalog.get(item.source.as_str()) else {
@@ -149,7 +153,13 @@ pub(super) fn apply(runtime: &mut crate::ObsRuntime, doc: &Value) -> Result<Load
                 continue;
             };
             if saved["id"] == "scene" {
-                skip(&mut result, format!("{} (a scene in a scene)", item.source));
+                match Created::scene(runtime, &item.source) {
+                    Some(nested) => {
+                        place(runtime, &nested, &item, factor)?;
+                        result.created += 1;
+                    }
+                    None => skip(&mut result, item.source),
+                }
                 continue;
             }
             if !created.contains_key(&item.source) {

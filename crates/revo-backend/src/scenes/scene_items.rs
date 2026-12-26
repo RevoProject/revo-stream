@@ -25,6 +25,66 @@ pub unsafe extern "C" fn collect_scene_items_cb(
     true
 }
 
+/// Items of a scene, lowest first.
+pub fn items_of(scene: &crate::SceneState) -> Vec<*mut revo_lib::obs::obs_scene_item> {
+    let mut items = Vec::new();
+    if !scene.scene.is_null() {
+        // SAFETY: the scene is alive while its state is; the callback only
+        // fills the list.
+        unsafe {
+            revo_lib::obs::obs_scene_enum_items(
+                scene.scene,
+                Some(collect_scene_items_cb),
+                &mut items as *mut _ as *mut std::os::raw::c_void,
+            );
+        }
+    }
+    items
+}
+
+/// Names of the scenes that show this one, also through others.
+pub fn scenes_showing(
+    runtime: &crate::ObsRuntime,
+    name: &str,
+) -> std::collections::HashSet<String> {
+    let mut found = std::collections::HashSet::new();
+    let mut open = vec![name.to_string()];
+    while let Some(name) = open.pop() {
+        let Some(wanted) = runtime.scenes.get(&name).map(|scene| scene.scene_source) else {
+            continue;
+        };
+        for (other, scene) in &runtime.scenes {
+            // SAFETY: the items were just listed from a living scene.
+            let shows = items_of(scene)
+                .into_iter()
+                .any(|item| unsafe { revo_lib::obs::obs_sceneitem_get_source(item) } == wanted);
+            if shows && found.insert(other.clone()) {
+                open.push(other.clone());
+            }
+        }
+    }
+    found
+}
+
+/// Takes a source out of a scene, wherever it is in there.
+///
+/// # Safety
+/// `source` must be alive.
+pub unsafe fn take_out(scene: &mut crate::SceneState, source: *mut revo_lib::obs::obs_source) {
+    for item in items_of(scene) {
+        if revo_lib::obs::obs_sceneitem_get_source(item) != source {
+            continue;
+        }
+        let known = scene.custom_items.len();
+        scene.custom_items.retain(|_, held| *held != item);
+        revo_lib::obs::obs_sceneitem_remove(item);
+        if scene.custom_items.len() < known {
+            // The reference `custom_items` held.
+            revo_lib::obs::obs_sceneitem_release(item);
+        }
+    }
+}
+
 pub fn resolve_scene_item(
     scene: &crate::SceneState,
     id: &str,

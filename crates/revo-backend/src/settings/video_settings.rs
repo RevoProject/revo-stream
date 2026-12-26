@@ -12,9 +12,11 @@ pub fn apply_video_config(
     if !runtime.output_record.is_null()
         || !runtime.output_stream.is_null()
         || runtime.replay.is_some()
+        || runtime.virtual_camera.is_some()
     {
         return Err(
-            "Cannot change video settings while recording, streaming, or keeping a replay"
+            "Cannot change video settings while recording, streaming, keeping a replay, or \
+             showing the virtual camera"
                 .to_string(),
         );
     }

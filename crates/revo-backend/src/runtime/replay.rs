@@ -189,7 +189,7 @@ pub fn start(runtime: &mut crate::ObsRuntime, record_path: &str) -> Result<Strin
 }
 
 /// Folder of the recordings, absolute: libobs resolves nothing.
-fn folder(target: &std::path::Path) -> Result<PathBuf, String> {
+pub(super) fn folder(target: &std::path::Path) -> Result<PathBuf, String> {
     let folder = target.parent().unwrap_or(std::path::Path::new(""));
     std::path::absolute(if folder.as_os_str().is_empty() {
         std::path::Path::new(".")

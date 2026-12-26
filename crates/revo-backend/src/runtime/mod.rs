@@ -9,4 +9,6 @@ pub mod output_monitor;
 pub mod preview;
 pub mod recording;
 pub mod replay;
+pub mod screenshot;
 pub mod streaming;
+pub mod virtual_camera;

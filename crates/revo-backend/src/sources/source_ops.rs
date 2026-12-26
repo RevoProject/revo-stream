@@ -69,6 +69,13 @@ pub fn list_external_source_types(
         }
     }
 
+    // Not an input type, but added like one.
+    out.push(crate::SourceTypeItem {
+        id: revo_core::models::SCENE_TYPE.to_string(),
+        label: "Scene".to_string(),
+        audio_capable: false,
+        plugin: "RevoStream".to_string(),
+    });
     out.sort_by(|a, b| a.label.cmp(&b.label).then(a.id.cmp(&b.id)));
     out.dedup_by(|a, b| a.id == b.id);
     Ok(out)
@@ -166,6 +173,9 @@ pub fn list_reusable_sources(
     runtime: &crate::ObsRuntime,
     source_type: String,
 ) -> Result<Vec<crate::ReusableSourceInfo>, String> {
+    if source_type == revo_core::models::SCENE_TYPE {
+        return Ok(list_usable_scenes(runtime));
+    }
     let mut context = ReusableSourceContext {
         wanted_type: source_type,
         items: Vec::new(),
@@ -200,6 +210,51 @@ pub fn list_reusable_sources(
     Ok(context.items)
 }
 
+/// Scenes the current one can show: neither itself nor one it is part of.
+fn list_usable_scenes(runtime: &crate::ObsRuntime) -> Vec<crate::ReusableSourceInfo> {
+    use crate::scenes::scene_items::scenes_showing;
+    let current = runtime.current_scene.as_deref().unwrap_or_default();
+    let around = scenes_showing(runtime, current);
+    let names = runtime.scene_order.iter();
+    names
+        .filter(|name| *name != current && !around.contains(*name))
+        .map(|name| {
+            let mut scenes: Vec<String> = scenes_showing(runtime, name).into_iter().collect();
+            scenes.sort();
+            crate::ReusableSourceInfo {
+                name: name.clone(),
+                source_type: revo_core::models::SCENE_TYPE.to_string(),
+                scenes,
+            }
+        })
+        .collect()
+}
+
+/// Shows a scene in the current one.
+pub fn place_scene(
+    runtime: &mut crate::ObsRuntime,
+    id: &str,
+    name: &str,
+    params: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let source = runtime
+        .scenes
+        .get(name)
+        .map(|scene| scene.scene_source)
+        .filter(|source| !source.is_null())
+        .ok_or_else(|| format!("there is no scene '{name}'"))?;
+    let current = runtime.current_scene.clone().unwrap_or_default();
+    if current == name
+        || crate::scenes::scene_items::scenes_showing(runtime, &current).contains(name)
+    {
+        return Err(format!(
+            "'{name}' already shows this scene, so it cannot be put into it"
+        ));
+    }
+    // SAFETY: the runtime keeps the scene alive.
+    unsafe { place_source(runtime, id, source, params) }
+}
+
 pub fn add_existing_source(
     runtime: &mut crate::ObsRuntime,
     id: String,
@@ -216,31 +271,43 @@ pub fn place_existing_source(
     source_name: &str,
     params: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
-    let scene = crate::current_scene_mut(runtime)?;
-    if crate::resolve_scene_item(scene, id.trim()).is_some_and(|item| !item.is_null()) {
-        return Err("source item id already exists".to_string());
-    }
     let name = std::ffi::CString::new(source_name.trim())
         .map_err(|_| "invalid source name".to_string())?;
+    // SAFETY: the lookup returns a reference, released here.
     unsafe {
         let source = revo_lib::obs::obs_get_source_by_name(name.as_ptr());
         if source.is_null() {
             return Err(format!("existing source not found: {source_name}"));
         }
-        let item = revo_lib::obs::obs_scene_add(scene.scene, source);
-        if item.is_null() {
-            revo_lib::obs::obs_source_release(source);
-            return Err("failed to add existing source to scene".to_string());
-        }
-        revo_lib::obs::obs_sceneitem_set_visible(item, true);
-        if !params.is_empty() {
-            let transform = without_unknown_item_dims(params);
-            crate::apply_scene_item_transform(item, source, &transform);
-        }
-        scene.custom_items.insert(id.to_string(), item);
-        crate::devices::levels::attach_volmeter(source);
+        let placed = place_source(runtime, id, source, params);
         revo_lib::obs::obs_source_release(source);
+        placed
     }
+}
+
+/// # Safety
+/// `source` must be alive.
+unsafe fn place_source(
+    runtime: &mut crate::ObsRuntime,
+    id: &str,
+    source: *mut revo_lib::obs::obs_source,
+    params: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let scene = crate::current_scene_mut(runtime)?;
+    if crate::resolve_scene_item(scene, id.trim()).is_some_and(|item| !item.is_null()) {
+        return Err("source item id already exists".to_string());
+    }
+    let item = revo_lib::obs::obs_scene_add(scene.scene, source);
+    if item.is_null() {
+        return Err("failed to add existing source to scene".to_string());
+    }
+    revo_lib::obs::obs_sceneitem_set_visible(item, true);
+    if !params.is_empty() {
+        let transform = without_unknown_item_dims(params);
+        crate::apply_scene_item_transform(item, source, &transform);
+    }
+    scene.custom_items.insert(id.to_string(), item);
+    crate::devices::levels::attach_volmeter(source);
     Ok(())
 }
 

@@ -156,6 +156,9 @@ pub struct SourceInfo {
     pub params: HashMap<String, String>,
 }
 
+/// Type of a scene shown in another.
+pub const SCENE_TYPE: &str = "scene";
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SourceTypeItem {
     pub id: String,

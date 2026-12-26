@@ -503,6 +503,9 @@ pub fn remove_scene(runtime: &mut crate::ObsRuntime, name: String) -> Result<Str
         .ok_or_else(|| "scene not found".to_string())?;
     unsafe {
         if !state.scene_source.is_null() {
+            for scene in runtime.scenes.values_mut() {
+                crate::scenes::scene_items::take_out(scene, state.scene_source);
+            }
             revo_lib::obs::obs_source_dec_showing(state.scene_source);
         }
         if !state.scene.is_null() {

@@ -1,4 +1,5 @@
 use crate::utils::obs_data::{ObsData, ObsDataArray};
+use revo_core::models::SCENE_TYPE;
 
 pub fn reset_scenes(runtime: &mut crate::ObsRuntime) {
     let names: Vec<String> = runtime.scenes.keys().cloned().collect();
@@ -388,7 +389,11 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
                 sources_json.push(serde_json::json!({
                     "name": name,
                     "id": source_type,
-                    "settings": saved_settings(source),
+                    // Those of a scene are its items, which are saved with it.
+                    "settings": match source_type == SCENE_TYPE {
+                        true => serde_json::json!({}),
+                        false => saved_settings(source),
+                    },
                     "filters": filters_json,
                     "volume": revo_lib::obs::obs_source_get_volume(source),
                     "muted": revo_lib::obs::obs_source_muted(source),
@@ -754,6 +759,284 @@ fn select_scene(runtime: &mut crate::ObsRuntime, doc: &serde_json::Value, first:
     }
 }
 
+/// Puts saved items into a scene. `known` holds the names of the sources that
+/// exist already and are used again.
+fn load_items(
+    runtime: &mut crate::ObsRuntime,
+    scene_name: &str,
+    sources: &[serde_json::Value],
+    (typed, untrusted): (bool, bool),
+    known: &mut std::collections::HashSet<String>,
+    loaded: &mut Loaded,
+) -> Result<(), String> {
+    if sources.is_empty() {
+        return Ok(());
+    }
+    // Sources are created in the current scene.
+    if runtime.current_scene.as_deref() != Some(scene_name) {
+        crate::set_current_scene_internal(runtime, scene_name)?;
+    }
+    for src in sources {
+        let item_name = src
+            .get("name")
+            .or_else(|| src.get("source_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Source")
+            .to_string();
+
+        let source_type = src
+            .get("id")
+            .and_then(|v| v.as_str())
+            .or_else(|| src.get("source_type").and_then(|v| v.as_str()))
+            .or_else(|| src.get("type").and_then(|v| v.as_str()))
+            .unwrap_or("color_source")
+            .to_string();
+        let settings = src
+            .get("settings")
+            .cloned()
+            .or_else(|| src.get("params").cloned())
+            .unwrap_or(serde_json::Value::Null);
+        let mut params = match typed {
+            true => Default::default(),
+            false => text_params(Some(&settings)),
+        };
+        let mut saved = settings.is_object().then_some(settings).filter(|_| typed);
+        if let Some(settings) = &mut saved {
+            super::obs_import::settings_for_this_system(&source_type, settings);
+        }
+        let source_type = match source_type.as_str() {
+            "color_source" => "color_source_v2".to_string(),
+            "text_ft2_source" => "text_ft2_source_v2".to_string(),
+            // The Windows text source; elsewhere this is its counterpart.
+            "text_gdiplus" | "text_gdiplus_v2" | "text_gdiplus_v3" if !cfg!(windows) => {
+                "text_ft2_source_v2".to_string()
+            }
+            other => other.to_string(),
+        };
+
+        if let Some(pos) = src.get("pos") {
+            if let Some(x) = pos.get("x").and_then(|v| v.as_f64()) {
+                params.insert("pos_x".to_string(), x.to_string());
+            }
+            if let Some(y) = pos.get("y").and_then(|v| v.as_f64()) {
+                params.insert("pos_y".to_string(), y.to_string());
+            }
+        }
+        if let Some(scale) = src.get("scale") {
+            if let Some(x) = scale.get("x").and_then(|v| v.as_f64()) {
+                params.insert("scale_x".to_string(), x.to_string());
+            }
+            if let Some(y) = scale.get("y").and_then(|v| v.as_f64()) {
+                params.insert("scale_y".to_string(), y.to_string());
+            }
+        }
+        if let Some(bounds) = src.get("bounds") {
+            if let Some(x) = bounds.get("x").and_then(|v| v.as_f64()) {
+                if x > 0.0 {
+                    params.insert("item_width".to_string(), x.to_string());
+                }
+            }
+            if let Some(y) = bounds.get("y").and_then(|v| v.as_f64()) {
+                if y > 0.0 {
+                    params.insert("item_height".to_string(), y.to_string());
+                }
+            }
+        }
+        if let Some(transform) = src.get("transform") {
+            if let Some(pos) = transform.get("pos") {
+                if let Some(x) = pos.get("x").and_then(|v| v.as_f64()) {
+                    params.insert("pos_x".to_string(), x.to_string());
+                }
+                if let Some(y) = pos.get("y").and_then(|v| v.as_f64()) {
+                    params.insert("pos_y".to_string(), y.to_string());
+                }
+            }
+            if let Some(size) = transform.get("size") {
+                if let Some(w) = size.get("width").and_then(|v| v.as_f64()) {
+                    params.insert("item_width".to_string(), w.to_string());
+                }
+                if let Some(h) = size.get("height").and_then(|v| v.as_f64()) {
+                    params.insert("item_height".to_string(), h.to_string());
+                }
+            }
+            if let Some(rot) = transform.get("rot").and_then(|v| v.as_f64()) {
+                params.insert("rot".to_string(), rot.to_string());
+            }
+            for side in ["left", "top", "right", "bottom"] {
+                if let Some(value) = transform
+                    .pointer(&format!("/crop/{side}"))
+                    .and_then(|v| v.as_i64())
+                {
+                    params.insert(format!("crop_{side}"), value.to_string());
+                }
+            }
+            if let Some(scale) = transform.get("scale") {
+                if let Some(x) = scale.get("x").and_then(|v| v.as_f64()) {
+                    params.insert("scale_x".to_string(), x.to_string());
+                }
+                if let Some(y) = scale.get("y").and_then(|v| v.as_f64()) {
+                    params.insert("scale_y".to_string(), y.to_string());
+                }
+            }
+        }
+
+        let name = item_name;
+        let mut id = name.clone();
+        let is_scene = source_type == SCENE_TYPE;
+        if is_scene || known.contains(&name) {
+            let mut counter = 1;
+            while crate::resolve_scene_item(crate::current_scene(runtime)?, &id)
+                .is_some_and(|item| !item.is_null())
+            {
+                counter += 1;
+                id = format!("{name}-{counter}");
+            }
+            let hold_back = untrusted && source_type == "browser_source";
+            let placed = match is_scene {
+                true => crate::sources::source_ops::place_scene(runtime, &id, &name, &params),
+                false => {
+                    crate::sources::source_ops::place_existing_source(runtime, &id, &name, &params)
+                }
+            };
+            match placed {
+                Ok(()) => {
+                    let filters = src.get("filters").and_then(|v| v.as_array());
+                    if let Some(filters) = filters.filter(|_| is_scene) {
+                        let source = runtime.scenes[&name].scene_source;
+                        // SAFETY: the runtime keeps the scene alive.
+                        unsafe { apply_imported_filters_to_source(source, filters) };
+                    }
+                    loaded.created += 1;
+                    loaded.held_back += usize::from(hold_back);
+                    apply_imported_item_state(runtime, &id, &src, hold_back);
+                }
+                Err(_) => loaded.skipped.push(name),
+            }
+            continue;
+        }
+        let create = crate::SourceCreate {
+            id,
+            name,
+            source_type,
+            params,
+        };
+
+        match crate::sources::source_ops::create_source_with_settings(
+            runtime,
+            &create,
+            saved.as_ref(),
+        ) {
+            Ok(_) => {
+                loaded.created += 1;
+                known.insert(create.name.clone());
+                let imported_filters = src
+                    .get("filters")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let hold_back = untrusted && create.source_type == "browser_source";
+                loaded.held_back += usize::from(hold_back);
+                apply_imported_item_state(runtime, create.id.as_str(), &src, hold_back);
+                if !imported_filters.is_empty() {
+                    let current_scene = crate::current_scene(runtime)?;
+                    if let Some(item) = crate::resolve_scene_item(current_scene, create.id.as_str())
+                    {
+                        if !item.is_null() {
+                            unsafe {
+                                let source = revo_lib::obs::obs_sceneitem_get_source(item);
+                                apply_imported_filters_to_source(source, &imported_filters);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("[scenes] {}: {error}", create.name);
+                loaded.skipped.push(create.name);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Brings back one scene of a saved collection, with its place in the list and
+/// in the scenes that showed it. What is on air stays, unless it was this one.
+pub fn restore_scene(
+    runtime: &mut crate::ObsRuntime,
+    json: &str,
+    name: &str,
+) -> Result<String, String> {
+    if runtime.scenes.contains_key(name) {
+        return Err("scene already exists".into());
+    }
+    let Plan { doc, scenes } = parse_collection(json)?;
+    let place = scenes.iter().position(|scene| scene["name"] == name);
+    let place = place.ok_or("the removed scene is not known any more")?;
+    let sources = |scene: &serde_json::Value| scene["sources"].as_array().cloned();
+    // Those that other scenes still use.
+    let mut known: std::collections::HashSet<String> = runtime
+        .scenes
+        .values()
+        .flat_map(super::scene_items::items_of)
+        .map(|item| {
+            // SAFETY: the scenes keep their items and the sources in them alive.
+            unsafe {
+                super::super::runtime::helpers::cstr_to_string(revo_lib::obs::obs_source_get_name(
+                    revo_lib::obs::obs_sceneitem_get_source(item),
+                ))
+            }
+        })
+        .collect();
+    let current = runtime.current_scene.clone();
+    add_empty_scene(runtime, name)?;
+    runtime.scene_order.pop();
+    let end = runtime.scene_order.len();
+    runtime.scene_order.insert(place.min(end), name.to_string());
+
+    let mut loaded = Loaded::default();
+    let trusted = (true, false);
+    // Named directly: switching to it would show it to the viewers.
+    runtime.current_scene = Some(name.to_string());
+    let items = sources(&scenes[place]).unwrap_or_default();
+    let mut result = load_items(runtime, name, &items, trusted, &mut known, &mut loaded);
+    for scene in &scenes {
+        let other = scene["name"].as_str().unwrap_or_default();
+        if other == name || !runtime.scenes.contains_key(other) {
+            continue;
+        }
+        runtime.current_scene = Some(other.to_string());
+        for (index, item) in sources(scene).unwrap_or_default().iter().enumerate() {
+            if item["id"] != SCENE_TYPE || item["name"] != name {
+                continue;
+            }
+            let item = std::slice::from_ref(item);
+            let placed = load_items(runtime, other, item, trusted, &mut known, &mut loaded);
+            result = result.and(placed);
+            if let Some(item) = super::scene_items::items_of(&runtime.scenes[other]).last() {
+                // SAFETY: an item of a scene that is alive.
+                unsafe {
+                    revo_lib::obs::obs_sceneitem_set_order_position(*item, index as i32);
+                }
+            }
+        }
+    }
+    runtime.current_scene = current;
+    result?;
+    if scenes[place]["locked"] == true {
+        runtime.locked_scenes.insert(name.to_string());
+    }
+    if doc["current_scene"] == name {
+        crate::set_current_scene_internal(runtime, name)?;
+    }
+    if !loaded.skipped.is_empty() {
+        return Ok(format!(
+            "restored {name}, {INCOMPLETE}{}",
+            listed(&loaded.skipped)
+        ));
+    }
+    Ok(format!("restored {name}"))
+}
+
 /// Replaces all scenes. A failure leaves a partial state for the caller to roll
 /// back.
 fn apply_collection(
@@ -773,12 +1056,15 @@ fn apply_collection(
 
     let typed = doc["format"].as_u64().unwrap_or(1) >= COLLECTION_FORMAT;
     let mut first_scene_name: Option<String> = None;
-    let mut created = 0;
-    let mut skipped = Vec::new();
-    let mut held_back = 0;
+    let mut loaded = Loaded::default();
     // Sources of this collection by the name libobs gave them, so that one used
     // in several places stays one source.
-    let mut loaded: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut known = std::collections::HashSet::new();
+    // All of them first: one may show another that comes later.
+    for scene in &scenes {
+        let name = scene.get("name").and_then(|v| v.as_str());
+        add_empty_scene(runtime, name.unwrap_or("Scene"))?;
+    }
     for scene_val in scenes {
         let scene_name = scene_val
             .get("name")
@@ -790,7 +1076,6 @@ fn apply_collection(
             first_scene_name = Some(scene_name.clone());
         }
 
-        add_empty_scene(runtime, &scene_name)?;
         if scene_val.get("locked").and_then(|v| v.as_bool()) == Some(true) {
             runtime.locked_scenes.insert(scene_name.clone());
         }
@@ -801,177 +1086,14 @@ fn apply_collection(
             .cloned()
             .or_else(|| scene_val.get("items").and_then(|v| v.as_array()).cloned())
             .unwrap_or_default();
-        for src in sources {
-            let item_name = src
-                .get("name")
-                .or_else(|| src.get("source_name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("Source")
-                .to_string();
-
-            let source_type = src
-                .get("id")
-                .and_then(|v| v.as_str())
-                .or_else(|| src.get("source_type").and_then(|v| v.as_str()))
-                .or_else(|| src.get("type").and_then(|v| v.as_str()))
-                .unwrap_or("color_source")
-                .to_string();
-            let settings = src
-                .get("settings")
-                .cloned()
-                .or_else(|| src.get("params").cloned())
-                .unwrap_or(serde_json::Value::Null);
-            let mut params = match typed {
-                true => Default::default(),
-                false => text_params(Some(&settings)),
-            };
-            let mut saved = settings.is_object().then_some(settings).filter(|_| typed);
-            if let Some(settings) = &mut saved {
-                super::obs_import::settings_for_this_system(&source_type, settings);
-            }
-            let source_type = match source_type.as_str() {
-                "color_source" => "color_source_v2".to_string(),
-                "text_ft2_source" => "text_ft2_source_v2".to_string(),
-                // The Windows text source; elsewhere this is its counterpart.
-                "text_gdiplus" | "text_gdiplus_v2" | "text_gdiplus_v3" if !cfg!(windows) => {
-                    "text_ft2_source_v2".to_string()
-                }
-                other => other.to_string(),
-            };
-
-            if let Some(pos) = src.get("pos") {
-                if let Some(x) = pos.get("x").and_then(|v| v.as_f64()) {
-                    params.insert("pos_x".to_string(), x.to_string());
-                }
-                if let Some(y) = pos.get("y").and_then(|v| v.as_f64()) {
-                    params.insert("pos_y".to_string(), y.to_string());
-                }
-            }
-            if let Some(scale) = src.get("scale") {
-                if let Some(x) = scale.get("x").and_then(|v| v.as_f64()) {
-                    params.insert("scale_x".to_string(), x.to_string());
-                }
-                if let Some(y) = scale.get("y").and_then(|v| v.as_f64()) {
-                    params.insert("scale_y".to_string(), y.to_string());
-                }
-            }
-            if let Some(bounds) = src.get("bounds") {
-                if let Some(x) = bounds.get("x").and_then(|v| v.as_f64()) {
-                    if x > 0.0 {
-                        params.insert("item_width".to_string(), x.to_string());
-                    }
-                }
-                if let Some(y) = bounds.get("y").and_then(|v| v.as_f64()) {
-                    if y > 0.0 {
-                        params.insert("item_height".to_string(), y.to_string());
-                    }
-                }
-            }
-            if let Some(transform) = src.get("transform") {
-                if let Some(pos) = transform.get("pos") {
-                    if let Some(x) = pos.get("x").and_then(|v| v.as_f64()) {
-                        params.insert("pos_x".to_string(), x.to_string());
-                    }
-                    if let Some(y) = pos.get("y").and_then(|v| v.as_f64()) {
-                        params.insert("pos_y".to_string(), y.to_string());
-                    }
-                }
-                if let Some(size) = transform.get("size") {
-                    if let Some(w) = size.get("width").and_then(|v| v.as_f64()) {
-                        params.insert("item_width".to_string(), w.to_string());
-                    }
-                    if let Some(h) = size.get("height").and_then(|v| v.as_f64()) {
-                        params.insert("item_height".to_string(), h.to_string());
-                    }
-                }
-                if let Some(rot) = transform.get("rot").and_then(|v| v.as_f64()) {
-                    params.insert("rot".to_string(), rot.to_string());
-                }
-                for side in ["left", "top", "right", "bottom"] {
-                    if let Some(value) = transform
-                        .pointer(&format!("/crop/{side}"))
-                        .and_then(|v| v.as_i64())
-                    {
-                        params.insert(format!("crop_{side}"), value.to_string());
-                    }
-                }
-                if let Some(scale) = transform.get("scale") {
-                    if let Some(x) = scale.get("x").and_then(|v| v.as_f64()) {
-                        params.insert("scale_x".to_string(), x.to_string());
-                    }
-                    if let Some(y) = scale.get("y").and_then(|v| v.as_f64()) {
-                        params.insert("scale_y".to_string(), y.to_string());
-                    }
-                }
-            }
-
-            let name = item_name;
-            let mut id = name.clone();
-            if loaded.contains(&name) {
-                crate::set_current_scene_internal(runtime, scene_name.as_str())?;
-                let mut counter = 1;
-                while crate::resolve_scene_item(crate::current_scene(runtime)?, &id)
-                    .is_some_and(|item| !item.is_null())
-                {
-                    counter += 1;
-                    id = format!("{name}-{counter}");
-                }
-                let hold_back = untrusted && source_type == "browser_source";
-                match crate::sources::source_ops::place_existing_source(
-                    runtime, &id, &name, &params,
-                ) {
-                    Ok(()) => {
-                        created += 1;
-                        held_back += usize::from(hold_back);
-                        apply_imported_item_state(runtime, &id, &src, hold_back);
-                    }
-                    Err(_) => skipped.push(name),
-                }
-                continue;
-            }
-            let create = crate::SourceCreate {
-                id,
-                name,
-                source_type,
-                params,
-            };
-            crate::set_current_scene_internal(runtime, scene_name.as_str())?;
-            match crate::sources::source_ops::create_source_with_settings(
-                runtime,
-                &create,
-                saved.as_ref(),
-            ) {
-                Ok(_) => {
-                    created += 1;
-                    loaded.insert(create.name.clone());
-                    let imported_filters = src
-                        .get("filters")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    let hold_back = untrusted && create.source_type == "browser_source";
-                    held_back += usize::from(hold_back);
-                    apply_imported_item_state(runtime, create.id.as_str(), &src, hold_back);
-                    if !imported_filters.is_empty() {
-                        let current_scene = crate::current_scene(runtime)?;
-                        if let Some(item) =
-                            crate::resolve_scene_item(current_scene, create.id.as_str())
-                        {
-                            if !item.is_null() {
-                                unsafe {
-                                    let source = revo_lib::obs::obs_sceneitem_get_source(item);
-                                    apply_imported_filters_to_source(source, &imported_filters);
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    eprintln!("[scenes] {}: {error}", create.name);
-                    skipped.push(create.name);
-                }
-            }
-        }
+        load_items(
+            runtime,
+            &scene_name,
+            &sources,
+            (typed, untrusted),
+            &mut known,
+            &mut loaded,
+        )?;
     }
 
     select_scene(runtime, &doc, first_scene_name);
@@ -992,11 +1114,7 @@ fn apply_collection(
     }
     apply_transition(runtime, doc.get("transition"));
 
-    Ok(Loaded {
-        created,
-        skipped,
-        held_back,
-    })
+    Ok(loaded)
 }
 
 #[cfg(test)]

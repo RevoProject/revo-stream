@@ -27,7 +27,11 @@ use crate::runtime::preview::{CapturedScreenshot, ScreenshotCapture};
 use crate::runtime::{recording, streaming};
 use crate::scenes::{collection_io, scene_ops};
 use crate::sources::{source_flags, source_ops};
+use std::sync::mpsc::{Receiver, Sender};
+
 use crate::ObsRuntime;
+
+type Screenshot = Result<std::path::PathBuf, String>;
 
 pub const PREVIEW_CAPTURE_INTERVAL_MS: u64 = 150;
 
@@ -36,6 +40,9 @@ const DEFAULT_PREVIEW_SIZE: (u32, u32) = (1280, 720);
 
 /// Scene edits settle this long before the collection is written.
 const AUTOSAVE_DELAY: Duration = Duration::from_secs(2);
+
+/// How many removed scenes can come back.
+const MAX_REMOVED_SCENES: usize = 50;
 
 /// Commands whose effect is part of the saved scene collection.
 fn changes_collection(command: &BackendCommand) -> bool {
@@ -47,11 +54,13 @@ fn changes_collection(command: &BackendCommand) -> bool {
             | ReorderScene { .. }
             | RemoveScene(_)
             | AddScene(_)
+            | RestoreScene(_)
             | DuplicateScene { .. }
             | PasteFilters { .. }
             | SetMicrophonesMuted(_)
             | AddSource { .. }
             | AddExistingSource(_)
+            | AddSceneAsSource(_)
             | SetTransition { .. }
             | SetTransitionProfiles(_)
             | ImportTemplate(_)
@@ -171,6 +180,8 @@ pub struct ObsBackendRuntime {
     active_plugin_profile: Option<String>,
     /// What snapshots report from disk and from the module list.
     catalog: RefCell<Option<(Instant, Catalog)>>,
+    /// The collection as it was before a scene was removed, for undo.
+    removed_scenes: std::collections::VecDeque<(String, String)>,
     /// Installed themes, once read.
     themes: RefCell<Option<Vec<revo_core::models::ThemePackage>>>,
     imported_theme: (u32, String),
@@ -180,6 +191,8 @@ pub struct ObsBackendRuntime {
     /// Whether the recording was started by the stream and ends with it.
     recording_follows_stream: bool,
     replay_follows_stream: bool,
+    /// Screenshots written in the background.
+    screenshots: (Sender<Screenshot>, Receiver<Screenshot>),
     started: Instant,
     disk_checked: Instant,
     /// Pages of the browser of OBS the user is working in, by source id.
@@ -354,6 +367,7 @@ impl ObsBackendRuntime {
 
     pub fn new(root_dir: Option<String>, platform: Box<dyn ObsPlatform + Send>) -> Self {
         Self {
+            removed_scenes: Default::default(),
             runtime: ObsRuntime::default(),
             platform,
             root_dir,
@@ -380,6 +394,7 @@ impl ObsBackendRuntime {
             obs_was_stopped: false,
             recording_follows_stream: false,
             replay_follows_stream: false,
+            screenshots: std::sync::mpsc::channel(),
             started: Instant::now(),
             disk_checked: Instant::now(),
             pages: HashMap::new(),
@@ -621,6 +636,7 @@ impl BackendRuntime for ObsBackendRuntime {
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned()),
             replay_state: crate::runtime::replay::state(runtime),
+            virtual_camera: crate::runtime::virtual_camera::state(runtime),
             stream_state,
             studio_mode: self.studio_mode,
             realtime_refresh: self.realtime_refresh,
@@ -785,6 +801,24 @@ impl ObsBackendRuntime {
                 Ok("Replay buffer stopped".into())
             }
             BackendCommand::SaveReplay => crate::runtime::replay::save(&self.runtime),
+            BackendCommand::StartVirtualCamera => {
+                crate::runtime::virtual_camera::start(&mut self.runtime)
+            }
+            BackendCommand::StopVirtualCamera => {
+                crate::runtime::virtual_camera::stop(&mut self.runtime);
+                Ok("Virtual camera stopped".into())
+            }
+            BackendCommand::TakeScreenshot { scene } => {
+                let path = self.resolve_record_path();
+                let write =
+                    crate::runtime::screenshot::take(&mut self.runtime, scene.as_deref(), &path)?;
+                let done = self.screenshots.0.clone();
+                std::thread::Builder::new()
+                    .name("screenshot".into())
+                    .spawn(move || done.send(write()))
+                    .map_err(|e| format!("the screenshot was not saved: {e}"))?;
+                Ok("Saving the screenshot…".into())
+            }
             BackendCommand::SetSourcesVisible {
                 visible,
                 all_scenes,
@@ -846,7 +880,28 @@ impl ObsBackendRuntime {
             BackendCommand::SetSceneLock { name, locked } => {
                 scene_ops::set_scene_lock(&mut self.runtime, name, locked)
             }
-            BackendCommand::RemoveScene(name) => scene_ops::remove_scene(&mut self.runtime, name),
+            BackendCommand::RemoveScene(name) => {
+                let before = crate::scenes::collection_io::build_collection_json(&self.runtime);
+                let removed = scene_ops::remove_scene(&mut self.runtime, name.clone())?;
+                if self.removed_scenes.len() == MAX_REMOVED_SCENES {
+                    self.removed_scenes.pop_front();
+                }
+                self.removed_scenes
+                    .extend(before.ok().map(|before| (name.trim().to_string(), before)));
+                Ok(removed)
+            }
+            BackendCommand::RestoreScene(name) => {
+                let known = self.removed_scenes.iter().rposition(|(n, _)| *n == name);
+                match known.and_then(|index| self.removed_scenes.remove(index)) {
+                    Some((name, before)) => crate::scenes::collection_io::restore_scene(
+                        &mut self.runtime,
+                        &before,
+                        &name,
+                    ),
+                    // The engine was replaced since.
+                    None => scene_ops::create_scene(&mut self.runtime, name),
+                }
+            }
             BackendCommand::AddScene(name) => scene_ops::create_scene(&mut self.runtime, name),
             BackendCommand::DuplicateScene { from, to } => {
                 scene_ops::duplicate_scene(&mut self.runtime, &from, &to)
@@ -877,6 +932,11 @@ impl ObsBackendRuntime {
             BackendCommand::AddExistingSource(name) => {
                 let id = self.free_source_id(&name);
                 source_ops::add_existing_source(&mut self.runtime, id, name)
+            }
+            BackendCommand::AddSceneAsSource(name) => {
+                let id = self.free_source_id(&name);
+                source_ops::place_scene(&mut self.runtime, &id, &name, &Default::default())
+                    .map(|()| format!("added scene {name}"))
             }
             BackendCommand::SelectSource(id) => {
                 self.selected_source = Some(id.clone());
@@ -915,10 +975,8 @@ impl ObsBackendRuntime {
                 source_ops::set_source_filters(&self.runtime, id.clone(), filters)
                     .map(|message| format!("source filters updated: {id}: {message}"))
             }
-            BackendCommand::UpdateSource { update } => {
-                source_ops::update_source(&self.runtime, update)
-                    .map(|message| format!("source updated: {message}"))
-            }
+            BackendCommand::UpdateSource { update } => update_source_runtime(self, update)
+                .map(|message| format!("source updated: {message}")),
             BackendCommand::RemoveSource(id) => {
                 source_ops::remove_source(&mut self.runtime, id.clone()).map(|message| {
                     if self.selected_source.as_deref() == Some(id.as_str()) {
@@ -1178,7 +1236,22 @@ impl ObsBackendRuntime {
         }
         let next_file = recording::poll_file(&mut self.runtime);
         let replay = crate::runtime::replay::poll(&mut self.runtime);
-        let changed = next_file.is_some() || replay != Default::default();
+        let (camera, camera_failure) = crate::runtime::virtual_camera::poll(&mut self.runtime);
+        let mut changed = next_file.is_some() || replay != Default::default() || camera;
+        if let Some(failure) = camera_failure {
+            messages.get_or_insert_with(Vec::new).push(failure);
+        }
+        while let Ok(screenshot) = self.screenshots.1.try_recv() {
+            changed = true;
+            match screenshot {
+                Ok(path) => {
+                    let path = path.to_string_lossy().into_owned();
+                    self.tell(format!("Screenshot saved: {path}"), false);
+                    self.notice.file = Some(path);
+                }
+                Err(error) => self.tell(error, true),
+            }
+        }
         if let Some(path) = next_file {
             self.tell(format!("Recording continues in {path}"), false);
             self.notice.file = Some(path);
@@ -1305,8 +1378,20 @@ impl ObsBackendRuntime {
 
 fn update_source_runtime(
     backend: &mut ObsBackendRuntime,
-    update: revo_core::models::SourceUpdate,
+    mut update: revo_core::models::SourceUpdate,
 ) -> Result<String, String> {
+    // The list of scenes has to learn a new name as well.
+    let scene = source_flags::with_scene_item(&backend.runtime, &update.id, |_, source| {
+        let mut scenes = backend.runtime.scenes.iter();
+        let scene = scenes.find(|(_, scene)| scene.scene_source == source);
+        scene.map(|(name, _)| name.clone())
+    });
+    if let Ok(Some(scene)) = scene {
+        let name = std::mem::take(&mut update.name);
+        if !name.trim().is_empty() && name.trim() != scene {
+            scene_ops::rename_scene(&mut backend.runtime, scene, name)?;
+        }
+    }
     source_ops::update_source(&backend.runtime, update)
 }
 

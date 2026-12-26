@@ -43,6 +43,12 @@ pub enum BackendCommand {
     StartReplay,
     StopReplay,
     SaveReplay,
+    StartVirtualCamera,
+    StopVirtualCamera,
+    /// Saves a picture of a scene, or of what viewers see.
+    TakeScreenshot {
+        scene: Option<String>,
+    },
     StartStreaming,
     StopStreaming,
     ForcePreviewResolution,
@@ -61,6 +67,8 @@ pub enum BackendCommand {
     },
     RemoveScene(String),
     AddScene(String),
+    /// Undoes `RemoveScene`: the scene comes back with its sources.
+    RestoreScene(String),
     /// A scene with the same sources as another, placed after it.
     DuplicateScene {
         from: String,
@@ -82,6 +90,8 @@ pub enum BackendCommand {
     },
     /// Shows a source that exists already in the current scene as well.
     AddExistingSource(String),
+    /// Shows another scene in the current one.
+    AddSceneAsSource(String),
     SelectSource(String),
     ToggleSourceVisibility(String),
     /// Shows or hides every source of the current scene, or of all scenes.
@@ -430,6 +440,8 @@ pub struct BackendSnapshot {
     pub recorded_file: Option<String>,
     #[serde(default)]
     pub replay_state: OutputState,
+    #[serde(default)]
+    pub virtual_camera: OutputState,
     /// Grow with each failure, so that the same one twice is noticed.
     #[serde(default)]
     pub record_failures: u32,
@@ -544,6 +556,7 @@ impl Default for BackendSnapshot {
             recording_paused: false,
             recorded_file: None,
             replay_state: OutputState::Idle,
+            virtual_camera: OutputState::Idle,
             record_failures: 0,
             stream_failures: 0,
             stream_state: OutputState::Idle,

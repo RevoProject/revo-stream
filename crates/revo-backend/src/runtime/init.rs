@@ -800,6 +800,7 @@ pub fn shutdown_with_platform(
         return Ok("OBS already shut down".to_string());
     }
     super::replay::stop(runtime);
+    super::virtual_camera::stop(runtime);
     super::helpers::stop_recording_internal(runtime);
     super::helpers::stop_streaming_internal(runtime);
     // Disabled first, so no source reopens a browser that was just closed.

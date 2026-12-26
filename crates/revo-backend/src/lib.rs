@@ -42,6 +42,7 @@ pub struct ObsRuntime {
     pub record_encoder_config: Option<settings::output_config::EncoderConfig>,
     pub record_paused_at: Option<std::time::Instant>,
     pub replay: Option<runtime::replay::Replay>,
+    pub virtual_camera: Option<runtime::virtual_camera::VirtualCamera>,
     /// Captured device by output channel, see `runtime::global_audio`.
     pub global_audio: std::collections::HashMap<u32, String>,
     pub output_stream: *mut obs::obs_output,
@@ -116,6 +117,7 @@ impl Default for ObsRuntime {
             record_encoder_config: None,
             record_paused_at: None,
             replay: None,
+            virtual_camera: None,
             global_audio: Default::default(),
             output_stream: std::ptr::null_mut(),
             record_monitor: None,

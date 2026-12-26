@@ -534,6 +534,15 @@ pub struct CapturedPreviewFrame {
 }
 
 impl CapturedPreviewFrame {
+    #[cfg(test)]
+    pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -761,6 +770,25 @@ impl Default for StageSurface {
             height: 0,
         }
     }
+}
+
+/// A scene, or what viewers see, as large as the canvas.
+pub fn capture_full_size(
+    runtime: &mut crate::ObsRuntime,
+    scene: Option<&str>,
+) -> Result<CapturedPreviewFrame, String> {
+    let source = match scene {
+        Some(name) => runtime
+            .scenes
+            .get(name)
+            .map(|scene| scene.scene_source)
+            .filter(|source| !source.is_null())
+            .ok_or_else(|| format!("there is no scene '{name}'"))?,
+        None => program_source(runtime)?,
+    };
+    ensure_preview_renderer(runtime, source)?;
+    let (width, height) = scene_output_size(runtime, None, None);
+    capture_view_pixels(runtime, width, height, source)
 }
 
 pub fn capture_view_pixels(
