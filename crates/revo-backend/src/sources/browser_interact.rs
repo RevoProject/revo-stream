@@ -495,13 +495,14 @@ pub fn reapply_code(source_id: &str) -> Result<(), String> {
     }))
 }
 
-/// This browser is not asked for the shape of the pointer or its history, so
-/// both ways stay open.
+/// This browser is not asked for the shape of the pointer, its history, or
+/// whether it loads, so both ways stay open.
 pub fn page_state() -> revo_core::ipc::PageState {
     revo_core::ipc::PageState {
         cursor: 0,
         can_go_back: true,
         can_go_forward: true,
+        loading: false,
     }
 }
 

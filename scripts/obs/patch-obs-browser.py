@@ -5,8 +5,8 @@
   engine does not have, so hovering over a title would crash it.
 - Browser sources get the procedure "revo_open_dev_tools", which opens the
   developer tools of Chromium for the page in a window of their own.
-- "revo_page_state" tells the shape of the pointer over the page and whether
-  there is a page to go back or forward to, and "revo_navigate" goes there.
+- "revo_page_state" tells the shape of the pointer over the page, whether
+  there is a page to go back or forward to, and whether it is loading, and "revo_navigate" goes there.
 - A setting chooses what the page takes the browser for, its user agent.
 - Addresses can be blocked, from a list in the settings and from a file.
 - A new source shows the page of RevoStream.
@@ -466,8 +466,10 @@ static mutex browser_list_mutex;
 		calldata_set_int(cd, "cursor", bs->revo_cursor);
 		calldata_set_int(cd, "back", !!browser && browser->CanGoBack());
 		calldata_set_int(cd, "forward", !!browser && browser->CanGoForward());
+		calldata_set_int(cd, "loading", !!browser && browser->IsLoading());
 	};
-	proc_handler_add(ph, "void revo_page_state(out int cursor, out int back, out int forward)",
+	proc_handler_add(ph,
+			 "void revo_page_state(out int cursor, out int back, out int forward, out int loading)",
 			 pageStateFunction, (void *)this);
 
 	auto navigateFunction = [](void *p, calldata_t *cd) {

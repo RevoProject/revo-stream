@@ -243,7 +243,12 @@ impl Page {
     }
 
     pub fn state(&self) -> Result<PageState, String> {
-        let mut values = [(c"cursor", 0), (c"back", 0), (c"forward", 0)];
+        let mut values = [
+            (c"cursor", 0),
+            (c"back", 0),
+            (c"forward", 0),
+            (c"loading", 0),
+        ];
         // SAFETY: `with` holds the source.
         self.with(|source| unsafe {
             // Without our patch the pointer keeps its shape.
@@ -253,6 +258,7 @@ impl Page {
             cursor: values[0].1 as u32,
             can_go_back: values[1].1 != 0,
             can_go_forward: values[2].1 != 0,
+            loading: values[3].1 != 0,
         })
     }
 

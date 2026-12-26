@@ -7,14 +7,13 @@
 //! bookkeeping) and real sessions require the `obs-backend` feature.
 
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "obs-backend")]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, div, prelude::*, px, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
-    Render, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Task, Window,
+    canvas, div, percentage, prelude::*, px, svg, Context, CursorStyle, FocusHandle, IntoElement,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NavigationDirection, Render, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Task,
+    Transformation, Window,
 };
 
 use crate::components::popup;
@@ -34,6 +33,15 @@ pub const INTERACT_VIEWPORT: (u32, u32) = (1280, 720);
 
 /// Time between two looks at the page. Without a change there, nothing is drawn.
 pub const INTERACT_FRAME_POLL_MS: u64 = 66;
+
+/// A page that loads sooner is not covered, which would only flicker.
+const COVER_AFTER: Duration = Duration::from_millis(300);
+
+/// Some pages never finish loading, so the cover goes away after this time.
+const COVER_UNTIL: Duration = Duration::from_secs(20);
+
+/// Between two positions of the spinner. Each draws the whole window again.
+const SPIN_STEP: Duration = Duration::from_millis(125);
 
 /// Shown above the page.
 const USAGE: &str = "Click and type in the page as in a browser";
@@ -182,6 +190,11 @@ pub fn page_cursor(kind: u32) -> CursorStyle {
         42 => CursorStyle::ClosedHand,
         _ => CursorStyle::Arrow,
     }
+}
+
+/// Whether the page is covered after it has been loading for `waited`.
+pub fn is_covered(waited: Option<Duration>, has_picture: bool) -> bool {
+    waited.is_some_and(|waited| waited < COVER_UNTIL && (!has_picture || waited >= COVER_AFTER))
 }
 
 /// 30 ms pointer-move throttle (the Svelte `movePending` flag), injectible
@@ -440,6 +453,13 @@ pub struct InteractWindow {
     pub keys_held: Vec<String>,
     pub last_pointer: Option<(i64, i64, i64)>,
     pub page: PageState,
+    /// Since when the page loads.
+    loading_since: Option<Instant>,
+    /// Escape uncovers the page until the next one loads.
+    uncovered: bool,
+    covered: bool,
+    /// Turns the spinner while the page is covered.
+    cover_task: Option<Task<()>>,
     /// Where the menu of the right button is open.
     menu: Option<(f32, f32)>,
     theme: RevoTheme,
@@ -486,6 +506,10 @@ impl InteractWindow {
             keys_held: Vec::new(),
             last_pointer: None,
             page: PageState::default(),
+            loading_since: None,
+            uncovered: false,
+            covered: false,
+            cover_task: None,
             menu: None,
             theme,
             frame_bounds: Arc::new(Mutex::new(None)),
@@ -514,6 +538,16 @@ impl InteractWindow {
         if matches!(self.backend, AnyBackend::Obs(_)) {
             let backend = self.backend.clone();
             let source_id = self.source_id.clone().unwrap_or_default();
+            self.update_cover(cx);
+            self.cover_task = Some(cx.spawn(async move |window, cx| loop {
+                cx.background_executor().timer(SPIN_STEP).await;
+                if window
+                    .update(cx, |window, cx| window.update_cover(cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }));
             let start = cx.spawn(async move |window, cx| {
                 let opened = cx
                     .background_executor()
@@ -603,6 +637,69 @@ impl InteractWindow {
             }
         }
         cx.notify();
+    }
+
+    /// Covers the page while it loads, and draws the next step of the spinner.
+    #[cfg_attr(not(feature = "obs-backend"), allow(dead_code))]
+    fn update_cover(&mut self, cx: &mut Context<'_, Self>) {
+        let loading = match self.phase {
+            InteractSessionPhase::Starting => true,
+            InteractSessionPhase::Ready => self.page.loading || self.frame_image.is_none(),
+            _ => false,
+        };
+        if loading {
+            self.loading_since.get_or_insert_with(Instant::now);
+        } else {
+            self.loading_since = None;
+            self.uncovered = false;
+        }
+        // A button let go over the cover would stay pressed for the page.
+        let pressed = self
+            .last_pointer
+            .is_some_and(|(_, _, buttons)| buttons != 0);
+        let waited = self.loading_since.map(|since| since.elapsed());
+        let covered = !self.uncovered
+            && (self.covered || !pressed)
+            && is_covered(waited, self.frame_image.is_some());
+        if covered || self.covered {
+            self.covered = covered;
+            cx.notify();
+        }
+    }
+
+    /// Lies over the page and keeps clicks from it.
+    fn cover(&self) -> impl IntoElement {
+        let theme = self.theme;
+        let waited = self.loading_since.map_or(0, |since| {
+            (since.elapsed().as_millis() / SPIN_STEP.as_millis()) as u32
+        });
+        let turn = (waited % 8) as f32 / 8.;
+        div()
+            .id("interact-cover")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .cursor(CursorStyle::Arrow)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .bg(gpui::black().opacity(0.7))
+            .child(
+                svg()
+                    .path("icons/spinner.svg")
+                    .w(px(28.))
+                    .h(px(28.))
+                    .text_color(theme.accent)
+                    .with_transformation(Transformation::rotate(percentage(turn))),
+            )
+            .child(
+                div()
+                    .text_color(gpui::white())
+                    .text_size(crate::theme::text_px(14.))
+                    .child("Waiting for the website to load…"),
+            )
     }
 
     /// Goes one page back or forward.
@@ -829,6 +926,14 @@ impl Render for InteractWindow {
                     this.navigate(keystroke.key == "right", cx);
                     return;
                 }
+                if this.covered {
+                    if keystroke.key == "escape" {
+                        this.uncovered = true;
+                        this.covered = false;
+                        cx.notify();
+                    }
+                    return;
+                }
                 let (key, code, key_code, text) = map_keystroke(
                     &keystroke.key,
                     keystroke.key_char.as_deref(),
@@ -990,7 +1095,9 @@ impl Render for InteractWindow {
                 _ => SharedString::from("Waiting for first frame..."),
             })),
         };
-        surface = surface.child(frame_overlay);
+        surface = surface
+            .child(frame_overlay)
+            .when(self.covered, |surface| surface.child(self.cover()));
 
         let content = div()
             .relative()
@@ -1050,7 +1157,16 @@ impl Render for InteractWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+
+    #[test]
+    fn a_loading_page_is_covered_but_not_forever() {
+        let after = |millis| Some(Duration::from_millis(millis));
+        assert!(!is_covered(None, false));
+        assert!(!is_covered(after(100), true), "it would only flicker");
+        assert!(is_covered(after(100), false), "there is nothing to see yet");
+        assert!(is_covered(after(1000), true));
+        assert!(!is_covered(after(20_000), true));
+    }
 
     #[test]
     fn the_pointer_takes_the_shape_the_page_wants() {

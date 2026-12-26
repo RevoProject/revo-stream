@@ -522,6 +522,7 @@ pub struct PageState {
     pub cursor: u32,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub loading: bool,
 }
 
 /// Names a source itself in a capture request, in whichever scene it is.

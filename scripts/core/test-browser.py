@@ -126,6 +126,8 @@ def serve():
                 self.send_header("Location", f"http://b.localhost:{server.server_port}/blocked-moved")
                 self.end_headers()
                 return
+            if self.path == "/other":
+                time.sleep(1.5)
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
@@ -184,8 +186,12 @@ def interact(engine, source, log):
     if history() != (False, False):
         raise SystemExit("the page has a history from the start")
     click(80, 220)
+    if not until(lambda: ask("InteractState")["loading"], 1.4):
+        raise SystemExit("a slow page does not say that it is loading")
     if not until(lambda: history() == (True, False), 10):
         raise SystemExit("a followed link is not in the history")
+    if not until(lambda: not ask("InteractState")["loading"], 10):
+        raise SystemExit("a loaded page says that it is loading")
     ask("InteractNavigate", forward=False)
     if not until(lambda: history() == (False, True), 10):
         raise SystemExit("the page did not go back")
