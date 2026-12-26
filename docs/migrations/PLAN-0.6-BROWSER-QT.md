@@ -49,8 +49,9 @@ Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
 - **Przeciąganie scen i źródeł**, a przyciski przy źródle od razu je zaznaczają. `[T]`
 - **Wstecz, dalej i odświeżenie strony** prawym przyciskiem w oknie Interact; wskaźnik przyjmuje kształt,
   którego chce strona. `[T]` na X11.
-- **Blokowanie adresów** z listy we właściwościach źródła albo z pliku, także `hosts`; bez połączeń
-  WebSocket. `[T]`
+- **Blokowanie adresów** z listy we właściwościach źródła, z pliku (także `hosts`) albo z adresu
+  URL, odświeżanego raz na dobę; bez połączeń WebSocket. `[T]`
+- **Ostrzejszy tekst na X11** dzięki wygładzaniu subpikselowemu, jeśli system go używa. `[T]`
 - **Zasłona z kółkiem** w oknie Interact, dopóki strona się wczytuje. `[T]`
 - **User agent strony** z listy (Chrome, Firefox, Android, iPhone) albo własny. `[T]`
 - **Podgląd źródła w osobnym oknie** z menu źródła, ikony w menu i przy serwisach transmisji. `[T]`

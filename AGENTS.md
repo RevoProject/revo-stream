@@ -118,7 +118,7 @@ configuration, packaging code, or compatibility adapters merely because they
 are absent from the final architecture.
 
 - `crates/vendor/gpui` is GPUI 0.2.2 with a few small changes (among them no
-  extra presents on software renderers, run-time UI scale, square corners); see its `REVOSTREAM.md` before touching
+  extra presents on software renderers, subpixel text on X11, run-time UI scale, square corners); see its `REVOSTREAM.md` before touching
   or updating it. Views scroll through `components::scroll_area::ScrollArea`, which
   draws the bar GPUI lacks.
 - `.revotheme`: `crates/revo-gpui/src/themes.rs` reads the old web theme's colors;
