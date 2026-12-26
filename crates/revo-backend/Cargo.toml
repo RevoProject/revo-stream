@@ -25,7 +25,7 @@ keyring = { version = "3.6", default-features = false, features = ["apple-native
 # CDP transport where `--remote-debugging-pipe` is not used; compiled into the
 # tests everywhere.
 [target.'cfg(not(unix))'.dependencies]
-tungstenite = "0.24"
+tungstenite = "0.30"
 
 [target.'cfg(unix)'.dev-dependencies]
-tungstenite = "0.24"
+tungstenite = "0.30"
