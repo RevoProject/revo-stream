@@ -157,8 +157,9 @@ are absent from the final architecture.
   (`sources/browser_native.rs`), and so does the interaction window (`Page` there).
   `browser_interact.rs`, with an installed Chromium, is only used without it. `scripts/obs/patch-obs-browser.py` changes it:
   no Qt tooltips, which crash an engine without a Qt application, the
-  procedures `revo_open_dev_tools` behind F12, `revo_page_state` (pointer and
-  history), and `revo_navigate`, and the user agent as a setting of the source.
+  procedures `revo_open_dev_tools` behind F12, `revo_page_state` (pointer,
+  history, loading), and `revo_navigate`, and the user agent and blocked addresses as
+  settings of the source. WebSocket connections cannot be blocked that way.
 - The version the program shows comes from `crates/revo-core/build_version.rs`:
   the tag of a clean commit (`v0.5.0`, `build-...`), else `dev-YYYYMMDD-HHMM`
   (UTC). The release workflow sets `REVO_BUILD_VERSION`. A release tag must match
