@@ -411,6 +411,11 @@ fn collect_property_specs(
                         == revo_lib::obs::obs_text_type_OBS_TEXT_INFO
                 {
                     "info".to_string()
+                } else if prop_type == revo_lib::obs::obs_property_type_OBS_PROPERTY_TEXT
+                    && revo_lib::obs::obs_property_text_type(prop)
+                        == revo_lib::obs::obs_text_type_OBS_TEXT_MULTILINE
+                {
+                    "multiline".to_string()
                 } else {
                     "text".to_string()
                 };
@@ -1334,11 +1339,6 @@ mod font_tests {
     }
 
     #[test]
-    fn placement_is_no_setting() {
-        let all = params(&[("pos_x", "1"), ("crop_left", "2"), ("crop_mode", "3")]);
-        assert_eq!(super::setting_params(&all), params(&[("crop_mode", "3")]));
-    }
-    #[test]
     fn a_browser_keeps_all_its_settings() {
         use crate::utils::obs_data::ObsData;
         let settings = ObsData::from_json(r#"{"css": ""}"#).unwrap();
@@ -1359,6 +1359,11 @@ mod font_tests {
         );
     }
 
+    #[test]
+    fn placement_is_no_setting() {
+        let all = params(&[("pos_x", "1"), ("crop_left", "2"), ("crop_mode", "3")]);
+        assert_eq!(super::setting_params(&all), params(&[("crop_mode", "3")]));
+    }
 
     #[test]
     fn a_plain_font_size_setting_stays_plain() {

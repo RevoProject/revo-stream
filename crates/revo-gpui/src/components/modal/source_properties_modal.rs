@@ -8,8 +8,8 @@
 //! the event so the workspace can record undo history.
 
 use gpui::{
-    div, prelude::*, px, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    MouseButton, Render, SharedString, Window,
+    div, prelude::*, px, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, MouseButton, Render, SharedString, Window,
 };
 
 use revo_core::models::{SourcePropertySpec, SourceSettingsData};
@@ -21,6 +21,7 @@ use crate::{
         caret_index_at_x, render_caret_value, CaretSession, EditModifiers,
     },
     components::icon::icon,
+    components::modal::text_editor::{TextEditor, TextEditorEvent},
     components::modal_shell::{
         action_button, close_x_button, modal_shell_with_body, switch, ButtonKind, ModalConfig,
         ModalSize,
@@ -37,6 +38,13 @@ use std::rc::Rc;
 /// (plan §5.1 applied to the source editor).
 const PROP_FONT_PX: f32 = 13.;
 const PROP_PAD_PX: f32 = 8.;
+
+/// Whether the property is only edited in the large editor: code, and text that
+/// does not fit in a line.
+fn needs_editor(spec: &SourcePropertySpec, value: &str) -> bool {
+    spec.kind == "multiline"
+        && (matches!(spec.key.as_str(), "css" | "custom_css") || value.contains('\n'))
+}
 
 /// Minimum height of one transform row (Svelte row spacing parity + 15%).
 const TRANSFORM_ROW_MIN_HEIGHT: f32 = 50.0;
@@ -373,6 +381,8 @@ pub struct SourcePropertiesModal {
     sessions: HashMap<usize, CaretSession>,
     /// Per-slot bounds probes for click-to-caret mapping.
     field_bounds: HashMap<usize, Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>>,
+    /// The large editor while it is open.
+    text_editor: Option<(Entity<TextEditor>, gpui::Subscription)>,
 }
 
 impl EventEmitter<SourcePropertiesEvent> for SourcePropertiesModal {}
@@ -494,6 +504,7 @@ impl SourcePropertiesModal {
             retirement: Default::default(),
             sessions: HashMap::new(),
             field_bounds: HashMap::new(),
+            text_editor: None,
         };
         if let Some(transform) = transform {
             modal.pos_x.set(transform.x);
@@ -1161,6 +1172,10 @@ impl SourcePropertiesModal {
     }
 
     /// The picture whose texture has to be released when the modal closes.
+    pub fn preview(&self) -> Option<&std::sync::Arc<gpui::RenderImage>> {
+        self.preview.as_ref()
+    }
+
     pub fn take_preview(&mut self) -> Option<std::sync::Arc<gpui::RenderImage>> {
         self.preview.take()
     }
@@ -1172,10 +1187,6 @@ impl SourcePropertiesModal {
             &self.source_type,
             self.offered_filter_kinds() == AUDIO_FILTER_KINDS,
         );
-    pub fn preview(&self) -> Option<&std::sync::Arc<gpui::RenderImage>> {
-        self.preview.as_ref()
-    }
-
         let picture = match &self.preview {
             Some(image) => gpui::img(image.clone())
                 .size_full()
@@ -1425,6 +1436,9 @@ impl SourcePropertiesModal {
                         ),
                 );
             }
+            ParamDraft::Text(value) if needs_editor(spec, value) => {
+                row = row.child(self.text_preview(value, param_index, cx));
+            }
             ParamDraft::Text(value) => {
                 let value = value.clone();
                 let focused = self.focused_field == Some(field_index);
@@ -1454,6 +1468,20 @@ impl SourcePropertiesModal {
                     window,
                     cx,
                 ));
+                if kind == "multiline" {
+                    row = row.child(
+                        action_button(
+                            SharedString::from(format!("source-param-enlarge-{field_index}")),
+                            "Enlarge…",
+                            ButtonKind::Plain,
+                            true,
+                            self.theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_text_editor(param_index, cx);
+                        })),
+                    );
+                }
                 if kind == "path" {
                     row = row.child(
                         action_button(
@@ -1575,6 +1603,93 @@ impl SourcePropertiesModal {
             );
         }
         wrapper
+    }
+
+    /// The first lines of a long text; a click opens the large editor.
+    fn text_preview(
+        &self,
+        value: &str,
+        param_index: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        const SHOWN: usize = 4;
+        let theme = self.theme;
+        let mut lines: Vec<String> = value
+            .lines()
+            .take(SHOWN)
+            .map(|line| line.replace('\t', "  ").chars().take(120).collect())
+            .collect();
+        if value.lines().count() > SHOWN {
+            lines.push("…".into());
+        }
+        let empty = value.trim().is_empty();
+        if empty {
+            lines = vec!["Click to write…".into()];
+        }
+        div()
+            .id(("source-param-preview", param_index))
+            .cursor_pointer()
+            .flex_1()
+            .min_w(px(120.))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border_strong)
+            .hover(|style| style.border_color(theme.accent))
+            .bg(theme.surface_elevated)
+            .text_size(crate::theme::text_px(12.))
+            .text_color(if empty { theme.text_muted } else { theme.text })
+            .overflow_hidden()
+            .children(
+                lines
+                    .into_iter()
+                    .map(|line| div().min_h(px(16.)).whitespace_nowrap().child(line)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.open_text_editor(param_index, cx)))
+    }
+
+    fn open_text_editor(&mut self, param_index: usize, cx: &mut Context<Self>) {
+        let Some((spec, ParamDraft::Text(text))) = self.params.get(param_index) else {
+            return;
+        };
+        let title = format!("{}: {}", spec.label, self.source_name);
+        let editor = cx.new(|cx| TextEditor::new(title, text, self.theme, cx));
+        let subscription = cx.subscribe(&editor, move |this, _, event, cx| {
+            this.text_editor = None;
+            // The keyboard goes back to the fields.
+            this.did_initial_focus = false;
+            if let TextEditorEvent::Saved(text) = event {
+                this.save_text(param_index, text.clone(), cx);
+            }
+            cx.notify();
+        });
+        self.focused_field = None;
+        self.text_editor = Some((editor, subscription));
+        cx.notify();
+    }
+
+    /// Saves this one property at once; other edits still wait for "Save".
+    fn save_text(&mut self, param_index: usize, text: String, cx: &mut Context<Self>) {
+        let Some((spec, draft)) = self.params.get_mut(param_index) else {
+            return;
+        };
+        *draft = ParamDraft::Text(text.clone());
+        let (key, label) = (spec.key.clone(), spec.label.clone());
+        let previous = self.loaded.insert(key.clone(), text.clone());
+        if previous.as_ref() == Some(&text) {
+            return;
+        }
+        self.error = None;
+        self.notice = Some(format!("{label} saved"));
+        cx.emit(SourcePropertiesEvent::AppliedFull {
+            id: self.source_id.clone(),
+            name: self.source_name.clone(),
+            params: vec![(key.clone(), text)],
+            previous_params: previous.map(|value| (key, value)).into_iter().collect(),
+            transform: None,
+            previous_transform: self.seeded_transform,
+        });
     }
 
     /// Picks the file, or the folder, of a path property.
@@ -2710,7 +2825,13 @@ impl Render for SourcePropertiesModal {
         let close = close_x_button("source-properties-close", theme)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SourcePropertiesEvent::Cancelled)))
             .into_any_element();
+        let editor = self
+            .text_editor
+            .as_ref()
+            .map(|(editor, _)| div().absolute().inset_0().child(editor.clone()));
         modal_shell_with_body(&config, theme, body, Some(footer), Some(close))
+            .relative()
+            .children(editor)
     }
 }
 
@@ -3078,6 +3199,59 @@ mod source_caret_tests {
         entity.update(cx, |modal, _| {
             assert_eq!(modal.name_draft, "TXitle");
         });
+    }
+
+    #[gpui::test]
+    fn the_large_editor_saves_only_its_text(cx: &mut TestAppContext) {
+        let modal = cx.new(|cx| {
+            SourcePropertiesModal::new_editor(
+                "page".into(),
+                "Page".into(),
+                "browser_source".into(),
+                None,
+                None,
+                RevoTheme::future(),
+                cx,
+            )
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&events);
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&modal, move |_, event: &SourcePropertiesEvent, _| {
+                seen.borrow_mut().push(event.clone());
+            })
+        });
+        let editor = modal.update(cx, |modal, cx| {
+            let mut data = SourceSettingsData {
+                source_properties: vec![spec("url", "text"), spec("css", "multiline")],
+                ..Default::default()
+            };
+            data.params.insert("css".into(), "a {}".into());
+            modal.load_settings(data, cx);
+            modal.params[0].1 = ParamDraft::Text("https://example.com".into());
+            assert!(needs_editor(&modal.params[1].0, ""));
+            modal.open_text_editor(1, cx);
+            modal.text_editor.as_ref().unwrap().0.clone()
+        });
+        editor.update(cx, |_, cx| cx.emit(TextEditorEvent::Saved("b {\n}".into())));
+        modal.read_with(cx, |modal, _| {
+            assert!(modal.text_editor.is_none());
+            assert_eq!(modal.params[1].1.value(), "b {\n}");
+            let left = modal.collected_params().unwrap();
+            assert_eq!(left, [("url".to_owned(), "https://example.com".to_owned())]);
+        });
+        let events = events.borrow();
+        let [SourcePropertiesEvent::AppliedFull {
+            params,
+            previous_params,
+            transform: None,
+            ..
+        }] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(params, &[("css".to_owned(), "b {\n}".to_owned())]);
+        assert_eq!(previous_params, &[("css".to_owned(), "a {}".to_owned())]);
     }
 
     #[gpui::test]
