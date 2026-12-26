@@ -100,8 +100,8 @@ impl LayoutMode {
         lists
             + match self {
                 Self::Wide => 0.,
-                Self::Medium => 48.,
-                Self::Compact => 88.,
+                Self::Medium => 56.,
+                Self::Compact => 96.,
             }
     }
 }
@@ -5549,7 +5549,7 @@ impl Workspace {
                 .size_full()
                 .gap_2()
                 .child(lists.child(scenes()).child(sources()))
-                .child(self.tools(cx, 5, false).flex_none()),
+                .child(self.tools(cx, 5, false).flex_none().pt_2()),
             LayoutMode::Compact => div()
                 .flex()
                 .flex_col()
@@ -5560,7 +5560,7 @@ impl Workspace {
                     PanelKind::Scenes => scenes(),
                     PanelKind::Sources => sources(),
                 }))
-                .child(self.tools(cx, 5, false).flex_none()),
+                .child(self.tools(cx, 5, false).flex_none().pt_2()),
         };
         div()
             .flex()
