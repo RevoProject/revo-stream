@@ -314,6 +314,9 @@ impl BackendRuntime for MockBackendRuntime {
             BackendCommand::StopReplay => {
                 self.snapshot.replay_state = revo_core::service::OutputState::Idle
             }
+            BackendCommand::MigrateData { .. } | BackendCommand::DeclineMigration => {
+                self.snapshot.data_migration = None;
+            }
             BackendCommand::StartVirtualCamera => {
                 self.snapshot.virtual_camera = revo_core::service::OutputState::Active
             }

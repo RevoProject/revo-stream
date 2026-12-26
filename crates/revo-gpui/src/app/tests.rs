@@ -1121,6 +1121,42 @@ fn the_virtual_camera_follows_its_tool_and_shortcut(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_older_version_is_asked_about_once_and_offered_in_the_settings(cx: &mut TestAppContext) {
+    let (workspace, cx) = cx.add_window_view(|_, cx| Workspace::new(cx));
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| w.open_migration(Some("/old".into()), true, cx));
+    let escape = gpui::Keystroke::parse("escape").unwrap();
+    workspace.update(cx, |w, cx| {
+        assert!(w.shortcut_key(&escape, cx));
+        // The first question needs an answer.
+        assert!(w.migration.is_some());
+        let modal = w.migration.clone().unwrap();
+        modal.update(cx, |_, cx| cx.emit(MigrationEvent::New));
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| {
+        assert!(w.migration.is_none());
+        w.open_migration(None, false, cx);
+        // Nothing can be moved before a folder is chosen.
+        w.migration
+            .clone()
+            .unwrap()
+            .update(cx, |m, cx| m.accept(cx));
+        assert!(!w.migration.as_ref().unwrap().read(cx).moving);
+        assert!(w.shortcut_key(&escape, cx));
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| {
+        assert!(w.migration.is_none());
+        w.open_migration(Some("/old".into()), false, cx);
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        assert!(w.shortcut_key(&enter, cx));
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |w, _| assert!(w.migration.is_none()));
+}
+
+#[gpui::test]
 fn the_question_before_a_removal_can_be_answered_with_the_mouse(cx: &mut TestAppContext) {
     let (workspace, cx) = cx.add_window_view(|_, cx| Workspace::new(cx));
     cx.run_until_parked();

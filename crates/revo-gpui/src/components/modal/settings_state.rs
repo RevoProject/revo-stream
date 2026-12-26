@@ -60,6 +60,8 @@ pub enum SettingsEvent {
     /// The user confirmed the draft; carries the normalized settings to save.
     Saved(AppSettings),
     Cancelled,
+    /// Opens the dialog that takes over the data of an older version.
+    MigrateData,
     /// Export all scenes to a RevoStream collection JSON file at the given path.
     ExportRevoSceneCollection {
         path: String,

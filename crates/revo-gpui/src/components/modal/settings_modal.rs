@@ -1839,6 +1839,36 @@ impl SettingsModal {
                         &PLANNER_UNDO_LIMITS,
                         cx,
                     ))
+                    .child(self.group_label("Older version"))
+                    .child(
+                        self.extra(
+                            "Migrate data from an older version",
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(crate::theme::text_px(12.))
+                                        .child("Load its settings, scenes, and passwords"),
+                                )
+                                .child(
+                                    action_button(
+                                        "general-migrate",
+                                        "Migrate data…",
+                                        ButtonKind::Plain,
+                                        true,
+                                        self.theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        |_, _, _, cx| cx.emit(SettingsEvent::MigrateData),
+                                    )),
+                                ),
+                        ),
+                    )
                     .child(
                         self.extra(
                             "",

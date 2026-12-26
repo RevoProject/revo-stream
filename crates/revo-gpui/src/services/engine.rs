@@ -998,7 +998,14 @@ impl BackendRuntime for EngineClient {
             BackendCommand::StopObs => lock(&self.supervisor).want_obs = false,
             _ => {}
         }
+        let migrates = matches!(command, BackendCommand::MigrateData { .. });
         self.send_command(command)?;
+        if migrates {
+            // The next engine takes the data over before it reads any.
+            let _ = self.send_command(BackendCommand::StopObs);
+            lock(&self.supervisor).used_up = true;
+            return self.execute(BackendCommand::StartObs);
+        }
         if stops {
             lock(&self.supervisor).used_up = true;
         }

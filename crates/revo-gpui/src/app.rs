@@ -35,7 +35,7 @@ use crate::{
         icon::icon,
         modal::{
             first_page, AddSceneEvent, AddSceneModal, AddSourceEvent, AddSourceModal, Import,
-            Page, PluginsEvent, PluginsModal, SettingsEvent,
+            MigrationEvent, MigrationModal, Page, PluginsEvent, PluginsModal, SettingsEvent,
             SettingsModal, SourcePropertiesEvent, SourcePropertiesModal, TemplatesEvent,
             TemplatesModal, Then, WelcomeEvent, WelcomeModal, PUSH_TO_TALK,
         },
@@ -827,6 +827,7 @@ pub struct Workspace {
     pub settings_modal: Option<Entity<SettingsModal>>,
     /// The setup of a new user, or the news of this version.
     welcome: Option<Entity<WelcomeModal>>,
+    migration: Option<Entity<MigrationModal>>,
     pub plugins_modal: Option<Entity<PluginsModal>>,
     pub templates_modal: Option<Entity<TemplatesModal>>,
     /// Files to open once the engine is up.
@@ -1541,6 +1542,7 @@ impl Workspace {
             dropdown_picker,
             settings_modal: None,
             welcome: None,
+            migration: None,
             plugins_modal: None,
             templates_modal: None,
             waiting_files: Vec::new(),
@@ -1853,9 +1855,9 @@ impl Workspace {
             });
         }
         if first && !cfg!(test) {
-            let page = snapshot.settings.as_ref().and_then(first_page);
-            if let Some(page) = page {
-                self.open_welcome(page, &snapshot, cx);
+            match &snapshot.data_migration {
+                Some(old) if old.ask => self.open_migration(Some(old.from.clone()), true, cx),
+                _ => self.greet(&snapshot, cx),
             }
         }
         self.sync_welcome(&snapshot, cx);
@@ -2118,6 +2120,14 @@ impl Workspace {
                 cx.notify();
             }
             // Nothing below the dialog may take the key.
+            return true;
+        }
+        if let Some(migration) = self.migration.clone() {
+            migration.update(cx, |migration, cx| match keystroke.key.as_str() {
+                "enter" => migration.accept(cx),
+                "escape" => migration.dismiss(cx),
+                _ => {}
+            });
             return true;
         }
         if let Some(welcome) = self.welcome.clone() {
@@ -2733,6 +2743,68 @@ impl Workspace {
         }
     }
 
+    /// The setup or the news, for whom they are due.
+    fn greet(&mut self, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
+        if let Some(page) = snapshot.settings.as_ref().and_then(first_page) {
+            self.open_welcome(page, snapshot, cx);
+        }
+    }
+
+    fn open_migration(
+        &mut self,
+        from: Option<String>,
+        first_start: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let theme = self.theme;
+        let entity = cx.new(|_| MigrationModal::new(from, first_start, theme));
+        let subscription = cx.subscribe(&entity, |this, _, event, cx| match event {
+            MigrationEvent::Move(from) => {
+                let command = BackendCommand::MigrateData { from: from.clone() };
+                this.finish_migration(command, cx);
+            }
+            MigrationEvent::New => this.finish_migration(BackendCommand::DeclineMigration, cx),
+            MigrationEvent::Close => {
+                this.migration = None;
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(subscription);
+        self.migration = Some(entity);
+        cx.notify();
+    }
+
+    /// Carries out the answer, which may replace the engine and take a while.
+    fn finish_migration(&mut self, command: BackendCommand, cx: &mut Context<'_, Self>) {
+        let backend = self.backend.clone();
+        cx.spawn(async move |workspace, cx| {
+            let done = command.clone();
+            let (result, snapshot) = cx
+                .background_executor()
+                .spawn(async move { (backend.execute(done), backend.snapshot()) })
+                .await;
+            let _ = workspace.update(cx, |this, cx| {
+                let modal = this.migration.take();
+                let first = modal.is_some_and(|modal| modal.read(cx).first_start);
+                match &result {
+                    Ok(()) => this.state.history = Default::default(),
+                    Err(error) => this.report_output_error(&command, error, cx),
+                }
+                match snapshot {
+                    Ok(snapshot) => {
+                        this.apply_snapshot(snapshot.clone(), cx);
+                        if first {
+                            this.greet(&snapshot, cx);
+                        }
+                    }
+                    Err(error) => this.handle_snapshot_error(error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn open_welcome(&mut self, page: Page, snapshot: &BackendSnapshot, cx: &mut Context<'_, Self>) {
         let settings = snapshot
             .settings
@@ -2967,6 +3039,7 @@ impl Workspace {
             BackendCommand::StartReplay => "The replay buffer did not start",
             BackendCommand::SaveReplay => "The replay was not saved",
             BackendCommand::StartVirtualCamera => "The virtual camera did not start",
+            BackendCommand::MigrateData { .. } => "The data was not moved",
             BackendCommand::TakeScreenshot { .. } => "The screenshot was not saved",
             BackendCommand::ImportTheme { .. } => "The theme was not installed",
             BackendCommand::RemoveTheme(_) => "The theme was not removed",
@@ -4474,6 +4547,12 @@ impl Workspace {
                 this.refresh_snapshot(cx);
             }
             SettingsEvent::Cancelled => this.close_settings_modal(cx),
+            SettingsEvent::MigrateData => {
+                // Its draft would bring the current settings back.
+                this.close_settings_modal(cx);
+                let old = this.last_snapshot.data_migration.as_ref();
+                this.open_migration(old.map(|old| old.from.clone()), false, cx);
+            }
             SettingsEvent::ExportRevoSceneCollection { path } => {
                 let path = path.clone();
                 this.dispatch([BackendCommand::ExportRevoSceneCollection { path }], cx);
@@ -7286,6 +7365,16 @@ impl Render for Workspace {
                     .left_0()
                     .occlude()
                     .child(welcome.clone()),
+            );
+        }
+        if let Some(migration) = &self.migration {
+            root = root.child(
+                div()
+                    .id("migration-layer")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .child(migration.clone()),
             );
         }
         root = root.children(self.output_error_layer(cx));
