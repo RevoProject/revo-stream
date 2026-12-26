@@ -2159,8 +2159,7 @@ impl SettingsModal {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.draft
                                                 .set_field_text(TextField::StreamUrl, url.clone());
-                                            this.draft.notice =
-                                                Some("Service URL set — review the key".into());
+                                            this.draft.notice = None;
                                             cx.notify();
                                         }))
                                 })
