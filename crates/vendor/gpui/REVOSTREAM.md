@@ -25,7 +25,9 @@ without its examples and tests, except for the changes below, marked
 7. **Text that uses the parts of a pixel** (`lcd` in `src/text_system.rs`,
    `src/platform/linux/text_system.rs`, and `src/platform/blade`). On X11 with
    `Xft.rgba` set to `rgb` or `bgr`, as other programs have it. Gray smoothing alone
-   blurs small text. Everywhere else text is drawn as before.
+   blurs small text. The contrast correction of gray text stays on for it: sharper
+   than in other programs, and preferred by the user over the plain look of Cairo.
+   Everywhere else text is drawn as before.
 
 Two literals in `src/taffy.rs` are also typed, which newer compilers ask for.
 

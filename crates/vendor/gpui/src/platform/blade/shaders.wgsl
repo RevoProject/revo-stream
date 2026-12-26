@@ -1218,13 +1218,14 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
 
 // --- RevoStream: text with a mask for each of red, green, and blue --- //
 
-// Without the correction for gray text, which would make the edges more colorful;
-// other programs on Linux do not have one either.
+// With the correction of gray text: the edges are more colorful than in other
+// programs on Linux, but small text is sharper.
 fn lcd_sprite(input: MonoSpriteVarying, sample: f32) -> vec4<f32> {
     if (any(input.clip_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
     }
-    return blend_color(input.color, sample);
+    let alpha = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
+    return blend_color(input.color, alpha);
 }
 
 @fragment
