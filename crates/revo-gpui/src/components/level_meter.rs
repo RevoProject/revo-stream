@@ -20,6 +20,8 @@ const PEAK_HOLD: Duration = Duration::from_millis(1500);
 /// Marks of the scale, in dB.
 const SCALE: [i32; 7] = [-60, -50, -40, -30, -20, -10, 0];
 const SEGMENTS: usize = 48;
+/// Room for the letter of a side, left of its bar.
+const SIDE_WIDTH: f32 = 12.;
 
 /// Percent of the meter's range (0 to 100) for a level in dB.
 pub fn percent_of_db(db: f32) -> f32 {
@@ -171,7 +173,7 @@ fn bar(level: f32, peak: f32, theme: RevoTheme) -> gpui::Div {
 pub fn level_meter(sides: [Ballistics; 2], theme: RevoTheme) -> gpui::Div {
     let [left, right] = sides;
     let level = left.shown.max(right.shown);
-    let mut scale = div().relative().w_full().h(px(10.));
+    let mut scale = div().relative().h(px(10.)).ml(px(SIDE_WIDTH));
     for db in SCALE {
         let along = percent_of_db(db as f32) / 100.;
         let width = 24.;
@@ -193,6 +195,22 @@ pub fn level_meter(sides: [Ballistics; 2], theme: RevoTheme) -> gpui::Div {
         });
     }
 
+    let side = |name: &'static str, side: Ballistics| {
+        div()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(SIDE_WIDTH))
+                    .line_height(px(10.))
+                    .text_size(crate::theme::text_px(9.))
+                    .text_color(theme.text_secondary)
+                    .child(name),
+            )
+            .child(bar(side.shown, side.peak, theme).flex_1())
+    };
+
     div()
         .flex()
         .flex_row()
@@ -205,8 +223,8 @@ pub fn level_meter(sides: [Ballistics; 2], theme: RevoTheme) -> gpui::Div {
                 .flex_col()
                 .gap_0p5()
                 .flex_1()
-                .child(bar(left.shown, left.peak, theme))
-                .child(bar(right.shown, right.peak, theme))
+                .child(side("L", left))
+                .child(side("R", right))
                 .child(scale),
         )
         .child(
