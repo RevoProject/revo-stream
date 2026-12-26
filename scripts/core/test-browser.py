@@ -4,8 +4,8 @@
   test-browser.py STAGE
 
 STAGE is the portable tree, with the engine and revo-root. The engine must know
-the browser of OBS, run a script of the page, open the developer tools, and quit
-by itself afterwards. Needs a desktop session, since the tools are a window.
+the browser of OBS, run a script of the page, pass clicks and keys to it, open the
+developer tools, and quit by itself afterwards. Needs a desktop session, since the tools are a window.
 """
 import ctypes
 import functools
@@ -25,7 +25,16 @@ from pathlib import Path
 from soak import PROTOCOL, Engine
 
 MARK = "revo browser test"
-PAGE = f"<!doctype html><title>test</title><script>throw new Error('{MARK}')</script>"
+CLICKED, TYPED = "revo page clicked", "revo page typed a.b"
+PAGE = f"""<!doctype html><title>test</title><style>body {{ margin: 0; background: #fff }}
+button {{ position: absolute; left: 40px; top: 40px; width: 80px; height: 40px }}
+input {{ position: absolute; left: 40px; top: 120px; width: 200px }}</style>
+<button></button><input><script>
+const report = text => setTimeout(() => {{ throw new Error(text) }});
+document.querySelector("button").onclick = () => report("{CLICKED}");
+document.querySelector("input").onkeydown = event => {{
+  if (event.key == "Enter") report("revo page typed " + event.target.value) }};
+report("{MARK}")</script>"""
 
 
 class PackagedEngine(Engine):
@@ -108,6 +117,36 @@ def serve():
     return f"http://127.0.0.1:{server.server_port}/"
 
 
+def interact(engine, source, log):
+    """Works in the page as the interaction window does."""
+    def ask(request, **values):
+        reply = engine.request(
+            lambda i: {request: {"request_id": i, "source_id": source, **values}})
+        return reply.get("data_uri")
+
+    def click(x, y):
+        for kind, buttons in (("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)):
+            ask("InteractMouse", kind=kind, x=x, y=y, button="left", buttons=buttons,
+                click_count=1, delta_x=0, delta_y=0)
+
+    ask("InteractOpen")
+    if not until(lambda: (ask("InteractFrame") or "").startswith("data:image/png"), 10):
+        raise SystemExit("the page sends no pictures to the interaction window")
+    # Chromium ignores clicks until a new page has settled.
+    if not until(lambda: click(80, 60) or CLICKED in log(), 10):
+        raise SystemExit("the page did not get the click")
+    click(100, 130)
+    for key in ("a", ".", "b", "enter"):
+        text = key if len(key) == 1 else ""
+        for kind in ("char" if text else "keyDown", "keyUp"):
+            ask("InteractKey", kind=kind, key=key, code="", key_code=0,
+                text=text if kind == "char" else "")
+    if not until(lambda: TYPED in log(), 10):
+        raise SystemExit("the page did not get the typed text")
+    engine.send({"InteractClose": {"source_id": source}})
+    print("  the page can be clicked and typed into")
+
+
 def check(engine, log):
     engine.command("StartObs")
     kinds = {kind["id"]: kind.get("plugin") for kind in engine.snapshot()["available_source_types"]}
@@ -123,6 +162,8 @@ def check(engine, log):
     if not until(lambda: MARK in log(), 40):
         raise SystemExit("the script of the page did not run")
     print("  a page is shown and its script ran")
+
+    interact(engine, source, log)
 
     engine.command({"OpenDevTools": source})
     if not until(tools_window, 20):

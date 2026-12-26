@@ -18,8 +18,9 @@ use revo_core::transport::EngineStream;
 use revo_core::wire::{FrameReader, FrameWriter, PreviewPixels};
 
 use crate::obs_service::ObsBackendRuntime;
+use crate::runtime::preview::encode_screenshot;
 use crate::runtime::preview::{CapturedPreviewFrame, PendingSceneFrame};
-use crate::sources::browser_interact;
+use crate::sources::{browser_interact, browser_native};
 
 /// Requests parsed but not yet executed.
 const REQUEST_QUEUE: usize = 64;
@@ -185,6 +186,8 @@ fn read_requests(mut stream: Box<dyn EngineStream + Send>, requests: SyncSender<
         }
     }
 }
+
+const PAGE_CLOSED: &str = "the page is not open any more";
 
 fn run_loop(
     writer: &FrameWriter,
@@ -354,6 +357,14 @@ fn apply_request(
         UiToEngine::InteractOpen {
             request_id,
             source_id,
+        } if browser_native::available() => {
+            let opened = browser_native::Page::open(&backend.runtime, &source_id);
+            let opened = opened.map(|page| backend.pages.insert(source_id, page));
+            browser.interact(request_id, move || opened.map(|_| None));
+        }
+        UiToEngine::InteractOpen {
+            request_id,
+            source_id,
         } => match backend.interact_open_job(&source_id) {
             Ok(open) => browser.interact(request_id, move || {
                 open()?;
@@ -362,6 +373,19 @@ fn apply_request(
             }),
             Err(error) => writer.send(&error_to_reply(request_id, error))?,
         },
+        UiToEngine::InteractFrame {
+            request_id,
+            source_id,
+        } if browser_native::available() => {
+            let frame = match backend.pages.get_mut(&source_id) {
+                Some(page) => page.frame(&mut backend.runtime),
+                None => Err(PAGE_CLOSED.into()),
+            };
+            browser.interact(request_id, move || {
+                let frame = frame?;
+                frame.as_ref().map(encode_screenshot).transpose()
+            });
+        }
         UiToEngine::InteractFrame {
             request_id,
             source_id,
@@ -374,6 +398,25 @@ fn apply_request(
                 )
             }))
         }),
+        UiToEngine::InteractMouse {
+            request_id,
+            source_id,
+            kind,
+            x,
+            y,
+            button,
+            buttons,
+            click_count,
+            delta_x,
+            delta_y,
+        } if browser_native::available() => {
+            let sent = backend.pages.get(&source_id).ok_or(PAGE_CLOSED.into());
+            let sent = sent.and_then(|page| {
+                let wheel = (delta_x, delta_y);
+                page.mouse(&kind, (x, y), &button, buttons, click_count, wheel)
+            });
+            browser.interact(request_id, move || sent.map(|()| None));
+        }
         UiToEngine::InteractMouse {
             request_id,
             source_id,
@@ -407,16 +450,35 @@ fn apply_request(
             code,
             key_code,
             text,
-        } => browser.interact(request_id, move || {
-            browser_interact::dispatch_key(&source_id, &kind, &key, &code, key_code, &text)
-                .map(|()| None)
-        }),
+        } => {
+            if browser_native::available() {
+                let sent = backend.pages.get(&source_id).ok_or(PAGE_CLOSED.into());
+                let sent = sent.and_then(|page| page.key(&kind, &key, &text));
+                browser.interact(request_id, move || sent.map(|()| None));
+            } else {
+                browser.interact(request_id, move || {
+                    browser_interact::dispatch_key(&source_id, &kind, &key, &code, key_code, &text)
+                        .map(|()| None)
+                });
+            }
+        }
+        UiToEngine::InteractReapply {
+            request_id,
+            source_id,
+        } if browser_native::available() => {
+            let sent = backend.pages.get(&source_id).ok_or(PAGE_CLOSED.into());
+            let sent = sent.and_then(|page| page.reload());
+            browser.interact(request_id, move || sent.map(|()| None));
+        }
         UiToEngine::InteractReapply {
             request_id,
             source_id,
         } => browser.interact(request_id, move || {
             browser_interact::reapply_code(&source_id).map(|()| None)
         }),
+        UiToEngine::InteractClose { source_id } if browser_native::available() => {
+            backend.pages.remove(&source_id);
+        }
         UiToEngine::InteractClose { source_id } => browser.interact(0, move || {
             // A visible source keeps rendering from the same page.
             if !crate::sources::browser::renders_from_session(&source_id) {

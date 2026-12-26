@@ -178,6 +178,8 @@ pub struct ObsBackendRuntime {
     replay_follows_stream: bool,
     started: Instant,
     disk_checked: Instant,
+    /// Pages of the browser of OBS the user is working in, by source id.
+    pub(crate) pages: HashMap<String, crate::sources::browser_native::Page>,
     /// Levels last pushed, by source id.
     pushed_levels: HashMap<String, StereoLevel>,
     /// Playback last pushed.
@@ -376,6 +378,7 @@ impl ObsBackendRuntime {
             replay_follows_stream: false,
             started: Instant::now(),
             disk_checked: Instant::now(),
+            pages: HashMap::new(),
             pushed_levels: HashMap::new(),
             pushed_media: Vec::new(),
         }
@@ -662,6 +665,7 @@ impl BackendRuntime for ObsBackendRuntime {
 
     fn shutdown(&mut self) -> Result<(), BackendError> {
         self.autosave_now();
+        self.pages.clear();
         let result =
             crate::runtime::init::shutdown_with_platform(&mut self.runtime, &*self.platform);
         if let Err(message) = &result {
@@ -735,6 +739,7 @@ impl ObsBackendRuntime {
             BackendCommand::StopObs => {
                 self.autosave_now();
                 self.select_options = None;
+                self.pages.clear();
                 self.obs_was_stopped |= self.runtime.core_started;
                 crate::runtime::init::shutdown_with_platform(&mut self.runtime, &*self.platform)
             }

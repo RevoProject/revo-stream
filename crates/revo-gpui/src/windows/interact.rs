@@ -97,6 +97,22 @@ pub fn page_point(
     ))
 }
 
+/// Where the page is drawn: as large as fits into the surface, and centered.
+pub fn picture_bounds(
+    (x, y, width, height): (f64, f64, f64, f64),
+    viewport: (u32, u32),
+) -> (f64, f64, f64, f64) {
+    let (page_width, page_height) = (f64::from(viewport.0), f64::from(viewport.1));
+    let scale = (width / page_width).min(height / page_height);
+    let (shown_width, shown_height) = (page_width * scale, page_height * scale);
+    (
+        x + (width - shown_width) / 2.0,
+        y + (height - shown_height) / 2.0,
+        shown_width,
+        shown_height,
+    )
+}
+
 /// CDP button label for a gpui mouse button (the Svelte mapping
 /// `event.button === 1 ? "middle" : event.button === 2 ? "right" : "left"`;
 /// wheel events send `none`).
@@ -414,10 +430,28 @@ pub struct InteractWindow {
     /// every paint by the overlay canvas (the Svelte `img` bounding rect).
     frame_bounds: Arc<Mutex<Option<(f64, f64, f64, f64)>>>,
     move_throttle: MoveThrottle,
+    #[cfg(feature = "obs-backend")]
+    input: Option<std::sync::mpsc::Sender<InteractEvent>>,
     surface_focus: FocusHandle,
     /// Owned session/frame-poll task; dropped (cancelling it) with the view.
     #[cfg_attr(not(feature = "obs-backend"), allow(dead_code))]
     poll_task: Option<Task<()>>,
+}
+
+/// Ends when the window drops the sender.
+#[cfg(feature = "obs-backend")]
+fn send_in_order(backend: AnyBackend, source_id: String) -> std::sync::mpsc::Sender<InteractEvent> {
+    let (sender, events) = std::sync::mpsc::channel::<InteractEvent>();
+    std::thread::spawn(move || {
+        for event in events {
+            if let Some(payload) = event.key_payload(source_id.clone()) {
+                let _ = interact_dispatch_key(&backend, payload);
+            } else if let Some(payload) = event.mouse_payload(source_id.clone()) {
+                let _ = interact_dispatch_mouse(&backend, payload);
+            }
+        }
+    });
+    sender
 }
 
 impl InteractWindow {
@@ -435,6 +469,8 @@ impl InteractWindow {
             theme,
             frame_bounds: Arc::new(Mutex::new(None)),
             move_throttle: MoveThrottle::default(),
+            #[cfg(feature = "obs-backend")]
+            input: None,
             surface_focus: cx.focus_handle(),
             poll_task: None,
             backend,
@@ -528,6 +564,10 @@ impl InteractWindow {
     ) {
         match frame {
             Ok(image) => {
+                if let Some(image) = &image {
+                    let size = image.size(0);
+                    self.viewport = (size.width.0 as u32, size.height.0 as u32);
+                }
                 // An undecodable frame keeps the previous picture.
                 self.frame_image = image.or(self.frame_image.take());
                 self.status = "Receiving browser frames (120ms loop)".into();
@@ -576,46 +616,29 @@ impl InteractWindow {
                 self.status = format!("Key up: {key}");
             }
         }
-        self.dispatch_remote(&event, cx);
+        self.dispatch_remote(&event);
         cx.notify();
     }
 
-    /// Fire-and-forget remote dispatch (the Svelte `.catch(() => undefined)`).
-    fn dispatch_remote(&self, event: &InteractEvent, cx: &mut Context<'_, Self>) {
+    /// Hands the event to the thread that sends them in order: a release that
+    /// overtakes its press is no click.
+    fn dispatch_remote(&mut self, event: &InteractEvent) {
         #[cfg(feature = "obs-backend")]
         if matches!(self.backend, AnyBackend::Obs(_)) {
-            let backend = self.backend.clone();
-            let source_id = self.source_id.clone().unwrap_or_default();
-            match event {
-                InteractEvent::KeyDown { .. } | InteractEvent::KeyUp { .. } => {
-                    let payload = event.key_payload(source_id);
-                    cx.background_executor()
-                        .spawn(async move {
-                            if let Some(payload) = payload {
-                                let _ = interact_dispatch_key(&backend, payload);
-                            }
-                        })
-                        .detach();
-                }
-                _ => {
-                    let payload = event.mouse_payload(source_id);
-                    cx.background_executor()
-                        .spawn(async move {
-                            if let Some(payload) = payload {
-                                let _ = interact_dispatch_mouse(&backend, payload);
-                            }
-                        })
-                        .detach();
-                }
-            }
+            let (backend, source_id) = (&self.backend, self.source_id.as_deref());
+            let input = self.input.get_or_insert_with(|| {
+                send_in_order(backend.clone(), source_id.unwrap_or_default().to_owned())
+            });
+            let _ = input.send(event.clone());
         }
-        let _ = (event, cx);
+        let _ = event;
     }
 
     /// Window-relative pointer position scaled onto the browser viewport
     /// using the last-painted frame bounds (the Svelte `pagePoint`).
     fn page_point_from(&self, position: gpui::Point<gpui::Pixels>) -> Option<(i64, i64)> {
-        let (origin_x, origin_y, width, height) = (*self.frame_bounds.lock().ok()?)?;
+        let surface = (*self.frame_bounds.lock().ok()?)?;
+        let (origin_x, origin_y, width, height) = picture_bounds(surface, self.viewport);
         page_point(
             position.x.to_f64(),
             position.y.to_f64(),
@@ -686,9 +709,6 @@ impl Render for InteractWindow {
                 cx.notify();
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.is_held {
-                    return;
-                }
                 let keystroke = &event.keystroke;
                 let (key, code, key_code, text) = map_keystroke(
                     &keystroke.key,
@@ -703,10 +723,10 @@ impl Render for InteractWindow {
                     keystroke.modifiers.platform,
                     &keystroke.key,
                 );
-                if this.keys_held.contains(&identity) {
-                    return;
+                // Repeats go to the page too, as when Backspace is held.
+                if !this.keys_held.contains(&identity) {
+                    this.keys_held.push(identity);
                 }
-                this.keys_held.push(identity);
                 this.handle_interact_event(
                     InteractEvent::KeyDown {
                         key,
@@ -732,7 +752,12 @@ impl Render for InteractWindow {
                     keystroke.modifiers.platform,
                     &keystroke.key,
                 );
+                let held = this.keys_held.len();
                 this.keys_held.retain(|held| held != &identity);
+                if this.keys_held.len() == held {
+                    // With Shift let go first, "!" is released as "1".
+                    this.keys_held.clear();
+                }
                 this.handle_interact_event(
                     InteractEvent::KeyUp {
                         key,
@@ -816,6 +841,9 @@ impl Render for InteractWindow {
         surface = match &self.frame_image {
             Some(frame) => surface.child(
                 gpui::img(Arc::clone(frame))
+                    // In the flow its own proportions would win over the height.
+                    .absolute()
+                    .inset_0()
                     .size_full()
                     .object_fit(gpui::ObjectFit::Contain),
             ),
@@ -894,6 +922,18 @@ mod tests {
         assert_eq!(point, Some((320, 160)));
 
         assert_eq!(page_point(1.0, 1.0, 0.0, 0.0, 0.0, 0.0, (1280, 720)), None);
+    }
+
+    #[test]
+    fn clicks_hit_the_page_beside_empty_borders() {
+        // A 4:3 page in a wide surface has borders on the left and right.
+        let shown = picture_bounds((0.0, 40.0, 1280.0, 600.0), (800, 600));
+        assert_eq!(shown, (240.0, 40.0, 800.0, 600.0));
+        let (x, y, width, height) = shown;
+        assert_eq!(
+            page_point(240.0, 40.0, x, y, width, height, (800, 600)),
+            Some((0, 0))
+        );
     }
 
     #[test]

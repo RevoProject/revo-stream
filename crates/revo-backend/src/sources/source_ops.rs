@@ -1863,7 +1863,7 @@ pub fn read_interaction_source(
             ));
         }
         if !crate::sources::browser::is_enabled() {
-            return Err("Browser Interaction requires Enable built-in browser in Experimental Future settings".into());
+            return Err("this version of RevoStream comes without the browser of OBS".into());
         }
         let settings = revo_lib::obs::obs_source_get_settings(source);
         let read = |key: &std::ffi::CStr| -> String {

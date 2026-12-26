@@ -262,7 +262,7 @@ fn ensure_session_inner(
     viewport: (u32, u32),
 ) -> Result<(), String> {
     if !super::browser::is_enabled() {
-        return Err("Browser Interaction is disabled in Experimental Future settings".to_string());
+        return Err("this version of RevoStream comes without the browser of OBS".to_string());
     }
     let url = url.trim().to_string();
     let target = super::browser::validate_url(&url)?;
