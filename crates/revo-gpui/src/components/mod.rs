@@ -1,5 +1,6 @@
 pub mod color_picker;
 pub mod context_menu;
+pub mod drag_row;
 pub mod dropdown_picker;
 pub mod editable_text;
 pub mod focus_nav;

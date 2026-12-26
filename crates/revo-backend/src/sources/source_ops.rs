@@ -803,12 +803,7 @@ pub fn reorder_source(
         .ok_or_else(|| "unknown source id".to_string())?;
 
     let item = ordered_items.remove(from_index);
-    let mut index = if to_index > from_index {
-        to_index.saturating_sub(1)
-    } else {
-        to_index
-    };
-    index = std::cmp::min(index, ordered_items.len());
+    let index = to_index.min(ordered_items.len());
     ordered_items.insert(index, item);
 
     unsafe {

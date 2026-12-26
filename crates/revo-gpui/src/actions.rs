@@ -115,6 +115,10 @@ pub enum ComponentEvent {
         id: String,
         direction: MoveDirection,
     },
+    ReorderSource {
+        id: String,
+        to_index: usize,
+    },
     RemoveSource(String),
     EditSource(String),
     /// Header brand click: the workspace asks before opening the official

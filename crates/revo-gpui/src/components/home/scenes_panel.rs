@@ -9,6 +9,7 @@ use gpui::{
 use crate::components::scroll_area::ScrollArea;
 use crate::{
     actions::{ComponentEvent, ContextMenuTarget},
+    components::drag_row::{reorderable, DraggedRow},
     components::editable_text::CaretField,
     theme::RevoTheme,
 };
@@ -67,6 +68,21 @@ impl ScenesPanel {
             scene.active = scene.name == name;
         }
         Some(ComponentEvent::SelectScene(name.to_owned()))
+    }
+
+    /// Puts a scene where the `target` is, which makes room for it.
+    pub fn move_onto(&mut self, name: &str, target: &str) -> Option<ComponentEvent> {
+        let index = |name: &str| self.scenes.iter().position(|scene| scene.name == name);
+        let (from, to) = (index(name)?, index(target)?);
+        if from == to {
+            return None;
+        }
+        let scene = self.scenes.remove(from);
+        self.scenes.insert(to, scene);
+        Some(ComponentEvent::ReorderScene {
+            name: name.to_owned(),
+            to_index: to,
+        })
     }
 
     /// Arms one scene as the studio preview (plan §19.3 "Set preview"); the
@@ -383,136 +399,146 @@ impl Render for ScenesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.retirement.rendered(self.thumbnails.values(), window);
         let mut list = div().flex().flex_col().gap(px(7.)).pb_2();
-        for scene in self.scenes.clone() {
+        for (place, scene) in self.scenes.clone().into_iter().enumerate() {
             let preview = self.studio_mode && self.preview_scene.as_deref() == Some(&scene.name);
             let background = if scene.active {
                 self.theme.surface_active
             } else {
                 self.theme.surface
             };
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("scene-row-{}", scene.name)))
-                    .cursor_pointer()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1p5()
-                    .bg(background)
-                    .border_1()
-                    .border_color(if preview {
-                        self.theme.accent
-                    } else {
-                        self.theme.border
-                    })
-                    .rounded_lg()
-                    .on_click(cx.listener({
-                        let name = scene.name.clone();
-                        move |this, _, _, cx| {
-                            if let Some(event) = this.select(&name) {
-                                cx.emit(event);
-                                cx.notify();
-                            }
+            let row = div()
+                .id(SharedString::from(format!("scene-row-{}", scene.name)))
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .bg(background)
+                .border_1()
+                .border_color(if preview {
+                    self.theme.accent
+                } else {
+                    self.theme.border
+                })
+                .rounded_lg()
+                .on_click(cx.listener({
+                    let name = scene.name.clone();
+                    move |this, _, _, cx| {
+                        if let Some(event) = this.select(&name) {
+                            cx.emit(event);
+                            cx.notify();
                         }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener({
-                            let name = scene.name.clone();
-                            move |this, event: &MouseDownEvent, _, cx| {
-                                let position =
-                                    (f32::from(event.position.x), f32::from(event.position.y));
-                                if let Some(event) = this.open_menu(&name, position) {
-                                    cx.emit(event);
-                                }
-                                cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener({
+                        let name = scene.name.clone();
+                        move |this, event: &MouseDownEvent, _, cx| {
+                            let position =
+                                (f32::from(event.position.x), f32::from(event.position.y));
+                            if let Some(event) = this.open_menu(&name, position) {
+                                cx.emit(event);
                             }
-                        }),
-                    )
-                    .children(match self.thumbnails.get(&scene.name) {
-                        Some(image) => Some(
-                            // Svelte `.scene-thumb`: 72x40 16:9 box, cover fit.
-                            div()
-                                .w(px(72.))
-                                .h(px(40.))
-                                .flex_none()
-                                .overflow_hidden()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(self.theme.border)
-                                .bg(rgb(0x000000))
-                                .child(
-                                    gpui::img(image.clone())
-                                        .size_full()
-                                        .object_fit(gpui::ObjectFit::Cover),
-                                )
-                                .into_any_element(),
-                        ),
-                        None => Some(
-                            // Placeholder keeps the row height stable.
-                            div()
-                                .w(px(72.))
-                                .h(px(40.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(self.theme.border)
-                                .bg(self.theme.surface_elevated)
-                                .child(crate::components::icon::icon(
-                                    if scene.active {
-                                        self.theme.text_strong
-                                    } else {
-                                        self.theme.text_muted
-                                    },
-                                    "layers",
-                                    14.,
-                                ))
-                                .into_any_element(),
-                        ),
-                    })
-                    .when(self.theme.festive && scene.active, |row| {
-                        let hat = crate::festive::hat(true);
-                        row.relative().child(hat.left(px(2.)).top(px(0.)))
-                    })
-                    .child(
-                        // Plan §15.2: state shown as icons — an accent live
-                        // dot for the active scene and a closed padlock for
-                        // locked ones — instead of the "[active]"/"[locked]"
-                        // text suffixes.
-                        div().flex_1().min_w_0().child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(SharedString::from(scene.name.clone())),
-                                )
-                                .when(scene.active, |row| {
-                                    row.child(crate::components::icon::icon(
-                                        self.theme.accent,
-                                        "record",
-                                        10.,
-                                    ))
-                                })
-                                .when(scene.locked, |row| {
-                                    row.child(crate::components::icon::icon(
-                                        self.theme.text_muted,
-                                        "lock",
-                                        11.,
-                                    ))
-                                }),
-                        ),
+                            cx.notify();
+                        }
+                    }),
+                )
+                .children(match self.thumbnails.get(&scene.name) {
+                    Some(image) => Some(
+                        // Svelte `.scene-thumb`: 72x40 16:9 box, cover fit.
+                        div()
+                            .w(px(72.))
+                            .h(px(40.))
+                            .flex_none()
+                            .overflow_hidden()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(self.theme.border)
+                            .bg(rgb(0x000000))
+                            .child(
+                                gpui::img(image.clone())
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            )
+                            .into_any_element(),
                     ),
-            );
+                    None => Some(
+                        // Placeholder keeps the row height stable.
+                        div()
+                            .w(px(72.))
+                            .h(px(40.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(self.theme.border)
+                            .bg(self.theme.surface_elevated)
+                            .child(crate::components::icon::icon(
+                                if scene.active {
+                                    self.theme.text_strong
+                                } else {
+                                    self.theme.text_muted
+                                },
+                                "layers",
+                                14.,
+                            ))
+                            .into_any_element(),
+                    ),
+                })
+                .when(self.theme.festive && scene.active, |row| {
+                    let hat = crate::festive::hat(true);
+                    row.relative().child(hat.left(px(2.)).top(px(0.)))
+                })
+                .child(
+                    // Plan §15.2: state shown as icons — an accent live
+                    // dot for the active scene and a closed padlock for
+                    // locked ones — instead of the "[active]"/"[locked]"
+                    // text suffixes.
+                    div().flex_1().min_w_0().child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(scene.name.clone())),
+                            )
+                            .when(scene.active, |row| {
+                                row.child(crate::components::icon::icon(
+                                    self.theme.accent,
+                                    "record",
+                                    10.,
+                                ))
+                            })
+                            .when(scene.locked, |row| {
+                                row.child(crate::components::icon::icon(
+                                    self.theme.text_muted,
+                                    "lock",
+                                    11.,
+                                ))
+                            }),
+                    ),
+                );
+            let target = scene.name.clone();
+            list = list.child(reorderable(
+                row,
+                DraggedRow::<Self>::new(&scene.name, &scene.name, place, self.theme),
+                false,
+                cx.listener(move |this, dragged: &DraggedRow<Self>, _, cx| {
+                    if let Some(event) = this.move_onto(&dragged.id, &target) {
+                        cx.emit(event);
+                        cx.notify();
+                    }
+                }),
+            ));
         }
         let duration_focus = self
             .studio_duration_focus

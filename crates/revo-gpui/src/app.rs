@@ -533,6 +533,9 @@ impl WorkspaceState {
             ComponentEvent::MoveSource { id, direction } => {
                 BackendCommand::MoveSource { id, direction }
             }
+            ComponentEvent::ReorderSource { id, to_index } => {
+                BackendCommand::ReorderSource { id, to_index }
+            }
             ComponentEvent::RemoveSource(id) => BackendCommand::RemoveSource(id),
             ComponentEvent::OpenContextMenu { target, position } => {
                 self.requested_menu = Some((target, position));
@@ -947,6 +950,7 @@ fn changes_picture(command: &BackendCommand) -> bool {
         BackendCommand::UpdateSource { .. }
             | BackendCommand::SetSourceFilters { .. }
             | BackendCommand::MoveSource { .. }
+            | BackendCommand::ReorderSource { .. }
             | BackendCommand::SetSourceTransform { .. }
     )
 }
@@ -2250,12 +2254,9 @@ impl Workspace {
                 }],
             ),
             ComponentEvent::ReorderScene { name, to_index } => {
-                let current_index = self
-                    .scenes
-                    .read(cx)
-                    .scenes
-                    .iter()
-                    .position(|scene| &scene.name == name)?;
+                // The panel shows the new order already.
+                let scenes = &self.last_snapshot.scenes;
+                let current_index = scenes.iter().position(|scene| scene == name)?;
                 entry(
                     format!("Move scene '{name}'"),
                     vec![BackendCommand::ReorderScene {
@@ -2330,23 +2331,31 @@ impl Workspace {
                 vec![BackendCommand::ToggleSourceLock(id.clone())],
                 vec![BackendCommand::ToggleSourceLock(id.clone())],
             ),
-            ComponentEvent::MoveSource { id, direction } => {
-                let opposite = match direction {
-                    MoveDirection::Up => MoveDirection::Down,
-                    MoveDirection::Down => MoveDirection::Up,
-                    MoveDirection::Top => MoveDirection::Bottom,
-                    MoveDirection::Bottom => MoveDirection::Top,
+            ComponentEvent::MoveSource { id, .. } | ComponentEvent::ReorderSource { id, .. } => {
+                let sources = &self.last_snapshot.source_items;
+                let from = sources.iter().position(|source| source.id == *id)?;
+                let last = sources.len() - 1;
+                let to = match event {
+                    ComponentEvent::ReorderSource { to_index, .. } => *to_index,
+                    ComponentEvent::MoveSource { direction, .. } => match direction {
+                        MoveDirection::Up => (from + 1).min(last),
+                        MoveDirection::Down => from.saturating_sub(1),
+                        MoveDirection::Top => last,
+                        MoveDirection::Bottom => 0,
+                    },
+                    _ => return None,
+                };
+                if from == to {
+                    return None;
+                }
+                let move_to = |to_index| BackendCommand::ReorderSource {
+                    id: id.clone(),
+                    to_index,
                 };
                 entry(
-                    format!("Move source '{id}'"),
-                    vec![BackendCommand::MoveSource {
-                        id: id.clone(),
-                        direction: opposite,
-                    }],
-                    vec![BackendCommand::MoveSource {
-                        id: id.clone(),
-                        direction: *direction,
-                    }],
+                    format!("Move source '{}'", sources[from].name),
+                    vec![move_to(from)],
+                    vec![move_to(to)],
                 )
             }
             _ => None,

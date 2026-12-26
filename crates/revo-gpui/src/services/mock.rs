@@ -344,6 +344,9 @@ impl BackendRuntime for MockBackendRuntime {
                     reorder(&mut self.snapshot.sources, &id, to_index);
                 }
             }
+            BackendCommand::ReorderSource { id, to_index } => {
+                reorder(&mut self.snapshot.sources, &id, to_index);
+            }
             BackendCommand::ControlMedia { id, action } => {
                 let now = self
                     .snapshot()

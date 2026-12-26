@@ -512,12 +512,7 @@ pub fn reorder_scene(
         .position(|n| n == &name)
         .ok_or_else(|| "scene not found".to_string())?;
     let scene_name = runtime.scene_order.remove(from_index);
-    let mut index = if to_index > from_index {
-        to_index.saturating_sub(1)
-    } else {
-        to_index
-    };
-    index = std::cmp::min(index, runtime.scene_order.len());
+    let index = to_index.min(runtime.scene_order.len());
     runtime.scene_order.insert(index, scene_name);
     Ok(())
 }

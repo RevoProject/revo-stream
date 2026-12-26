@@ -82,6 +82,11 @@ pub enum BackendCommand {
         id: String,
         direction: MoveDirection,
     },
+    /// Moves a source to an index of the list, which starts with the lowest one.
+    ReorderSource {
+        id: String,
+        to_index: usize,
+    },
     RemoveSource(String),
     /// Update one source's name and/or settings params (Svelte parity:
     /// `obs_update_source`) — powers the quick actions (Edit text, Change

@@ -55,6 +55,7 @@ fn changes_collection(command: &BackendCommand) -> bool {
             | ToggleSourceVisibility(_)
             | SetSourcesVisible { .. }
             | MoveSource { .. }
+            | ReorderSource { .. }
             | SetSourceFilters { .. }
             | UpdateSource { .. }
             | RemoveSource(_)
@@ -880,6 +881,10 @@ impl ObsBackendRuntime {
                 let direction = move_direction_label(direction);
                 source_ops::move_source(&self.runtime, id.clone(), direction.to_string())
                     .map(|()| format!("source moved: {id} {direction}"))
+            }
+            BackendCommand::ReorderSource { id, to_index } => {
+                source_ops::reorder_source(&self.runtime, id.clone(), to_index)
+                    .map(|()| format!("source moved: {id} -> {to_index}"))
             }
             BackendCommand::SetSourceFilters { id, filters } => {
                 source_ops::set_source_filters(&self.runtime, id.clone(), filters)

@@ -5,6 +5,7 @@ use gpui::{
 
 use crate::{
     actions::{ComponentEvent, ContextMenuTarget, MoveDirection, QuickSourceAction},
+    components::drag_row::{reorderable, DraggedRow},
     theme::RevoTheme,
 };
 
@@ -66,6 +67,32 @@ impl SourcesPanel {
             id: id.to_owned(),
             direction,
         })
+    }
+
+    /// Puts a source where the `target` is, which makes room for it.
+    pub fn move_onto(&mut self, id: &str, target: &str) -> Option<ComponentEvent> {
+        let index = |id: &str| self.sources.iter().position(|source| source.id == id);
+        let (from, to) = (index(id)?, index(target)?);
+        if from == to || self.sources[from].locked {
+            return None;
+        }
+        let source = self.sources.remove(from);
+        self.sources.insert(to, source);
+        Some(ComponentEvent::ReorderSource {
+            id: id.to_owned(),
+            to_index: to,
+        })
+    }
+
+    /// Selects the row a button belongs to, so that it can be followed.
+    fn select_row(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        if self.selected_id.as_deref() == Some(id) {
+            return;
+        }
+        if let Some(event) = self.select(id) {
+            cx.emit(event);
+            cx.notify();
+        }
     }
 
     /// The contextual quick action plus its user-facing label, mirroring the
@@ -210,7 +237,7 @@ pub(crate) fn source_type_icon(source_type: &str, audio_capable: bool) -> &'stat
 impl Render for SourcesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let mut list = div().flex().flex_col().gap_1().pb_2();
-        for source in self.sources.clone().into_iter().rev() {
+        for (place, source) in self.sources.clone().into_iter().rev().enumerate() {
             let selected = self.selected_id.as_deref() == Some(&source.id);
             let id = source.id.clone();
             let visible_id = id.clone();
@@ -314,6 +341,7 @@ impl Render for SourcesPanel {
                         .when(!source.locked, |control| {
                             control.on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
+                                this.select_row(&up_id, cx);
                                 if let Some(event) = this.move_source(&up_id, MoveDirection::Up) {
                                     cx.emit(event);
                                     cx.notify();
@@ -347,6 +375,7 @@ impl Render for SourcesPanel {
                         .when(!source.locked, |control| {
                             control.on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
+                                this.select_row(&down_id, cx);
                                 if let Some(event) = this.move_source(&down_id, MoveDirection::Down)
                                 {
                                     cx.emit(event);
@@ -377,6 +406,7 @@ impl Render for SourcesPanel {
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
+                            this.select_row(&visible_id, cx);
                             if let Some(event) = this.toggle_visibility(&visible_id) {
                                 cx.emit(event);
                                 cx.notify();
@@ -405,6 +435,7 @@ impl Render for SourcesPanel {
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
+                            this.select_row(&lock_id, cx);
                             if let Some(event) = this.toggle_lock(&lock_id) {
                                 cx.emit(event);
                                 cx.notify();
@@ -428,12 +459,25 @@ impl Render for SourcesPanel {
                             "pencil",
                             13.,
                         ))
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
+                            this.select_row(&edit_id, cx);
                             cx.emit(ComponentEvent::EditSource(edit_id.clone()));
                         })),
                 );
-            list = list.child(row);
+            let target = source.id.clone();
+            list = list.child(reorderable(
+                row,
+                DraggedRow::<Self>::new(&source.id, &source.name, place, self.theme),
+                source.locked,
+                cx.listener(move |this, dragged: &DraggedRow<Self>, _, cx| {
+                    this.select_row(&dragged.id, cx);
+                    if let Some(event) = this.move_onto(&dragged.id, &target) {
+                        cx.emit(event);
+                        cx.notify();
+                    }
+                }),
+            ));
         }
         // Svelte header parity: the contextual action (labeled with what it
         // does — Interact / Text Edit / Change color / Select file / Select
@@ -505,6 +549,39 @@ impl Render for SourcesPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_source_takes_the_place_of_the_other() {
+        let source = |id: &str, locked| SourceItem {
+            id: id.into(),
+            name: id.into(),
+            source_type: "image_source".into(),
+            visible: true,
+            audio_capable: false,
+            locked,
+        };
+        let mut panel = SourcesPanel {
+            sources: vec![source("a", false), source("b", false), source("c", true)],
+            selected_id: None,
+            theme: RevoTheme::future(),
+        };
+        let order = |panel: &SourcesPanel| {
+            let ids = panel.sources.iter().map(|source| source.id.clone());
+            ids.collect::<String>()
+        };
+        let moved = |id: &str, to_index| {
+            let id = id.into();
+            Some(ComponentEvent::ReorderSource { id, to_index })
+        };
+        assert_eq!(panel.move_onto("a", "c"), moved("a", 2));
+        assert_eq!(order(&panel), "bca");
+        assert_eq!(panel.move_onto("a", "b"), moved("a", 0));
+        assert_eq!(order(&panel), "abc");
+        // Onto itself, a locked one, and one that is gone.
+        for (id, target) in [("a", "a"), ("c", "a"), ("x", "a")] {
+            assert_eq!(panel.move_onto(id, target), None);
+        }
+    }
 
     #[test]
     fn source_state_and_context_action_are_typed() {
