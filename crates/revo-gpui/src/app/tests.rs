@@ -1097,3 +1097,46 @@ fn scenes_are_duplicated_and_filters_pasted(cx: &mut TestAppContext) {
         assert_eq!(w.state.last_command, Some(paste));
     });
 }
+
+#[gpui::test]
+fn the_virtual_camera_follows_its_tool_and_shortcut(cx: &mut TestAppContext) {
+    let (workspace, cx) = cx.add_window_view(|_, cx| Workspace::new(cx));
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| {
+        w.route_event(ComponentEvent::SetVirtualCamera(true), cx)
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| {
+        assert!(w.last_snapshot.virtual_camera.is_running());
+        assert!(outputs_active(&w.last_snapshot));
+        w.run_shortcut("shortcut_toggle_camera", cx);
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| {
+        assert!(!w.last_snapshot.virtual_camera.is_running());
+        w.run_shortcut("shortcut_screenshot", cx);
+        let picture = BackendCommand::TakeScreenshot { scene: None };
+        assert_eq!(w.state.last_command, Some(picture));
+    });
+}
+
+#[gpui::test]
+fn the_question_before_a_removal_can_be_answered_with_the_mouse(cx: &mut TestAppContext) {
+    let (workspace, cx) = cx.add_window_view(|_, cx| Workspace::new(cx));
+    cx.run_until_parked();
+    let scene = workspace.update(cx, |w, _| w.last_snapshot.scenes[0].clone());
+    workspace.update(cx, |w, cx| {
+        w.route_event(ComponentEvent::RemoveScene(scene), cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let sure = cx.debug_bounds("confirm-modal-sure").expect("a question");
+    cx.simulate_click(sure.center(), gpui::Modifiers::default());
+    workspace.update(cx, |w, _| {
+        let pending = w.state.pending_confirm.as_ref().expect("still asked");
+        assert_eq!(pending.sure, Some(true));
+    });
+    // Beside the card it is taken back.
+    cx.simulate_click(gpui::point(px(5.), px(5.)), gpui::Modifiers::default());
+    workspace.update(cx, |w, _| assert!(w.state.pending_confirm.is_none()));
+}

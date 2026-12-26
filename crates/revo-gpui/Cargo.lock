@@ -4581,6 +4581,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "smol",
+ "windows 0.61.3",
  "winresource",
  "x11rb",
  "zip",

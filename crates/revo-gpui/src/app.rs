@@ -34,10 +34,10 @@ use crate::{
         },
         icon::icon,
         modal::{
-            first_page, AddSceneEvent, AddSceneModal, AddSourceEvent, AddSourceModal, Import, Page,
-            PluginsEvent, PluginsModal, SettingsEvent, SettingsModal, SourcePropertiesEvent,
-            SourcePropertiesModal, TemplatesEvent, TemplatesModal, Then, WelcomeEvent,
-            WelcomeModal, PUSH_TO_TALK,
+            first_page, AddSceneEvent, AddSceneModal, AddSourceEvent, AddSourceModal, Import,
+            Page, PluginsEvent, PluginsModal, SettingsEvent,
+            SettingsModal, SourcePropertiesEvent, SourcePropertiesModal, TemplatesEvent,
+            TemplatesModal, Then, WelcomeEvent, WelcomeModal, PUSH_TO_TALK,
         },
         modal_shell::{
             action_button, modal_card, modal_shell_with_body, ButtonKind, ModalConfig, ModalSize,
@@ -456,6 +456,13 @@ impl WorkspaceState {
                 };
                 return None;
             }
+            ComponentEvent::OpenProjector { target_id, monitor } => {
+                self.requested_window = Some(AuxiliaryWindowKind::Projector {
+                    source_id: target_id,
+                    monitor,
+                });
+                return None;
+            }
             ComponentEvent::OpenDebugConsoleWindow => {
                 self.requested_window = Some(AuxiliaryWindowKind::DebugConsole);
                 self.status = "Debug console window requested".into();
@@ -503,6 +510,9 @@ impl WorkspaceState {
             ComponentEvent::StartReplay => BackendCommand::StartReplay,
             ComponentEvent::StopReplay => BackendCommand::StopReplay,
             ComponentEvent::SaveReplay => BackendCommand::SaveReplay,
+            ComponentEvent::SetVirtualCamera(true) => BackendCommand::StartVirtualCamera,
+            ComponentEvent::SetVirtualCamera(false) => BackendCommand::StopVirtualCamera,
+            ComponentEvent::TakeScreenshot(scene) => BackendCommand::TakeScreenshot { scene },
             ComponentEvent::StartStreaming => BackendCommand::StartStreaming,
             ComponentEvent::StopStreaming => BackendCommand::StopStreaming,
             ComponentEvent::ForcePreviewResolution => BackendCommand::ForcePreviewResolution,
@@ -734,6 +744,8 @@ pub struct AuxWindows {
     pub preview: Option<WindowHandle<PreviewWindow>>,
     pub debug_console: Option<WindowHandle<DebugConsoleWindow>>,
     pub interact: Option<WindowHandle<InteractWindow>>,
+    /// By the monitor each fills.
+    projectors: Vec<(usize, WindowHandle<PreviewWindow>)>,
 }
 
 /// Measured container bounds shared with the per-frame bounds probes
@@ -938,6 +950,47 @@ fn output_status(snapshot: &BackendSnapshot) -> Option<String> {
         .or_else(|| describe("recording", &snapshot.record_state))
 }
 
+/// What the desktop finds the icon of a window by: on Wayland the name of the
+/// desktop entry, on X11 its `StartupWMClass`.
+fn app_id() -> &'static str {
+    #[cfg(target_os = "linux")]
+    if gpui::guess_compositor() == "Wayland" {
+        return crate::services::hotkeys::APP_ID;
+    }
+    "RevoStream"
+}
+
+/// Gives the windows on X11 their icon, which they would otherwise only have
+/// with an installed desktop entry.
+#[cfg(target_os = "linux")]
+fn set_window_icon() {
+    let mut icon = Vec::new();
+    for png in [
+        include_bytes!("../assets/app-icon/32x32.png").as_slice(),
+        include_bytes!("../assets/app-icon/64x64.png"),
+        include_bytes!("../assets/app-icon/128x128.png"),
+    ] {
+        let Ok(image) = image::load_from_memory(png) else {
+            continue;
+        };
+        let image = image.to_rgba8();
+        icon.extend([image.width(), image.height()]);
+        icon.extend(image.pixels().map(|pixel| {
+            let [red, green, blue, alpha] = pixel.0;
+            u32::from_be_bytes([alpha, red, green, blue])
+        }));
+    }
+    let _ = gpui::X11_WINDOW_ICON.set(icon);
+}
+
+/// Whether the video settings are in use.
+fn outputs_active(snapshot: &BackendSnapshot) -> bool {
+    snapshot.recording
+        || snapshot.streaming
+        || snapshot.replay_state.is_running()
+        || snapshot.virtual_camera.is_running()
+}
+
 /// How long a message stays on screen, and one about a problem.
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const TOAST_PROBLEM_TIME: Duration = Duration::from_secs(10);
@@ -985,6 +1038,11 @@ fn output_toasts(before: &BackendSnapshot, after: &BackendSnapshot) -> Vec<Toast
     match change(&before.replay_state, &after.replay_state) {
         Some(true) => toasts.push(toast("Replay buffer started".into(), None)),
         Some(false) => toasts.push(toast("Replay buffer stopped".into(), None)),
+        None => {}
+    }
+    match change(&before.virtual_camera, &after.virtual_camera) {
+        Some(true) => toasts.push(toast("Virtual camera started".into(), None)),
+        Some(false) => toasts.push(toast("Virtual camera stopped".into(), None)),
         None => {}
     }
     toasts
@@ -1084,6 +1142,8 @@ fn is_lifecycle_command(command: &BackendCommand) -> bool {
             | BackendCommand::StartReplay
             | BackendCommand::StopReplay
             | BackendCommand::SaveReplay
+            | BackendCommand::StartVirtualCamera
+            | BackendCommand::StopVirtualCamera
             | BackendCommand::SetMicrophonesMuted(_)
             | BackendCommand::StartStreaming
             | BackendCommand::StopStreaming
@@ -1110,6 +1170,7 @@ impl Workspace {
                 ..TitlebarOptions::default()
             }),
             focus: true,
+            app_id: Some(app_id().into()),
             ..WindowOptions::default()
         }
     }
@@ -1124,6 +1185,49 @@ impl Workspace {
         handle
             .update(app, |_, window, _| window.activate_window())
             .is_ok()
+    }
+
+    /// Fills a monitor with a scene, a source, or what viewers see.
+    fn open_projector(
+        &mut self,
+        source_id: Option<String>,
+        monitor: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let monitors = crate::services::monitors::list(cx);
+        let place = monitors.get(monitor);
+        // A handle whose window was closed fails to update.
+        self.aux_windows
+            .projectors
+            .retain(|(_, handle)| handle.update(cx, |_, _, _| ()).is_ok());
+        let there = |(at, _): &&(usize, WindowHandle<PreviewWindow>)| *at == monitor;
+        if let Some((_, handle)) = self.aux_windows.projectors.iter().find(there) {
+            let _ = handle.update(cx, |projector, window, _| {
+                projector.source_id = source_id;
+                window.activate_window();
+            });
+            return;
+        }
+        let bounds = match place {
+            Some(place) => place.bounds,
+            None => Bounds::centered(None, size(px(1280.), px(720.)), cx),
+        };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Fullscreen(bounds)),
+            display_id: place.and_then(|place| place.display),
+            ..Self::auxiliary_window_options("Projector - RevoStream", px(1280.), px(720.), cx)
+        };
+        let backend = self.backend.clone();
+        let opened = cx.open_window(options, |window, cx| {
+            cx.new(|cx| PreviewWindow::projector(backend, source_id, window, cx))
+        });
+        self.state.status = match opened {
+            Ok(handle) => {
+                self.aux_windows.projectors.push((monitor, handle));
+                "Projector opened. Esc or a double click closes it".into()
+            }
+            Err(error) => format!("The projector did not open: {error}"),
+        };
     }
 
     /// Opens (or focuses) the requested auxiliary window with roots
@@ -1169,6 +1273,9 @@ impl Workspace {
                         self.state.status = "Preview window opened".into();
                     }
                 }
+            }
+            AuxiliaryWindowKind::Projector { source_id, monitor } => {
+                self.open_projector(source_id, monitor, cx)
             }
             AuxiliaryWindowKind::DebugConsole => {
                 let handle = self.aux_windows.debug_console.take();
@@ -1651,6 +1758,7 @@ impl Workspace {
         self.header.update(cx, |header, cx| {
             header.state.recording = snapshot.recording;
             header.state.replay = snapshot.replay_state.is_running();
+            header.state.virtual_camera = snapshot.virtual_camera.is_running();
             header.state.mic_muted = snapshot.mic_muted;
             header.state.streaming = snapshot.streaming;
             header.state.studio_mode = snapshot.studio_mode;
@@ -1694,8 +1802,7 @@ impl Workspace {
         // Keep an open Settings modal on the live catalog (plan §6–8).
         if let Some(modal) = self.settings_modal.clone() {
             modal.update(cx, |modal, cx| {
-                let output_active =
-                    snapshot.recording || snapshot.streaming || snapshot.replay_state.is_running();
+                let output_active = outputs_active(&snapshot);
                 if modal.output_active != output_active {
                     modal.output_active = output_active;
                     cx.notify();
@@ -2161,6 +2268,10 @@ impl Workspace {
             "shortcut_start_replay" => (!header.replay).then_some(ComponentEvent::StartReplay),
             "shortcut_stop_replay" => header.replay.then_some(ComponentEvent::StopReplay),
             "shortcut_save_replay" => header.replay.then_some(ComponentEvent::SaveReplay),
+            "shortcut_screenshot" => Some(ComponentEvent::TakeScreenshot(None)),
+            "shortcut_toggle_camera" => {
+                Some(ComponentEvent::SetVirtualCamera(!header.virtual_camera))
+            }
             "shortcut_toggle_mic" => header
                 .mic_muted
                 .map(|muted| ComponentEvent::SetMicrophonesMuted(!muted)),
@@ -2455,9 +2566,7 @@ impl Workspace {
         match event {
             ComponentEvent::RemoveScene(name) => entry(
                 format!("Remove scene '{name}'"),
-                // The scene re-adds at the end of the list; exact index
-                // restoration needs a backend reorder command on undo.
-                vec![BackendCommand::AddScene(name.clone())],
+                vec![BackendCommand::RestoreScene(name.clone())],
                 vec![BackendCommand::RemoveScene(name.clone())],
             ),
             ComponentEvent::DuplicateScene(from) => {
@@ -2519,10 +2628,13 @@ impl Workspace {
                     .cloned()?;
                 entry(
                     format!("Remove source '{}'", item.name),
-                    vec![BackendCommand::AddSource {
-                        name: item.name.clone(),
-                        source_type: item.source_type.clone(),
-                        params: Default::default(),
+                    vec![match item.source_type == revo_core::models::SCENE_TYPE {
+                        true => BackendCommand::AddSceneAsSource(item.name.clone()),
+                        false => BackendCommand::AddSource {
+                            name: item.name.clone(),
+                            source_type: item.source_type.clone(),
+                            params: Default::default(),
+                        },
                     }],
                     vec![BackendCommand::RemoveSource(id.clone())],
                 )
@@ -2854,6 +2966,8 @@ impl Workspace {
             BackendCommand::OpenDevTools(_) => "The developer tools did not open",
             BackendCommand::StartReplay => "The replay buffer did not start",
             BackendCommand::SaveReplay => "The replay was not saved",
+            BackendCommand::StartVirtualCamera => "The virtual camera did not start",
+            BackendCommand::TakeScreenshot { .. } => "The screenshot was not saved",
             BackendCommand::ImportTheme { .. } => "The theme was not installed",
             BackendCommand::RemoveTheme(_) => "The theme was not removed",
             BackendCommand::ImportTemplate(_) => "The template was not imported",
@@ -3966,8 +4080,10 @@ impl Workspace {
         }
         if let Some((target, position)) = self.state.requested_menu.take() {
             let can_paste_filters = self.state.copied_filters.is_some();
+            let monitors = crate::services::monitors::list(cx);
             self.context_menu.update(cx, |menu, cx| {
                 menu.can_paste_filters = can_paste_filters;
+                menu.monitors = monitors.into_iter().map(|monitor| monitor.label).collect();
                 menu.open_menu(target, position);
                 cx.notify();
             });
@@ -4224,6 +4340,20 @@ impl Workspace {
                     target_id: Some(name),
                 }]
             }
+            (target, ContextMenuAction::Projector(monitor)) => {
+                let target_id = match target {
+                    ContextMenuTarget::Scene { name, .. } => Some(name),
+                    ContextMenuTarget::Source { id, .. } => Some(id),
+                    ContextMenuTarget::Preview => None,
+                };
+                vec![ComponentEvent::OpenProjector { target_id, monitor }]
+            }
+            (ContextMenuTarget::Scene { name, .. }, ContextMenuAction::Screenshot) => {
+                vec![ComponentEvent::TakeScreenshot(Some(name))]
+            }
+            (ContextMenuTarget::Preview, ContextMenuAction::Screenshot) => {
+                vec![ComponentEvent::TakeScreenshot(None)]
+            }
             (ContextMenuTarget::Scene { name, .. }, ContextMenuAction::Duplicate) => {
                 vec![ComponentEvent::DuplicateScene(name)]
             }
@@ -4289,7 +4419,7 @@ impl Workspace {
             .unwrap_or_else(revo_core::settings::default_settings);
         let obs_status = self.obs_status_text();
         let place = self.settings_place;
-        let output_active = self.last_snapshot.recording || self.last_snapshot.streaming;
+        let output_active = outputs_active(&self.last_snapshot);
         let catalog = self.state.select_options.clone();
         let theme = self.theme;
         let entity = cx.new(|cx| {
@@ -4528,8 +4658,11 @@ impl Workspace {
                 };
                 this.add_source(name, command, true, cx);
             }
-            AddSourceEvent::Existing { name } => {
-                let command = BackendCommand::AddExistingSource(name.clone());
+            AddSourceEvent::Existing { name, source_type } => {
+                let command = match source_type == revo_core::models::SCENE_TYPE {
+                    true => BackendCommand::AddSceneAsSource(name.clone()),
+                    false => BackendCommand::AddExistingSource(name.clone()),
+                };
                 this.add_source(name, command, false, cx);
             }
             AddSourceEvent::Cancelled => this.close_add_source_modal(cx),
@@ -4603,7 +4736,10 @@ impl Workspace {
             #[cfg(feature = "obs-backend")]
             while !names.is_empty() {
                 for name in &names {
-                    let id = revo_core::ipc::existing_source_id(name);
+                    let id = match kind == revo_core::models::SCENE_TYPE {
+                        true => name.clone(),
+                        false => revo_core::ipc::existing_source_id(name),
+                    };
                     let image = cx
                         .background_executor()
                         .spawn({
@@ -5420,6 +5556,7 @@ impl Workspace {
                 ComponentEvent::StopRecording => header.state.recording = false,
                 ComponentEvent::StartReplay => header.state.replay = true,
                 ComponentEvent::StopReplay => header.state.replay = false,
+                ComponentEvent::SetVirtualCamera(on) => header.state.virtual_camera = *on,
                 ComponentEvent::StartStreaming => header.state.streaming = true,
                 ComponentEvent::StopStreaming => header.state.streaming = false,
                 ComponentEvent::SetStudioMode(enabled) => header.state.studio_mode = *enabled,
@@ -5432,6 +5569,7 @@ impl Workspace {
     /// The tools as tiles: `columns` beside each other, with a line of
     /// explanation where there is room and as a tooltip otherwise.
     fn tools(&self, cx: &Context<'_, Self>, columns: usize, explained: bool) -> gpui::Div {
+        let camera = self.header.read(cx).state.virtual_camera;
         let tools = [
             (
                 "tool-mixer",
@@ -5463,12 +5601,25 @@ impl Workspace {
                 "Ready-made scene layouts",
                 ComponentEvent::OpenTemplates,
             ),
+            (
+                "camera",
+                "Virtual camera",
+                match camera {
+                    true => "On: click to stop it",
+                    false => "Your scene in Discord or Zoom",
+                },
+                ComponentEvent::SetVirtualCamera(!camera),
+            ),
         ];
         let mut rows = div().flex().flex_col().gap_2().w_full();
         for row in tools.chunks(columns) {
             rows = rows.child(div().flex().gap_2().children(row.iter().map(
                 |(icon, label, about, event)| {
                     self.tool_tile(cx, icon, label, about, event.clone(), explained)
+                        .when(*event == ComponentEvent::SetVirtualCamera(false), |tile| {
+                            tile.bg(self.theme.surface_selected)
+                                .border_color(self.theme.accent_line())
+                        })
                 },
             )));
         }
@@ -5908,7 +6059,7 @@ impl Workspace {
                 .size_full()
                 .gap_2()
                 .child(lists.child(scenes()).child(sources()))
-                .child(self.tools(cx, 5, false).flex_none().pt_2()),
+                .child(self.tools(cx, 6, false).flex_none().pt_2()),
             LayoutMode::Compact => div()
                 .flex()
                 .flex_col()
@@ -5919,7 +6070,7 @@ impl Workspace {
                     PanelKind::Scenes => scenes(),
                     PanelKind::Sources => sources(),
                 }))
-                .child(self.tools(cx, 5, false).flex_none().pt_2()),
+                .child(self.tools(cx, 6, false).flex_none().pt_2()),
         };
         div()
             .flex()
@@ -6661,8 +6812,7 @@ impl Render for Workspace {
             .child(self.lower_panels(cx, mode, band_height, f32::from(viewport.width)));
 
         if let Some((config, lines, footer)) = self.modal_content(cx) {
-            // Backdrop closes on click; the card is a sibling layer above it,
-            // so clicks inside the card never reach the backdrop.
+            // Backdrop closes on click; the card above it keeps its own clicks.
             root = root
                 .child(
                     div()
@@ -6698,13 +6848,16 @@ impl Render for Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(modal_card(
-                            &config,
-                            self.theme,
-                            div().flex().flex_col().gap_2().children(lines),
-                            footer,
-                            None,
-                        )),
+                        .child(
+                            modal_card(
+                                &config,
+                                self.theme,
+                                div().flex().flex_col().gap_2().children(lines),
+                                footer,
+                                None,
+                            )
+                            .occlude(),
+                        ),
                 );
             if config.show_close {
                 root = root.child(
@@ -7003,6 +7156,7 @@ impl Render for Workspace {
                             .children(pending.sure.map(|sure| {
                                 div()
                                     .id("confirm-modal-sure")
+                                    .debug_selector(|| "confirm-modal-sure".into())
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -7066,7 +7220,8 @@ impl Render for Workspace {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(card),
+                                // A press on it must not close it.
+                                .child(card.occlude()),
                         );
                 }
             }
@@ -7175,6 +7330,8 @@ pub fn run_native_app() {
     application.on_open_urls(move |urls| {
         let _ = opened.send(urls.iter().map(|url| instance::from_url(url)).collect());
     });
+    #[cfg(target_os = "linux")]
+    set_window_icon();
     application.run(move |cx: &mut App| {
         register_ui_fonts(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
@@ -7190,7 +7347,7 @@ pub fn run_native_app() {
                         title: Some("RevoStream".into()),
                         ..TitlebarOptions::default()
                     }),
-                    app_id: Some("RevoStream".into()),
+                    app_id: Some(app_id().into()),
                     focus: true,
                     ..WindowOptions::default()
                 },

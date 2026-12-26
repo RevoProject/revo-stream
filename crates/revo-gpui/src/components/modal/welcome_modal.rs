@@ -11,7 +11,7 @@ use crate::theme::{text_px, RevoTheme};
 /// `ui_profile` key: the version whose news were shown last, or `UNFINISHED`.
 pub const SEEN_KEY: &str = "welcome_seen";
 /// The version these news are about.
-const NEWS: &str = "0.6.1";
+const NEWS: &str = "0.6.2";
 /// The setup was begun but not ended.
 const UNFINISHED: &str = "setup";
 
@@ -53,9 +53,9 @@ const CHANGES: [(&str, &str, &str); 6] = [
         "Keeps the last seconds in memory. Save them once something worth keeping has happened.",
     ),
     (
-        "record",
-        "Safer recordings",
-        "MP4 and MOV files survive a crash, and can be split into parts and marked with chapters.",
+        "camera",
+        "Virtual camera",
+        "Shows your scene as a camera in Discord, Zoom, and other programs.",
     ),
     (
         "browser",
@@ -68,14 +68,14 @@ const CHANGES: [(&str, &str, &str); 6] = [
         "Select a web page and press F12 to see its elements, console, and network.",
     ),
     (
-        "sliders",
-        "Shortcuts everywhere",
-        "Shortcuts work outside the window on Wayland too, after the system asks you.",
+        "layers",
+        "Scenes in scenes",
+        "Add a scene as a source, such as one frame with your camera for all of them.",
     ),
     (
-        "layers",
-        "OBS 33",
-        "RevoStream now runs on the current version of OBS.",
+        "monitor",
+        "Projector and screenshots",
+        "Right-click the picture to fill another monitor with it or to save it to a file.",
     ),
 ];
 

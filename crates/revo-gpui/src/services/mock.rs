@@ -238,7 +238,7 @@ impl BackendRuntime for MockBackendRuntime {
                     self.snapshot.selected_scene = self.snapshot.scenes.first().cloned();
                 }
             }
-            BackendCommand::AddScene(name) => {
+            BackendCommand::AddScene(name) | BackendCommand::RestoreScene(name) => {
                 let name = name.trim().to_string();
                 if name.is_empty() {
                     return Err(BackendError::Runtime("scene name required".into()));
@@ -288,7 +288,7 @@ impl BackendRuntime for MockBackendRuntime {
                         audio_capable: false,
                     });
             }
-            BackendCommand::AddExistingSource(name) => {
+            BackendCommand::AddExistingSource(name) | BackendCommand::AddSceneAsSource(name) => {
                 return Err(BackendError::Runtime(format!(
                     "there is no source '{name}'"
                 )));
@@ -313,6 +313,15 @@ impl BackendRuntime for MockBackendRuntime {
             }
             BackendCommand::StopReplay => {
                 self.snapshot.replay_state = revo_core::service::OutputState::Idle
+            }
+            BackendCommand::StartVirtualCamera => {
+                self.snapshot.virtual_camera = revo_core::service::OutputState::Active
+            }
+            BackendCommand::StopVirtualCamera => {
+                self.snapshot.virtual_camera = revo_core::service::OutputState::Idle
+            }
+            BackendCommand::TakeScreenshot { .. } => {
+                return Err(BackendError::Runtime("no pictures in demo mode".into()));
             }
             BackendCommand::SaveReplay => {
                 if !self.snapshot.replay_state.is_running() {

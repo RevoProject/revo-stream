@@ -14,7 +14,7 @@ use gpui::{
     RenderImage, SharedString, Window,
 };
 
-use revo_core::models::{ReusableSourceInfo, SourceTypeItem};
+use revo_core::models::{ReusableSourceInfo, SourceTypeItem, SCENE_TYPE};
 
 use crate::{
     actions::{ComponentEvent, DropdownField},
@@ -42,6 +42,7 @@ pub enum AddSourceEvent {
     },
     Existing {
         name: String,
+        source_type: String,
     },
     Cancelled,
 }
@@ -82,7 +83,7 @@ impl Category {
         let has = |words: &[&str]| words.iter().any(|word| id.contains(word));
         if has(&["browser"]) {
             Self::Web
-        } else if has(&["text", "image", "slideshow", "color"]) {
+        } else if has(&["text", "image", "slideshow", "color"]) || id == SCENE_TYPE {
             Self::Graphics
         } else if has(&[
             "pulse",
@@ -189,6 +190,11 @@ impl AddSourceModal {
         self.kind.as_ref().map(|kind| kind.id.as_str())
     }
 
+    /// Whether a scene is to be shown in this one.
+    fn of_scenes(&self) -> bool {
+        self.kind() == Some(SCENE_TYPE)
+    }
+
     /// What exists of the chosen kind. A late answer about another is dropped.
     pub fn set_existing(&mut self, kind: &str, sources: Vec<ReusableSourceInfo>) -> bool {
         if self.kind() != Some(kind) {
@@ -196,6 +202,9 @@ impl AddSourceModal {
         }
         self.existing_names
             .extend(sources.iter().map(|source| source.name.clone()));
+        if self.of_scenes() {
+            self.reuse = sources.first().map(|scene| scene.name.clone());
+        }
         self.existing = Some(sources);
         true
     }
@@ -283,7 +292,14 @@ impl AddSourceModal {
     fn confirm(&mut self, cx: &mut Context<Self>) {
         let Some(kind) = &self.kind else { return };
         if let Some(name) = &self.reuse {
-            cx.emit(AddSourceEvent::Existing { name: name.clone() });
+            cx.emit(AddSourceEvent::Existing {
+                name: name.clone(),
+                source_type: kind.id.clone(),
+            });
+            return;
+        }
+        // A new scene is made in the list of scenes.
+        if self.of_scenes() {
             return;
         }
         let typed = self.name.trim();
@@ -317,6 +333,7 @@ impl AddSourceModal {
                     self.search = next;
                 }
             }
+            Field::Name if self.of_scenes() => {}
             Field::Name => {
                 if let Some(next) = self.name_caret.keystroke(event, &self.name, cx) {
                     self.name = next;
@@ -684,7 +701,10 @@ impl AddSourceModal {
                     .text_size(crate::theme::text_px(10.))
                     .text_color(theme.text_muted)
                     .truncate()
-                    .child(format!("In {}", source.scenes.join(", "))),
+                    .child(match source.scenes.is_empty() {
+                        true => "In no other scene".to_string(),
+                        false => format!("In {}", source.scenes.join(", ")),
+                    }),
             )
             .into_any_element()
     }
@@ -729,7 +749,7 @@ impl AddSourceModal {
             .flex_1()
             .min_h_0()
             .gap_3()
-            .child(new);
+            .children((!self.of_scenes()).then_some(new));
         match self.existing.clone() {
             Some(existing) if !existing.is_empty() => {
                 let mut cards = div().flex().flex_wrap().gap_2();
@@ -743,7 +763,10 @@ impl AddSourceModal {
                             .flex_col()
                             .flex_none()
                             .text_size(crate::theme::text_px(13.))
-                            .child("Use one you already have")
+                            .child(match self.of_scenes() {
+                                true => "Choose a scene to show in this one",
+                                false => "Use one you already have",
+                            })
                             .child(
                                 div()
                                     .text_size(crate::theme::text_px(11.))
@@ -755,6 +778,14 @@ impl AddSourceModal {
                         ScrollArea::new("add-source-existing", theme, cards)
                             .outer(|area| area.flex_1()),
                     );
+            }
+            Some(_) if self.of_scenes() => {
+                body = body.child(
+                    div()
+                        .text_size(crate::theme::text_px(12.))
+                        .text_color(theme.text_muted)
+                        .child("There is no other scene this one can show. Add a scene first."),
+                );
             }
             Some(_) => {}
             None => {
@@ -799,12 +830,20 @@ impl Render for AddSourceModal {
                     .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
             );
             let label = match self.reuse {
+                _ if self.of_scenes() => "Add scene",
                 Some(_) => "Add existing",
                 None => "Create",
             };
+            let ready = self.reuse.is_some() || !self.of_scenes();
             right = right.child(
-                action_button("add-source-create", label, ButtonKind::Primary, true, theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                action_button(
+                    "add-source-create",
+                    label,
+                    ButtonKind::Primary,
+                    ready,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             );
         }
         let footer = div()
@@ -882,6 +921,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_scene_is_chosen_and_never_created(cx: &mut TestAppContext) {
+        let scene = |name: &str| ReusableSourceInfo {
+            name: name.into(),
+            source_type: SCENE_TYPE.into(),
+            scenes: Vec::new(),
+        };
+        let types = vec![kind(SCENE_TYPE, "Scene", "RevoStream")];
+        let modal = cx.new(|cx| AddSourceModal::new(types, Vec::new(), RevoTheme::future(), cx));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = seen.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&modal, move |_, event: &AddSourceEvent, _| {
+                events.borrow_mut().push(event.clone())
+            })
+        });
+        modal.update(cx, |modal, cx| {
+            modal.choose(SCENE_TYPE, cx);
+            modal.set_existing(SCENE_TYPE, Vec::new());
+            modal.confirm(cx);
+            modal.set_existing(SCENE_TYPE, vec![scene("Camera"), scene("Frame")]);
+            modal.confirm(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            [
+                AddSourceEvent::KindChosen(SCENE_TYPE.into()),
+                AddSourceEvent::Existing {
+                    name: "Camera".into(),
+                    source_type: SCENE_TYPE.into()
+                }
+            ]
+        );
+    }
+
+    #[gpui::test]
     fn the_second_step_creates_or_reuses(cx: &mut TestAppContext) {
         let (modal, cx) = cx.add_window_view(|_, cx| {
             AddSourceModal::new(kinds(), vec!["Image".into()], RevoTheme::future(), cx)
@@ -918,7 +993,8 @@ mod tests {
                     source_type: "image_source".into()
                 },
                 AddSourceEvent::Existing {
-                    name: "Logo".into()
+                    name: "Logo".into(),
+                    source_type: "image_source".into()
                 },
             ]
         );

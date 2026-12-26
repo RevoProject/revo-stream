@@ -32,6 +32,11 @@ pub enum AuxiliaryWindowKind {
     Preview {
         source_id: Option<String>,
     },
+    /// The same picture filling a monitor, by its place in the list.
+    Projector {
+        source_id: Option<String>,
+        monitor: usize,
+    },
     DebugConsole,
     BrowserInteraction,
 }
@@ -68,6 +73,13 @@ pub enum ComponentEvent {
     StartReplay,
     StopReplay,
     SaveReplay,
+    SetVirtualCamera(bool),
+    /// Of a scene, or of what viewers see.
+    TakeScreenshot(Option<String>),
+    OpenProjector {
+        target_id: Option<String>,
+        monitor: usize,
+    },
     StartStreaming,
     StopStreaming,
     ForcePreviewResolution,
@@ -249,6 +261,9 @@ pub enum ContextMenuAction {
     Duplicate,
     CopyFilters,
     PasteFilters,
+    Screenshot,
+    /// On the monitor at this place in the list.
+    Projector(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

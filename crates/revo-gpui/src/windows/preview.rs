@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, Context, IntoElement, Render, RenderImage, SharedString, Task, Window,
+    div, prelude::*, Context, FocusHandle, IntoElement, Render, RenderImage, SharedString, Task,
+    Window,
 };
 
 #[cfg(feature = "obs-backend")]
-use crate::services::capture_preview_frame;
-use crate::services::preview_frame_image;
+use crate::services::{capture_preview_frame, preview_frame_image, unless_shown};
 use crate::services::{AnyBackend, BackendError};
 use crate::theme::RevoTheme;
 use crate::windows::frame::framed;
@@ -60,7 +60,12 @@ pub fn initial_status(backend: &AnyBackend) -> String {
     }
 }
 
+/// Of a projector, which is watched rather than glanced at.
+pub const PROJECTOR_POLL_INTERVAL_MS: u64 = 33;
+
 pub struct PreviewWindow {
+    /// Fills a monitor, with nothing but the picture; the focus is for Esc.
+    projector: Option<FocusHandle>,
     pub source_id: Option<String>,
     /// Of the source, for the title.
     pub name: Option<String>,
@@ -85,6 +90,7 @@ impl PreviewWindow {
     ) -> Self {
         let theme = RevoTheme::future();
         let mut window = Self {
+            projector: None,
             source_id,
             name,
             frame_image: None,
@@ -99,6 +105,19 @@ impl PreviewWindow {
         window
     }
 
+    pub fn projector(
+        backend: AnyBackend,
+        source_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut projector = Self::new(backend, source_id, None, cx);
+        let focus = cx.focus_handle();
+        focus.focus(window);
+        projector.projector = Some(focus);
+        projector
+    }
+
     /// Starts the bounded frame-poll loop only when a libobs backend is
     /// linked; the loop captures on the background executor and lands the
     /// newest frame on the foreground context. Cancels on view drop.
@@ -106,22 +125,28 @@ impl PreviewWindow {
         #[cfg(feature = "obs-backend")]
         if matches!(backend, AnyBackend::Obs(_)) {
             return cx.spawn(async move |window, cx| loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(PREVIEW_POLL_INTERVAL_MS))
-                    .await;
+                let begun = std::time::Instant::now();
                 // Another source may have been chosen meanwhile.
                 let wanted = window.read_with(cx, |window, _| {
-                    (window.source_id.clone(), window.frame_size)
+                    let shown = window.frame_image.clone();
+                    (
+                        window.source_id.clone(),
+                        window.frame_size,
+                        window.projector.is_some(),
+                        shown,
+                    )
                 });
-                let Ok((source_id, size)) = wanted else {
+                let Ok((source_id, size, projector, shown)) = wanted else {
                     return;
                 };
                 let backend = backend.clone();
                 let captured = cx
                     .background_executor()
-                    .spawn(
-                        async move { capture_preview_frame(&backend, source_id.as_deref(), size) },
-                    )
+                    .spawn(async move {
+                        let frame = capture_preview_frame(&backend, source_id.as_deref(), size)?;
+                        Ok(preview_frame_image(frame)
+                            .and_then(|image| unless_shown(image, shown.as_ref())))
+                    })
                     .await;
                 let alive = window
                     .update(cx, |window, cx| window.apply_capture(captured, cx))
@@ -129,6 +154,15 @@ impl PreviewWindow {
                 if !alive {
                     return;
                 }
+                // The time the picture took is part of the pace.
+                let pace = Duration::from_millis(match projector {
+                    true => PROJECTOR_POLL_INTERVAL_MS,
+                    false => PREVIEW_POLL_INTERVAL_MS,
+                });
+                let rest = pace.saturating_sub(begun.elapsed());
+                cx.background_executor()
+                    .timer(rest.max(Duration::from_millis(2)))
+                    .await;
             });
         }
         #[cfg(feature = "obs-backend")]
@@ -147,13 +181,14 @@ impl PreviewWindow {
     /// shows the error underneath).
     pub fn apply_capture(
         &mut self,
-        captured: Result<revo_core::ipc::PreviewFrame, BackendError>,
+        captured: Result<Option<Arc<RenderImage>>, BackendError>,
         cx: &mut Context<'_, Self>,
     ) {
         match captured {
-            Ok(frame) => {
-                // Keep the last good frame when one cannot be converted.
-                self.frame_image = preview_frame_image(frame).or(self.frame_image.take());
+            // The picture on screen is still the right one.
+            Ok(None) if self.frame_state == PreviewFrameState::Ready => return,
+            Ok(image) => {
+                self.frame_image = image.or(self.frame_image.take());
                 self.frame_state = advance_frame_state(Ok(()));
                 self.status = "Live preview".into();
             }
@@ -184,6 +219,40 @@ impl Render for PreviewWindow {
         );
         let theme = self.theme;
         let status_text = status_line(&self.status, &self.frame_state);
+        if let Some(focus) = &self.projector {
+            let failed = match &self.frame_state {
+                PreviewFrameState::Failed(error) => Some(error.clone()),
+                _ => None,
+            };
+            return div()
+                .id("projector")
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .bg(gpui::black())
+                .text_color(gpui::white())
+                .cursor(gpui::CursorStyle::None)
+                .track_focus(focus)
+                .on_key_down(|event: &gpui::KeyDownEvent, window, _| {
+                    if event.keystroke.key == "escape" {
+                        window.remove_window();
+                    }
+                })
+                .on_click(|event, window, _| {
+                    if event.click_count() == 2 {
+                        window.remove_window();
+                    }
+                })
+                .children(failed)
+                .children(self.frame_image.as_ref().map(|frame| {
+                    gpui::img(Arc::clone(frame))
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain)
+                }))
+                .into_any_element();
+        }
 
         let mut root = div()
             .flex()
@@ -233,6 +302,7 @@ impl Render for PreviewWindow {
             cx,
             |window, _| window.remove_window(),
         )
+        .into_any_element()
     }
 }
 

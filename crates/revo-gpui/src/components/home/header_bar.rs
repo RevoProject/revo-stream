@@ -15,6 +15,8 @@ pub struct HeaderBarState {
     pub streaming: bool,
     /// The replay buffer is running.
     pub replay: bool,
+    /// Shown as a tool, not in the header itself.
+    pub virtual_camera: bool,
     /// Whether the microphones are muted; `None` without one.
     pub mic_muted: Option<bool>,
     pub busy: bool,

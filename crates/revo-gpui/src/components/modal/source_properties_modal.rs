@@ -1851,6 +1851,15 @@ impl SourcePropertiesModal {
             );
             return rows;
         }
+        if self.source_type == revo_core::models::SCENE_TYPE {
+            let hint = "To change what this scene shows, choose it in the list of scenes.";
+            return rows.child(
+                div()
+                    .text_color(self.theme.text_muted)
+                    .text_size(crate::theme::text_px(12.))
+                    .child(hint),
+            );
+        }
         for index in 0..self.params.len() {
             let (spec, mut draft) = self.params[index].clone();
             if !spec.visible {

@@ -27,6 +27,10 @@ pub struct GlobalHotkeys {
     sees_our_windows: bool,
 }
 
+/// Name of the desktop entry.
+#[cfg(target_os = "linux")]
+pub const APP_ID: &str = "com.revoproject.stream";
+
 /// Tells the portal which application this is; it wants to know before anything
 /// else is asked of it. Without a name, some desktops refuse shortcuts.
 pub fn introduce() {
@@ -138,14 +142,13 @@ mod portal {
     use std::time::Duration;
 
     /// Name of the desktop entry the packages install.
-    const APP_ID: &str = "com.klubuntuprojects.revo";
 
     pub fn on_wayland() -> bool {
         std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
     }
 
     pub fn introduce() {
-        let Ok(id) = ashpd::AppID::try_from(APP_ID) else {
+        let Ok(id) = ashpd::AppID::try_from(super::APP_ID) else {
             return;
         };
         // Older portals have no such call, and a missing one must not hold up

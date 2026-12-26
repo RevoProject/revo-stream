@@ -4,6 +4,7 @@ pub mod mock;
 pub mod engine;
 pub mod hotkeys;
 pub mod instance;
+pub mod monitors;
 #[cfg(feature = "obs-backend")]
 pub mod obs;
 pub mod tray;

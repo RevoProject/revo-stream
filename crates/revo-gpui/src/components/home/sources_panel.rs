@@ -129,6 +129,10 @@ impl SourcesPanel {
     pub fn quick_action_for(&self, id: &str) -> Option<QuickSourceAction> {
         let source = self.sources.iter().find(|source| source.id == id)?;
         let kind = source.source_type.to_ascii_lowercase();
+        // It is changed where it is a scene.
+        if kind == revo_core::models::SCENE_TYPE {
+            return None;
+        }
         Some(if kind == "browser_source" {
             QuickSourceAction::Interact
         } else if kind.contains("text") {
@@ -192,7 +196,9 @@ fn is_video_like_source_type(source_type: &str) -> bool {
 /// Svelte `sourceTypeIconPath` mapping (check order matters).
 pub(crate) fn source_type_icon(source_type: &str, audio_capable: bool) -> &'static str {
     let kind = source_type.to_ascii_lowercase();
-    if kind.contains("browser") {
+    if kind == revo_core::models::SCENE_TYPE {
+        "layers"
+    } else if kind.contains("browser") {
         "browser"
     } else if kind.contains("image") || kind.contains("slideshow") {
         "image"

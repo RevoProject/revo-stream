@@ -67,6 +67,7 @@ pub fn entries(target: &ContextMenuTarget) -> Vec<MenuEntry> {
                     label: "Transform".into(),
                     children: move_children(),
                 },
+                MenuEntry::Action(ContextMenuAction::Screenshot, "Save screenshot".into()),
                 MenuEntry::Action(ContextMenuAction::Duplicate, "Duplicate scene".into()),
                 MenuEntry::Action(ContextMenuAction::Remove, "Remove scene".into()),
             ]
@@ -103,6 +104,7 @@ pub fn entries(target: &ContextMenuTarget) -> Vec<MenuEntry> {
             entries
         }
         ContextMenuTarget::Preview => vec![
+            MenuEntry::Action(ContextMenuAction::Screenshot, "Save screenshot".into()),
             MenuEntry::Action(
                 ContextMenuAction::ForcePreviewResolution,
                 "Force preview resolution".into(),
@@ -113,6 +115,32 @@ pub fn entries(target: &ContextMenuTarget) -> Vec<MenuEntry> {
             ),
         ],
     }
+}
+
+/// The menu with what depends on the monitors: a choice where there are several.
+fn with_projector(mut entries: Vec<MenuEntry>, monitors: &[String]) -> Vec<MenuEntry> {
+    let label = "Fullscreen projector".to_string();
+    let projector = match monitors.len() {
+        0 | 1 => MenuEntry::Action(ContextMenuAction::Projector(0), label),
+        _ => MenuEntry::Submenu {
+            label,
+            children: monitors
+                .iter()
+                .enumerate()
+                .map(|(index, name)| (ContextMenuAction::Projector(index), name.clone()))
+                .collect(),
+        },
+    };
+    let at = |wanted| {
+        entries
+            .iter()
+            .position(|entry| matches!(entry, MenuEntry::Action(action, _) if *action == wanted))
+    };
+    let place = at(ContextMenuAction::PreviewInWindow)
+        .map(|index| index + 1)
+        .or_else(|| at(ContextMenuAction::Screenshot));
+    entries.insert(place.unwrap_or(0), projector);
+    entries
 }
 
 /// Icon of one action; those that switch something show what they do.
@@ -145,6 +173,8 @@ fn action_icon(action: ContextMenuAction, target: &ContextMenuTarget) -> &'stati
         ContextMenuAction::PreviewInWindow => "monitor",
         ContextMenuAction::Duplicate | ContextMenuAction::CopyFilters => "copy",
         ContextMenuAction::PasteFilters => "sliders",
+        ContextMenuAction::Screenshot => "image",
+        ContextMenuAction::Projector(_) => "expand",
     }
 }
 
@@ -180,9 +210,11 @@ pub struct WorkspaceContextMenu {
     pub submenu_index: usize,
     /// Whether filters were copied.
     pub can_paste_filters: bool,
-    /// Painted bounds of the menu and of its submenu row, for the flyout.
+    /// Painted bounds of the menu and of its submenu rows, for the flyout.
     pub(crate) menu_bounds: popup::Probe,
-    pub(crate) submenu_bounds: popup::Probe,
+    pub(crate) submenu_bounds: [popup::Probe; 2],
+    /// Names of the monitors a projector can fill.
+    pub monitors: Vec<String>,
     pub theme: RevoTheme,
 }
 
@@ -197,7 +229,8 @@ impl Default for WorkspaceContextMenu {
             submenu_index: 0,
             can_paste_filters: false,
             menu_bounds: popup::Probe::default(),
-            submenu_bounds: popup::Probe::default(),
+            submenu_bounds: Default::default(),
+            monitors: Vec::new(),
             theme: RevoTheme::future(),
         }
     }
@@ -254,7 +287,7 @@ impl Render for WorkspaceContextMenu {
         if !self.open {
             return div();
         }
-        let mut rows = entries(&target);
+        let mut rows = with_projector(entries(&target), &self.monitors);
         rows.retain(|row| {
             self.can_paste_filters
                 || !matches!(row, MenuEntry::Action(ContextMenuAction::PasteFilters, _))
@@ -303,6 +336,9 @@ impl Render for WorkspaceContextMenu {
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
             );
 
+        // The submenus so far, and what is in the open one.
+        let mut submenus = 0;
+        let mut open = None;
         for (index, entry) in rows.into_iter().enumerate() {
             match entry {
                 MenuEntry::Action(action, label) => {
@@ -336,7 +372,16 @@ impl Render for WorkspaceContextMenu {
                             })),
                     );
                 }
-                MenuEntry::Submenu { label, .. } => {
+                MenuEntry::Submenu { label, children } => {
+                    let bounds = &self.submenu_bounds[submenus.min(1)];
+                    submenus += 1;
+                    let kind = match children.first() {
+                        Some((ContextMenuAction::Projector(_), _)) => "expand",
+                        _ => "move",
+                    };
+                    if self.submenu_open && self.submenu_index == index {
+                        open = Some((bounds.clone(), children));
+                    }
                     menu = menu.child(
                         row_base(format!("context-menu-row-{index}"))
                             .bg(if self.selected_index == Some(index) {
@@ -346,11 +391,11 @@ impl Render for WorkspaceContextMenu {
                             })
                             .text_color(self.theme.text)
                             .text_size(crate::theme::text_px(11.2))
-                            .child(icon("move"))
+                            .child(icon(kind))
                             .child(div().flex_1().child(label))
                             .child(icon("chevron-right"))
                             .relative()
-                            .child(popup::probe(&self.submenu_bounds))
+                            .child(popup::probe(bounds))
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                 if *hovered {
                                     // Hover opens the cascading flyout next
@@ -375,9 +420,8 @@ impl Render for WorkspaceContextMenu {
         }
 
         // The cascading flyout: a second panel beside the parent menu.
-        let parent = self.menu_bounds.get().zip(self.submenu_bounds.get());
-        let flyout = if let Some((parent, row)) = parent.filter(|_| self.submenu_open) {
-            let children = move_children();
+        let open = open.and_then(|(bounds, children)| Some((bounds.get()?, children)));
+        let flyout = if let Some((parent, (row, children))) = self.menu_bounds.get().zip(open) {
             let mut flyout = div()
                 .id("context-menu-flyout")
                 .debug_selector(|| "context-menu-flyout".into())
@@ -419,7 +463,7 @@ impl Render for WorkspaceContextMenu {
                         .text_size(crate::theme::text_px(11.2))
                         .gap_2()
                         .child(icon(action_icon(action, &target)))
-                        .child(child_label)
+                        .child(div().min_w_0().truncate().child(child_label))
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             if *hovered && this.selected_index != Some(1000 + child_index) {
                                 this.selected_index = Some(1000 + child_index);
@@ -528,6 +572,7 @@ mod tests {
                 ContextMenuAction::SetPreview,
                 ContextMenuAction::SetProgram,
                 ContextMenuAction::ToggleLock,
+                ContextMenuAction::Screenshot,
                 ContextMenuAction::Duplicate,
                 ContextMenuAction::Remove,
             ]
@@ -544,6 +589,30 @@ mod tests {
                 ContextMenuAction::Move(MoveDirection::Bottom),
             ]
         );
+    }
+
+    #[test]
+    fn a_projector_asks_for_the_monitor_only_when_there_are_several() {
+        let menu = |monitors: &[&str]| {
+            let monitors: Vec<String> = monitors.iter().map(|name| name.to_string()).collect();
+            with_projector(entries(&source_target(true, false)), &monitors)
+        };
+        let is_single = |entry: &MenuEntry| {
+            matches!(entry, MenuEntry::Action(ContextMenuAction::Projector(0), _))
+        };
+        // Right after the preview in a window.
+        assert!(is_single(&menu(&[])[2]));
+        assert!(is_single(&menu(&["DP-1"])[2]));
+        match &menu(&["DP-1", "HDMI-1"])[2] {
+            MenuEntry::Submenu { children, .. } => assert_eq!(
+                children[1],
+                (ContextMenuAction::Projector(1), "HDMI-1".to_string())
+            ),
+            _ => panic!("no choice of monitors"),
+        }
+        assert!(is_single(
+            &with_projector(entries(&ContextMenuTarget::Preview), &[])[0]
+        ));
     }
 
     #[test]
@@ -579,6 +648,7 @@ mod tests {
         assert_eq!(
             actions,
             vec![
+                ContextMenuAction::Screenshot,
                 ContextMenuAction::ForcePreviewResolution,
                 ContextMenuAction::ToggleStudioMode,
             ]
@@ -606,6 +676,8 @@ mod tests {
                 cx.run_until_parked();
                 menu.update(cx, |menu, cx| {
                     menu.submenu_open = true;
+                    // "Transform", with the projector before it.
+                    menu.submenu_index = 5;
                     cx.notify();
                 });
                 cx.run_until_parked();
