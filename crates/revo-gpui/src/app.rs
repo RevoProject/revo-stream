@@ -79,6 +79,8 @@ const BAND_HEIGHT: f32 = 240.;
 const TOOLS_WIDTH: (f32, f32) = (320., 400.);
 /// Space at the sides of the preview, and below it.
 const PREVIEW_PAD: (f32, f32) = (24., 4.);
+/// Keeps the preview clear of the header.
+const PREVIEW_TOP: f32 = 16.;
 
 impl LayoutMode {
     pub fn for_width(width: f32) -> Self {
@@ -98,8 +100,8 @@ impl LayoutMode {
         lists
             + match self {
                 Self::Wide => 0.,
-                Self::Medium => 44.,
-                Self::Compact => 84.,
+                Self::Medium => 48.,
+                Self::Compact => 88.,
             }
     }
 }
@@ -5295,6 +5297,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .px(px(PREVIEW_PAD.0))
+            .pt(px(PREVIEW_TOP))
             .pb(px(PREVIEW_PAD.1))
             .on_mouse_down(
                 MouseButton::Right,
@@ -5374,7 +5377,7 @@ impl Workspace {
             } else {
                 0.
             };
-            let reserve = (PREVIEW_PAD.0 * 2., PREVIEW_PAD.1 + bar_height);
+            let reserve = (PREVIEW_PAD.0 * 2., PREVIEW_TOP + PREVIEW_PAD.1 + bar_height);
             let preview_scene = self.scenes.read(cx).preview_scene.clone();
             if studio {
                 // OBS-style studio split: the preview scene beside the live
@@ -5467,7 +5470,7 @@ impl Workspace {
 
     /// Scenes, sources, and tools. Every list scrolls by itself, so that nothing
     /// has to be looked for: side by side in a wide window, with the tools as a
-    /// row above the lists in a smaller one, and with tabs in a narrow one.
+    /// row below the lists in a smaller one, and with tabs in a narrow one.
     fn lower_panels(
         &self,
         cx: &mut Context<'_, Self>,
@@ -5510,19 +5513,19 @@ impl Workspace {
                 .flex_col()
                 .size_full()
                 .gap_2()
-                .child(self.tools(cx, 5, false).flex_none())
-                .child(lists.child(scenes()).child(sources())),
+                .child(lists.child(scenes()).child(sources()))
+                .child(self.tools(cx, 5, false).flex_none()),
             LayoutMode::Compact => div()
                 .flex()
                 .flex_col()
                 .size_full()
                 .gap_2()
-                .child(self.tools(cx, 5, false).flex_none())
                 .child(self.panel_tabs(cx))
                 .child(lists.child(match self.narrow_panel {
                     PanelKind::Scenes => scenes(),
                     PanelKind::Sources => sources(),
-                })),
+                }))
+                .child(self.tools(cx, 5, false).flex_none()),
         };
         div()
             .flex()
@@ -5535,7 +5538,8 @@ impl Workspace {
             .border_color(self.theme.border)
             .rounded_lg()
             .px_4()
-            .py_3()
+            .pt_4()
+            .pb_3()
             .mx_6()
             .mb_4()
             .overflow_hidden()
