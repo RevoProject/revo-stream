@@ -512,7 +512,7 @@ impl SettingsDraft {
 
     /// Flips a `ui_profile`-backed boolean ("true"/"false").
     pub fn toggle_profile(&mut self, key: &str) {
-        let next = !self.profile_value(key).eq_ignore_ascii_case("true");
+        let next = !revo_core::settings::ui_profile_flag(&self.settings, key);
         self.set_profile_value(key, next.to_string());
     }
 

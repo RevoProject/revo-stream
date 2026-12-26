@@ -146,6 +146,8 @@ pub struct PendingConfirm {
     /// recorded on Accept so undo/redo keeps working behind the dialog
     /// (plan §15.4).
     pub history: Option<crate::history::HistoryEntry>,
+    /// Whether the box that has to be checked first is; `None` without one.
+    pub sure: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -349,10 +351,9 @@ impl WorkspaceState {
                 }
                 (
                     BackendCommand::RemoveScene(name.clone()),
-                    "Delete scene?",
-                    format!("Delete scene \"{name}\"? The change stays undoable from History.")
-                        .into(),
-                    "Delete scene",
+                    "Remove scene?",
+                    format!("\"{name}\" will be removed. You can undo this.").into(),
+                    "Remove scene",
                 )
             }
             ComponentEvent::RemoveSource(id) => {
@@ -361,10 +362,9 @@ impl WorkspaceState {
                 }
                 (
                     BackendCommand::RemoveSource(id.clone()),
-                    "Delete source?",
-                    format!("Delete source \"{id}\"? The change stays undoable from History.")
-                        .into(),
-                    "Delete source",
+                    "Remove source?",
+                    format!("\"{id}\" will be removed. You can undo this.").into(),
+                    "Remove source",
                 )
             }
             _ => return None,
@@ -377,6 +377,11 @@ impl WorkspaceState {
             accept_label: accept_label.into(),
             cancel_label: None,
             history: None,
+            sure: matches!(
+                event,
+                ComponentEvent::RemoveScene(_) | ComponentEvent::RemoveSource(_)
+            )
+            .then_some(false),
         })
     }
 
@@ -400,6 +405,7 @@ impl WorkspaceState {
                     accept_label: "Yes".into(),
                     cancel_label: Some("No".into()),
                     history: None,
+                    sure: None,
                 });
                 self.active_modal = ActiveModal::Confirm;
                 return None;
@@ -1868,6 +1874,10 @@ impl Workspace {
                 }
                 ("enter", ActiveModal::Confirm) => {
                     self.accept_pending_confirm(cx);
+                    true
+                }
+                ("space", ActiveModal::Confirm) => {
+                    self.toggle_sure(cx);
                     true
                 }
                 ("f12", ActiveModal::None) => {
@@ -3463,6 +3473,13 @@ impl Workspace {
             // History must be computed from the pre-dispatch snapshot, like
             // the ungated path does further below.
             pending.history = self.history_entry_for(&event, cx);
+            if let ComponentEvent::RemoveSource(id) = &event {
+                let mut sources = self.last_snapshot.source_items.iter();
+                if let Some(source) = sources.find(|source| source.id == *id) {
+                    pending.message =
+                        format!("\"{}\" will be removed. You can undo this.", source.name).into();
+                }
+            }
             self.state.pending_confirm = Some(pending);
             self.state.active_modal = ActiveModal::Confirm;
             cx.notify();
@@ -5011,8 +5028,17 @@ impl Workspace {
         };
     }
 
+    fn toggle_sure(&mut self, cx: &mut Context<'_, Self>) {
+        let pending = self.state.pending_confirm.as_mut();
+        if let Some(sure) = pending.and_then(|pending| pending.sure.as_mut()) {
+            *sure = !*sure;
+            cx.notify();
+        }
+    }
+
     fn accept_pending_confirm(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(pending) = self.state.pending_confirm.take() else {
+        let pending = &mut self.state.pending_confirm;
+        let Some(pending) = pending.take_if(|pending| pending.sure != Some(false)) else {
             return;
         };
         self.state.close_modal();
@@ -6567,13 +6593,24 @@ impl Render for Workspace {
                         .child(
                             div()
                                 .id("confirm-modal-accept")
-                                .cursor_pointer()
                                 .px_3()
                                 .py_2()
                                 .rounded_md()
-                                .bg(theme.accent)
-                                .text_color(theme.on_accent)
-                                .hover(|style| style.bg(theme.accent_hover))
+                                .map(|button| match pending.sure {
+                                    // Nothing happens before the box is checked.
+                                    Some(false) => button
+                                        .bg(theme.surface_active)
+                                        .text_color(theme.text_disabled),
+                                    Some(true) => button
+                                        .cursor_pointer()
+                                        .bg(theme.danger)
+                                        .text_color(theme.text_on(theme.danger)),
+                                    None => button
+                                        .cursor_pointer()
+                                        .bg(theme.accent)
+                                        .text_color(theme.on_accent)
+                                        .hover(|style| style.bg(theme.accent_hover)),
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.accept_pending_confirm(cx);
                                 }))
@@ -6593,10 +6630,44 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(pending.message.clone()),
+                            .child(pending.message.clone())
+                            .children(pending.sure.map(|sure| {
+                                div()
+                                    .id("confirm-modal-sure")
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .py_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(18.))
+                                            .rounded_sm()
+                                            .border_1()
+                                            .border_color(theme.danger)
+                                            .when(sure, |check| {
+                                                check.bg(theme.danger).child(
+                                                    crate::components::icon::icon(
+                                                        theme.text_on(theme.danger),
+                                                        "check",
+                                                        12.,
+                                                    ),
+                                                )
+                                            }),
+                                    )
+                                    .child("Yes, I want to remove it")
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sure(cx)))
+                            })),
                         Some(footer),
                         None,
-                    );
+                    )
+                    .when(pending.sure.is_some(), |card| {
+                        card.border_2().border_color(theme.danger)
+                    });
                     root = root
                         .child(
                             div()

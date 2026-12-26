@@ -683,7 +683,7 @@ impl SettingsModal {
         key: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let enabled = self.draft.profile_value(key).eq_ignore_ascii_case("true");
+        let enabled = revo_core::settings::ui_profile_flag(self.draft.settings(), key);
         self.toggle_row(
             label,
             enabled,

@@ -108,6 +108,9 @@ pub fn default_settings() -> AppSettings {
     }
 }
 
+/// Flags of `ui_profile` that count as on until they are switched off.
+const ON_BY_DEFAULT: [&str; 1] = ["confirm_delete"];
+
 /// Reads one boolean `ui_profile` flag. Missing, non-boolean, and non-object
 /// profiles read as `false`; string values accept `"true"` case-insensitively.
 pub fn ui_profile_flag(settings: &AppSettings, key: &str) -> bool {
@@ -122,7 +125,7 @@ pub fn ui_profile_flag(settings: &AppSettings, key: &str) -> bool {
                 .map(|text| text.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
         })
-        .unwrap_or(false)
+        .unwrap_or(ON_BY_DEFAULT.contains(&key))
 }
 
 /// Writes one boolean `ui_profile` flag, preserving every other key. A missing

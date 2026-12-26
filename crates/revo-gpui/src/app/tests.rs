@@ -628,15 +628,12 @@ fn confirm_toggles_gate_lifecycle_requests() {
     assert!(state
         .confirm_request(&ComponentEvent::OpenSettings)
         .is_none());
-    // Deletes stay ungated until confirm_delete is on (plan §15.4).
+    // Removing asks unless that is switched off.
+    state.settings.as_mut().unwrap().ui_profile = Some(json!({ "confirm_delete": "false" }));
     assert!(state
         .confirm_request(&ComponentEvent::RemoveScene("A".into()))
         .is_none());
-    state.settings.as_mut().unwrap().ui_profile = Some(json!({
-        "confirm_start_stream": "true",
-        "confirm_stop_record": true,
-        "confirm_delete": "true",
-    }));
+    state.settings.as_mut().unwrap().ui_profile = None;
     let delete = state
         .confirm_request(&ComponentEvent::RemoveScene("Studio".into()))
         .expect("delete gated");
@@ -684,7 +681,13 @@ fn undo_restores_removed_scene_in_scenes_panel(cx: &mut TestAppContext) {
     let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(cx));
     cx.run_until_parked();
     workspace.update(cx, |w, cx| {
-        w.route_event(ComponentEvent::RemoveScene("Main Camera".into()), cx)
+        w.route_event(ComponentEvent::RemoveScene("Main Camera".into()), cx);
+        // Without the checked box nothing is removed.
+        w.accept_pending_confirm(cx);
+        assert_eq!(w.state.active_modal, ActiveModal::Confirm);
+        w.toggle_sure(cx);
+        w.accept_pending_confirm(cx);
+        assert_eq!(w.state.active_modal, ActiveModal::None);
     });
     cx.run_until_parked();
     workspace.update(cx, |w, cx| {
