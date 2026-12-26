@@ -11,7 +11,7 @@ use crate::theme::{text_px, RevoTheme};
 /// `ui_profile` key: the version whose news were shown last, or `UNFINISHED`.
 pub const SEEN_KEY: &str = "welcome_seen";
 /// The version these news are about.
-const NEWS: &str = "0.6.0";
+const NEWS: &str = "0.6.1";
 /// The setup was begun but not ended.
 const UNFINISHED: &str = "setup";
 
