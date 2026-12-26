@@ -106,17 +106,24 @@ Gałąź `feature/0.6.2`. Gotowe:
 - **Pytanie przed usunięciem** działa też z myszą; wcześniej zamykało je kliknięcie w pole. `[T]`
 - **Ikona okna na Linuksie** także bez zainstalowanego skrótu. `[T]` na X11.
 
-### Dalej w 0.6.x: przeglądarka
-- źródła przeglądarki i doki przeglądarki (etapy 1-2 niżej), już na OBS 33 z 0.6.1
-
-Jeśli zakres okaże się za duży, pierwsze odpadają doki.
-
 ### 0.6.x
-- multiview
+- źródła przeglądarki na macOS (etap 1 niżej)
 - automatyczny bitrate przy słabym łączu, opóźnienie transmisji
 - powiadomienie o nowej wersji
 
 ### 0.7
+Jeszcze nie zaczęte. Uzgodniony zakres:
+- **Multiview**: podgląd wielu scen naraz.
+- **Nowy wygląd wtyczek** (okno Plugins).
+- **Doki przeglądarki** (etap 2 niżej), przeniesione z 0.6.x.
+- **Siatka scen jak w vMix**: ikona obok nagłówka Scenes przełącza między dzisiejszą listą a siatką
+  miniatur z tytułem sceny pod każdą.
+- **Opisy scen**: szary tekst w nawiasie za nazwą, np. `revo_scene (scena demo)`.
+- **Zasobnik jak w OBS**: nowa opcja w ustawieniach, żeby minimalizować okno zawsze do zasobnika.
+- **Odłączane moduły** (np. Scenes, Sources, Plugins): prawy przycisk na nagłówku modułu i „Detach”
+  otwiera go w osobnym oknie, a przeciągnięcie wstawia go z powrotem.
+
+Zaplanowane na 0.7 już wcześniej:
 - wtyczki OBS wymagające Qt, potem `obs-websocket` (opis niżej)
 - multistream: kilka platform naraz; do ustalenia, czy w wersji otwartej, czy premium
 - drugi, pionowy obraz na TikTok i Shorts
@@ -257,7 +264,7 @@ Wynik prototypu 3 nie wstrzymuje wersji 0.6.2.
 
 ## Do decyzji
 
-- Czy doki w osobnych oknach wystarczą na 0.6.2 (ADR-004 mówi o doku w aplikacji)?
+- Czy doki w osobnych oknach wystarczą na 0.7 (ADR-004 mówi o doku w aplikacji)?
 - Przeglądarka w każdej paczce czy jako osobny dodatek?
 - Czy `obs-websocket` ma pierwszeństwo przed pozostałymi wtyczkami Qt?
 
