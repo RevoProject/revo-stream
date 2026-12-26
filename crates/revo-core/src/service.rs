@@ -413,6 +413,9 @@ pub struct BackendSnapshot {
     pub record_state: OutputState,
     #[serde(default)]
     pub recording_paused: bool,
+    /// The file of the last recording that has ended.
+    #[serde(default)]
+    pub recorded_file: Option<String>,
     #[serde(default)]
     pub replay_state: OutputState,
     /// Grow with each failure, so that the same one twice is noticed.
@@ -494,6 +497,9 @@ pub struct Notice {
     pub text: String,
     /// Part of the work was not done, so the status line is not enough.
     pub important: bool,
+    /// The file it is about.
+    #[serde(default)]
+    pub file: Option<String>,
 }
 
 impl Default for BackendSnapshot {
@@ -504,6 +510,7 @@ impl Default for BackendSnapshot {
             streaming: false,
             record_state: OutputState::Idle,
             recording_paused: false,
+            recorded_file: None,
             replay_state: OutputState::Idle,
             record_failures: 0,
             stream_failures: 0,

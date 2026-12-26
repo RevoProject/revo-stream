@@ -613,6 +613,10 @@ impl BackendRuntime for ObsBackendRuntime {
             record_failures: runtime.record_failures,
             stream_failures: runtime.stream_failures,
             recording_paused: recording::is_paused(runtime),
+            recorded_file: runtime
+                .recorded_file
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
             replay_state: crate::runtime::replay::state(runtime),
             stream_state,
             studio_mode: self.studio_mode,
@@ -1156,6 +1160,7 @@ impl ObsBackendRuntime {
         let changed = next_file.is_some() || replay != Default::default();
         if let Some(path) = next_file {
             self.tell(format!("Recording continues in {path}"), false);
+            self.notice.file = Some(path);
         }
         if let Some(path) = replay.saved {
             let text = match path.is_empty() {
@@ -1163,6 +1168,7 @@ impl ObsBackendRuntime {
                 false => format!("Replay saved: {path}"),
             };
             self.tell(text, false);
+            self.notice.file = Some(path).filter(|path| !path.is_empty());
         }
         if let Some(failure) = replay.failure {
             messages.get_or_insert_with(Vec::new).push(failure);
@@ -1216,6 +1222,7 @@ impl ObsBackendRuntime {
             count: self.notice.count.wrapping_add(1),
             text,
             important,
+            file: None,
         };
     }
 

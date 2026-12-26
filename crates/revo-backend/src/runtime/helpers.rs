@@ -67,6 +67,7 @@ pub fn stop_recording_internal(runtime: &mut crate::ObsRuntime) {
     unsafe {
         if !runtime.output_record.is_null() {
             super::recording::settle_pause(runtime);
+            runtime.recorded_file = runtime.last_record_path.take();
             stop_output_and_wait(runtime.output_record);
             // Unsubscribe while the output still exists.
             runtime.record_monitor = None;

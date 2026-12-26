@@ -945,6 +945,42 @@ fn outputs_that_do_not_start_show_an_error(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn outputs_tell_when_they_begin_and_end() {
+    use revo_core::service::OutputState::{Active, Failed, Idle, Reconnecting, Starting};
+    let with = |stream, record, file: Option<&str>| BackendSnapshot {
+        stream_state: stream,
+        record_state: record,
+        recorded_file: file.map(Into::into),
+        ..BackendSnapshot::default()
+    };
+    let texts = |before: &BackendSnapshot, after: &BackendSnapshot| {
+        let toasts = output_toasts(before, after);
+        toasts
+            .into_iter()
+            .map(|toast| toast.text)
+            .collect::<Vec<_>>()
+    };
+    let idle = with(Idle, Idle, None);
+    let both = with(Active, Active, None);
+    assert!(texts(&idle, &with(Starting, Idle, None)).is_empty());
+    assert_eq!(
+        texts(&idle, &both),
+        ["Streaming started", "Recording started"]
+    );
+    assert!(texts(&both, &with(Reconnecting, Active, None)).is_empty());
+    let done = with(Active, Idle, Some("/v/a.mkv"));
+    assert_eq!(texts(&both, &done), ["Recording saved: /v/a.mkv"]);
+    let toast = output_toasts(&both, &done).remove(0);
+    assert_eq!(
+        toast.file.as_deref(),
+        Some(std::path::Path::new("/v/a.mkv"))
+    );
+    assert_eq!(texts(&done, &idle), ["Streaming ended"]);
+    // A failure has a dialog.
+    assert!(texts(&both, &with(Failed("x".into()), Active, None)).is_empty());
+}
+
+#[test]
 fn statuses_worth_reading_become_toasts() {
     for silent in [
         "",

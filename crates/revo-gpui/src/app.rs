@@ -846,6 +846,9 @@ pub struct Workspace {
     /// The status `toast` was made from; a new one replaces it.
     toast_status: String,
     toast_timer: Option<gpui::Task<()>>,
+    /// About outputs, by their number; each goes away by itself.
+    output_toasts: Vec<(usize, Toast)>,
+    output_toast_count: usize,
     shortcuts: Vec<crate::services::hotkeys::Binding>,
     /// Counts changes of `shortcuts`; an older watcher ends.
     hotkeys_watch: u64,
@@ -905,12 +908,86 @@ fn output_status(snapshot: &BackendSnapshot) -> Option<String> {
 /// How long a message stays on screen, and one about a problem.
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const TOAST_PROBLEM_TIME: Duration = Duration::from_secs(10);
+/// More of them at once would cover the window.
+const MAX_OUTPUT_TOASTS: usize = 4;
 
 /// A status message shown over the workspace for a moment.
 #[derive(Clone, Debug, PartialEq)]
 struct Toast {
     text: String,
     problem: bool,
+    /// A click shows it in its folder.
+    file: Option<std::path::PathBuf>,
+}
+
+/// What to tell the user about outputs that began or ended between two
+/// snapshots. Failures have a dialog of their own.
+fn output_toasts(before: &BackendSnapshot, after: &BackendSnapshot) -> Vec<Toast> {
+    use revo_core::service::OutputState::{self, Active, Idle, Reconnecting};
+    let delivers = |state: &OutputState| matches!(state, Active | Reconnecting);
+    let change = |before: &OutputState, after: &OutputState| match (before, after) {
+        (before, after) if !delivers(before) && delivers(after) => Some(true),
+        (before, Idle) if before.is_running() => Some(false),
+        _ => None,
+    };
+    let toast = |text: String, file: Option<&String>| Toast {
+        text,
+        problem: false,
+        file: file.map(Into::into),
+    };
+    let mut toasts = Vec::new();
+    match change(&before.stream_state, &after.stream_state) {
+        Some(true) => toasts.push(toast("Streaming started".into(), None)),
+        Some(false) => toasts.push(toast("Streaming ended".into(), None)),
+        None => {}
+    }
+    match change(&before.record_state, &after.record_state) {
+        Some(true) => toasts.push(toast("Recording started".into(), None)),
+        Some(false) => toasts.push(match &after.recorded_file {
+            Some(file) => toast(format!("Recording saved: {file}"), Some(file)),
+            None => toast("Recording ended".into(), None),
+        }),
+        None => {}
+    }
+    match change(&before.replay_state, &after.replay_state) {
+        Some(true) => toasts.push(toast("Replay buffer started".into(), None)),
+        Some(false) => toasts.push(toast("Replay buffer stopped".into(), None)),
+        None => {}
+    }
+    toasts
+}
+
+/// A program of the desktop, without the libraries of ours: a file manager that
+/// loads those of OBS may not start.
+fn desktop_command(program: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_remove("LD_LIBRARY_PATH");
+    command
+}
+
+/// Shows a file in the file manager, or its folder where that cannot select it.
+fn show_in_folder(file: &std::path::Path) -> std::io::Result<()> {
+    let folder = file.parent().unwrap_or(file);
+    let mut command = if cfg!(target_os = "windows") {
+        let mut command = desktop_command("explorer");
+        match file.exists() {
+            true => command.arg("/select,").arg(file),
+            false => command.arg(folder),
+        };
+        command
+    } else if cfg!(target_os = "macos") {
+        let mut command = desktop_command("open");
+        match file.exists() {
+            true => command.arg("-R").arg(file),
+            false => command.arg(folder),
+        };
+        command
+    } else {
+        let mut command = desktop_command("xdg-open");
+        command.arg(folder);
+        command
+    };
+    command.spawn()?.wait().map(|_| ())
 }
 
 /// The toast for a status. Statuses that only repeat what the window shows
@@ -946,6 +1023,7 @@ fn toast_for(status: &str) -> Option<Toast> {
     Some(Toast {
         text,
         problem: status.starts_with("Backend") || status.contains("could not"),
+        file: None,
     })
 }
 
@@ -1356,6 +1434,8 @@ impl Workspace {
             toast: None,
             toast_status: String::new(),
             toast_timer: None,
+            output_toasts: Vec::new(),
+            output_toast_count: 0,
             shortcuts: Vec::new(),
             hotkeys_watch: 0,
             last_shortcut: None,
@@ -1549,12 +1629,22 @@ impl Workspace {
                     reason: notice.text.clone(),
                     info: true,
                 });
+            } else if let Some(file) = &notice.file {
+                let toast = Toast {
+                    text: notice.text.clone(),
+                    problem: false,
+                    file: Some(file.into()),
+                };
+                self.show_output_toast(toast, cx);
             } else {
                 self.state.status = notice.text.clone();
             }
         }
         // What failed before this window opened is not news.
         if !first {
+            for toast in output_toasts(&self.last_snapshot, &snapshot) {
+                self.show_output_toast(toast, cx);
+            }
             self.notice_output_failures(&snapshot);
         }
         if self.state.active_modal == ActiveModal::GraphicPlanner {
@@ -2781,18 +2871,101 @@ impl Workspace {
         }));
     }
 
+    fn show_output_toast(&mut self, toast: Toast, cx: &mut Context<'_, Self>) {
+        // A path takes longer to read, and to reach with the mouse.
+        let time = match toast.file {
+            Some(_) => TOAST_PROBLEM_TIME,
+            None => TOAST_TIME,
+        };
+        self.output_toast_count += 1;
+        let number = self.output_toast_count;
+        self.output_toasts.push((number, toast));
+        if self.output_toasts.len() > MAX_OUTPUT_TOASTS {
+            self.output_toasts.remove(0);
+        }
+        cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(time).await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace
+                    .output_toasts
+                    .retain(|(other, _)| *other != number);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Closes the toast; one about a file shows the folder it is in.
+    fn click_output_toast(&mut self, number: usize, cx: &mut Context<'_, Self>) {
+        let Some(at) = self
+            .output_toasts
+            .iter()
+            .position(|(other, _)| *other == number)
+        else {
+            return;
+        };
+        let (_, toast) = self.output_toasts.remove(at);
+        cx.notify();
+        let Some(file) = toast.file else { return };
+        cx.spawn(async move |workspace, cx| {
+            let shown = cx
+                .background_executor()
+                .spawn(async move { show_in_folder(&file) })
+                .await;
+            if let Err(error) = shown {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.state.status = format!("The folder could not be opened: {error}");
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn toast_layer(&self, cx: &mut Context<'_, Self>) -> Option<gpui::AnyElement> {
         // A dialog that says the same is enough.
-        let toast = self
+        let status = self
             .toast
             .as_ref()
-            .filter(|_| self.output_errors.is_empty())?;
+            .filter(|_| self.output_errors.is_empty());
+        if status.is_none() && self.output_toasts.is_empty() {
+            return None;
+        }
+        let outputs = self.output_toasts.iter().map(|(number, toast)| {
+            let number = *number;
+            self.toast_card(("output-toast", number).into(), toast)
+                .on_click(cx.listener(move |this, _, _, cx| this.click_output_toast(number, cx)))
+        });
+        let status = status.map(|toast| {
+            self.toast_card("toast".into(), toast)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toast = None;
+                    this.toast_timer = None;
+                    cx.notify();
+                }))
+        });
+        let place = div()
+            .absolute()
+            .bottom(px(20.))
+            .left_0()
+            .right_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .children(outputs)
+            .children(status);
+        Some(place.into_any_element())
+    }
+
+    fn toast_card(&self, id: gpui::ElementId, toast: &Toast) -> gpui::Stateful<gpui::Div> {
         let color = match toast.problem {
             true => self.theme.danger,
             false => self.theme.accent,
         };
-        let card = div()
-            .id("toast")
+        div()
+            .id(id)
             .occlude()
             .cursor_pointer()
             .flex()
@@ -2809,27 +2982,24 @@ impl Workspace {
             .shadow_lg()
             .child(icon(
                 color,
-                match toast.problem {
-                    true => "error",
-                    false => "info",
+                match (toast.problem, &toast.file) {
+                    (true, _) => "error",
+                    (_, Some(_)) => "folder",
+                    _ => "info",
                 },
                 16.,
             ))
-            .child(div().min_w_0().child(toast.text.clone()))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toast = None;
-                this.toast_timer = None;
-                cx.notify();
-            }));
-        let place = div()
-            .absolute()
-            .bottom(px(20.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(card);
-        Some(place.into_any_element())
+            .child(
+                div()
+                    .min_w_0()
+                    .child(toast.text.clone())
+                    .children(toast.file.is_some().then(|| {
+                        div()
+                            .text_color(self.theme.text_muted)
+                            .text_size(crate::theme::text_px(11.))
+                            .child("Click to open the folder")
+                    })),
+            )
     }
 
     /// Keeps the header in line with what only the workspace knows.
@@ -5020,7 +5190,7 @@ impl Workspace {
         } else if cfg!(target_os = "macos") {
             std::process::Command::new("open").arg(url).spawn()
         } else {
-            std::process::Command::new("xdg-open").arg(url).spawn()
+            desktop_command("xdg-open").arg(url).spawn()
         };
         self.state.status = match spawned {
             Ok(_) => format!("Opened {url} in the browser"),

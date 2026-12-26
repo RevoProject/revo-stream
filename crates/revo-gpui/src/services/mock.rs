@@ -185,13 +185,23 @@ impl BackendRuntime for MockBackendRuntime {
                 self.snapshot.streaming = false;
                 self.snapshot.replay_state = revo_core::service::OutputState::Idle;
             }
-            BackendCommand::StartRecording => self.snapshot.recording = true,
+            BackendCommand::StartRecording => {
+                self.snapshot.recording = true;
+                self.snapshot.record_state = revo_core::service::OutputState::Active;
+            }
             BackendCommand::StopRecording => {
+                self.snapshot.record_state = revo_core::service::OutputState::Idle;
                 self.snapshot.recording = false;
                 self.snapshot.recording_paused = false;
             }
-            BackendCommand::StartStreaming => self.snapshot.streaming = true,
-            BackendCommand::StopStreaming => self.snapshot.streaming = false,
+            BackendCommand::StartStreaming => {
+                self.snapshot.streaming = true;
+                self.snapshot.stream_state = revo_core::service::OutputState::Active;
+            }
+            BackendCommand::StopStreaming => {
+                self.snapshot.streaming = false;
+                self.snapshot.stream_state = revo_core::service::OutputState::Idle;
+            }
             BackendCommand::ForcePreviewResolution => {
                 self.snapshot.preview_resolution_requests += 1
             }
