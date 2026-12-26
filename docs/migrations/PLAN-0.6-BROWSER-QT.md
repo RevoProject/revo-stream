@@ -88,14 +88,30 @@ Do zrobienia:
   konsola, sieć). `[T]` na X11. Ta sama łatka dodaje do tego procedurę `revo_open_dev_tools`, więc
   nie trzeba otwierać portu debugowania.
 
-### 0.6.2: przeglądarka
+### 0.6.2: sceny, projektor i kamera
+Gałąź `feature/0.6.2`. Gotowe:
+- **Scena jako źródło** w innej scenie, z ochroną przed pętlą, zapisem oraz importem z OBS. `[T]` Dźwięk
+  jej źródeł nie ma jeszcze osobnych suwaków w mikserze sceny, która ją pokazuje. `[K]`
+- **Zrzut ekranu** do pliku PNG z menu podglądu, menu sceny albo skrótem. `[T]`
+- **Projektor pełnoekranowy** na wybranym monitorze, nazwanym od złącza (np. DP-1). `[T]` na X11; nazwy
+  na Windows tylko skompilowane, na macOS jest numer, a na Waylandzie monitor wybiera pulpit.
+- **Wirtualna kamera**: `[T]` na Linuksie z `v4l2loopback`. Na Windows trzeba ją najpierw zarejestrować
+  jako administrator, a macOS przyjmuje ją tylko z podpisanego programu. `[K]`
+- **OBS na Windows**: od przejścia na OBS 33 żadna paczka nie znajdowała `libobs-d3d11`, więc OBS nie
+  startował. `[T]` w logach CI. Test paczki teraz uruchamia OBS, a nie tylko sam silnik.
+- **Nowy identyfikator `com.revoproject.stream`** i przeniesienie danych: pytanie przy pierwszym starcie
+  oraz kreator w ustawieniach. Hasła przechodzą razem z danymi, a stary folder zostaje. `[T]` na Linuksie.
+- **Cofnięcie usunięcia sceny** przywraca ją ze źródłami; wcześniej wracała pusta. `[T]`
+- **Pytanie przed usunięciem** działa też z myszą; wcześniej zamykało je kliknięcie w pole. `[T]`
+- **Ikona okna na Linuksie** także bez zainstalowanego skrótu. `[T]` na X11.
+
+### Dalej w 0.6.x: przeglądarka
 - źródła przeglądarki i doki przeglądarki (etapy 1-2 niżej), już na OBS 33 z 0.6.1
-- **Wirtualna kamera**: na każdym systemie wymaga innej instalacji, więc najpierw prototyp
 
 Jeśli zakres okaże się za duży, pierwsze odpadają doki.
 
 ### 0.6.x
-- projektor pełnoekranowy i multiview
+- multiview
 - automatyczny bitrate przy słabym łączu, opóźnienie transmisji
 - powiadomienie o nowej wersji
 

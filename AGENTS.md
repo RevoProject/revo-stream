@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Application version: `0.6.1` (`package.json`, `src-tauri/tauri.conf.json`,
+- Application version: `0.6.2` (`package.json`, `src-tauri/tauri.conf.json`,
   and the four Rust manifests are in sync).
 - Migration branch: `feature/gpui-rewrite`.
 - `revo-lib` is pinned to the revision
@@ -159,6 +159,27 @@ are absent from the final architecture.
   `*input_capture*` source in any scene; `global_audio::mute_microphones` takes them all.
   With keys for push to talk, `Workspace` mutes them whenever a snapshot says one is on and
   the keys are not held. `hotkeys::Event` reports keys going down and up.
+- A scene can be a source of another (`SCENE_TYPE`, `place_scene`), unless that would make a
+  loop. Its settings are its own scene's, so collections save it without any. Removing a scene
+  takes it out of the others first; renaming goes through `rename_scene`.
+- `runtime/virtual_camera.rs` is the virtual camera of OBS: `v4l2loopback` on Linux, a DLL
+  registered by an administrator on Windows, and nothing yet on macOS. `runtime/screenshot.rs`
+  writes PNG files beside the recordings.
+- A projector is a `PreviewWindow` of its own (`PreviewWindow::projector`).
+  `services/monitors.rs` lists the monitors by connector; Wayland lets no program choose one.
+- libobs 33 on Windows loads libraries without looking at `PATH`. `add_library_directory` in
+  `runtime/init.rs` names `core\lib` to the system; without it no graphics library is found.
+  `smoke-test-gpui.ps1` starts OBS to catch that.
+- The application id is `com.revoproject.stream` since 0.6.2 (`STANDALONE_APP_ID`), before it
+  `com.klubuntuprojects.revo` (`OLD_APP_ID`). It names the data directory, the entries in the
+  password store, and the desktop entry. `settings/migration.rs` takes old data over: the answer
+  is written to `migration.json`, `EngineClient` replaces the engine, and the new process copies
+  the data before it reads any. The old directory is never changed.
+- `RemoveScene` keeps the collection as it was, and `RestoreScene` rebuilds the scene from it.
+- A dialog whose background closes it needs `.occlude()` on its card, or a press on the card
+  closes it too.
+- On X11 a window has its icon from `set_window_icon`, on Wayland from the desktop entry
+  that `app_id` names.
 - libobs 33 has no "monitor only" and warns about the old functions. Use
   `source_flags::{monitoring, set_monitoring, tracks, set_tracks}`, never
   `obs_source_*_monitoring_type` or `obs_source_*_audio_mixers`.

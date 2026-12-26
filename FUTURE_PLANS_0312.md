@@ -128,9 +128,9 @@ Rozpakować `.deb` (nie instalować przez dpkg) i położyć:
 gdzie `<data>` to katalog danych Revo:
 
 - dev z roota repo: `data/` (aktywny przy `cargo run` z roota),
-- release: `~/.local/share/com.klubuntuprojects.revo/data/` (Linux),
-  `%APPDATA%\com.klubuntuprojects.revo\data\` (Windows),
-  `~/Library/Application Support/com.klubuntuprojects.revo/data/` (macOS).
+- release: `~/.local/share/com.revoproject.stream/data/` (Linux),
+  `%APPDATA%\com.revoproject.stream\data\` (Windows),
+  `~/Library/Application Support/com.revoproject.stream/data/` (macOS).
 
 Po instalacji: restart silnika i włączenie modułu w **Plugins** (hash SHA-256
 trafia do `<data>/plugins/approved.json`). Bez zatwierdzenia moduł się nie
