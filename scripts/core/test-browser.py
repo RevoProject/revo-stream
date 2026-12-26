@@ -4,8 +4,8 @@
   test-browser.py STAGE
 
 STAGE is the portable tree, with the engine and revo-root. The engine must know
-the browser of OBS, run a script of the page, pass clicks and keys to it, open the
-developer tools, and quit by itself afterwards. Needs a desktop session, since the tools are a window.
+the browser of OBS, run a script of the page, pass clicks and keys to it, apply
+CSS, open the developer tools, and quit by itself afterwards. Needs a desktop session, since the tools are a window.
 """
 import ctypes
 import functools
@@ -26,6 +26,7 @@ from soak import PROTOCOL, Engine
 
 MARK = "revo browser test"
 CLICKED, TYPED = "revo page clicked", "revo page typed a.b"
+STYLED = "revo page styled"
 PAGE = f"""<!doctype html><title>test</title><style>body {{ margin: 0; background: #fff }}
 button {{ position: absolute; left: 40px; top: 40px; width: 80px; height: 40px }}
 input {{ position: absolute; left: 40px; top: 120px; width: 200px }}</style>
@@ -34,7 +35,10 @@ const report = text => setTimeout(() => {{ throw new Error(text) }});
 document.querySelector("button").onclick = () => report("{CLICKED}");
 document.querySelector("input").onkeydown = event => {{
   if (event.key == "Enter") report("revo page typed " + event.target.value) }};
-report("{MARK}")</script>"""
+report("{MARK}");
+const styled = setInterval(() => {{
+  if (getComputedStyle(document.body).outlineWidth != "7px") return;
+  clearInterval(styled); report("{STYLED}") }}, 200)</script>"""
 
 
 class PackagedEngine(Engine):
@@ -164,6 +168,13 @@ def check(engine, log):
     print("  a page is shown and its script ran")
 
     interact(engine, source, log)
+
+    css = "body {\n  outline: 7px solid red;\n}"
+    engine.command({"UpdateSource": {"update": {
+        "id": source, "name": "", "source_type": "", "params": {"css": css}}}})
+    if not until(lambda: STYLED in log(), 20):
+        raise SystemExit("the page does not use the CSS of its source")
+    print("  the page uses the CSS of its source")
 
     engine.command({"OpenDevTools": source})
     if not until(tools_window, 20):

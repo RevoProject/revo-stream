@@ -992,21 +992,6 @@ pub fn apply_source_params(
                     }
                 }
             }
-            "browser_source" => {
-                if let Some(url) = params.get("url") {
-                    if let Ok(val) = std::ffi::CString::new(url.as_str()) {
-                        revo_lib::obs::obs_data_set_string(settings, c"url".as_ptr(), val.as_ptr());
-                    }
-                }
-                if let Some(width) = params.get("width").and_then(|v| v.parse::<i64>().ok()) {
-                    let key = std::ffi::CString::new("width").unwrap();
-                    revo_lib::obs::obs_data_set_int(settings, key.as_ptr(), width.clamp(64, 4096));
-                }
-                if let Some(height) = params.get("height").and_then(|v| v.parse::<i64>().ok()) {
-                    let key = std::ffi::CString::new("height").unwrap();
-                    revo_lib::obs::obs_data_set_int(settings, key.as_ptr(), height.clamp(64, 4096));
-                }
-            }
             "window_capture" | "xcomposite_input" => {
                 if let Some(window) = params
                     .get("window")
@@ -1353,6 +1338,27 @@ mod font_tests {
         let all = params(&[("pos_x", "1"), ("crop_left", "2"), ("crop_mode", "3")]);
         assert_eq!(super::setting_params(&all), params(&[("crop_mode", "3")]));
     }
+    #[test]
+    fn a_browser_keeps_all_its_settings() {
+        use crate::utils::obs_data::ObsData;
+        let settings = ObsData::from_json(r#"{"css": ""}"#).unwrap();
+        let edited = params(&[
+            ("url", "https://example.com"),
+            ("width", "1920"),
+            ("css", "a {\n}"),
+            ("reroute_audio", "true"),
+            ("webpage_control_level", "3"),
+        ]);
+        apply_source_params(settings.as_ptr(), "browser_source", &edited, None);
+        assert_eq!(
+            settings.to_value().unwrap(),
+            serde_json::json!({
+                "url": "https://example.com", "width": 1920, "css": "a {\n}",
+                "reroute_audio": true, "webpage_control_level": 3,
+            })
+        );
+    }
+
 
     #[test]
     fn a_plain_font_size_setting_stays_plain() {
