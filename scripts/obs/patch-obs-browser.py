@@ -52,6 +52,19 @@ bool BrowserClient::OnTooltip(""",
 
 CLIENT += [
     (
+        """void BrowserClient::OnLoadEnd(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, int)
+{
+""",
+        """void BrowserClient::OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int)
+{
+	if (revo_after_blank && frame->IsMain() && frame->GetURL() != "about:blank") {
+		revo_after_blank = false;
+		browser->GetHost()->ExecuteDevToolsMethod(0, "Page.resetNavigationHistory", nullptr);
+	}
+
+""",
+    ),
+    (
         """	if (request->GetHeaderByName("origin") == "null") {
 """,
         """	/* Asked again when a request is sent on to another address. */
@@ -82,6 +95,8 @@ CLIENT_HEADER = [
         """	BrowserSource *bs;
 	/* Set before the page is made, and read by other threads after. */
 	RevoBlockList revo_blocked;
+	/* The first page follows an empty one, which must not stay in the history. */
+	bool revo_after_blank = false;
 """,
     ),
     (
@@ -309,23 +324,28 @@ SOURCE = [
 """,
         """			new BrowserClient(this, hwaccel && tex_sharing_avail, reroute_audio, webpage_control_level);
 		browserClient->revo_blocked = RevoBlockList(revo_blocked);
+		browserClient->revo_after_blank = !revo_user_agent.empty();
 """,
     ),
     (
         """		auto browser = CefBrowserHost::CreateBrowserSync(windowInfo, browserClient, url, cefBrowserSettings,
 								 CefRefPtr<CefDictionaryValue>(), nullptr);
 """,
-        """		/* The page must not load before its user agent is set. */
+        """		/* The page must not load before its user agent is set, and Chromium
+		 * only answers that it is while there is some page. */
 		const std::string agent = revo_user_agent;
-		const std::string first_url = agent.empty() ? url : std::string();
+		const std::string first_url = agent.empty() ? url : std::string("about:blank");
 		auto browser = CefBrowserHost::CreateBrowserSync(windowInfo, browserClient, first_url,
 								 cefBrowserSettings, CefRefPtr<CefDictionaryValue>(),
 								 nullptr);
 		if (!!browser && !agent.empty()) {
 			CefRefPtr<CefDictionaryValue> params = CefDictionaryValue::Create();
 			params->SetString("userAgent", agent);
-			browser->GetHost()->ExecuteDevToolsMethod(0, "Emulation.setUserAgentOverride", params);
-			browser->GetMainFrame()->LoadURL(url);
+			CefRefPtr<RevoAgentSetter> setter = new RevoAgentSetter(url);
+			setter->registration = browser->GetHost()->AddDevToolsMessageObserver(setter);
+			if (!browser->GetHost()->ExecuteDevToolsMethod(0, "Emulation.setUserAgentOverride", params)) {
+				setter->Load(browser);
+			}
 		}
 """,
     ),
@@ -379,6 +399,38 @@ SOURCE = [
         "static mutex browser_list_mutex;\n",
         """class DevToolsClient : public CefClient {
 	IMPLEMENT_REFCOUNTING(DevToolsClient);
+};
+
+/* Loads the page once Chromium has answered that its user agent is set. */
+class RevoAgentSetter : public CefDevToolsMessageObserver {
+	const std::string url;
+
+public:
+	CefRefPtr<CefRegistration> registration;
+
+	explicit RevoAgentSetter(const std::string &url_) : url(url_) {}
+
+	void Load(CefRefPtr<CefBrowser> browser)
+	{
+		CefRefPtr<RevoAgentSetter> self(this);
+		if (registration) {
+			registration = nullptr;
+			browser->GetMainFrame()->LoadURL(url);
+		}
+	}
+
+	void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser, int, bool, const void *, size_t) override
+	{
+		Load(browser);
+	}
+
+	void OnDevToolsAgentDetached(CefRefPtr<CefBrowser>) override
+	{
+		CefRefPtr<RevoAgentSetter> self(this);
+		registration = nullptr;
+	}
+
+	IMPLEMENT_REFCOUNTING(RevoAgentSetter);
 };
 
 static mutex browser_list_mutex;

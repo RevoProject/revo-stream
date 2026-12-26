@@ -252,6 +252,11 @@ def check(engine, log, workdir):
                                                 "params": {"revo_user_agent": "iphone"}}}})
     if not until(lambda: AGENT in log() and any("iPhone" in agent for agent in AGENTS), 20):
         raise SystemExit("the page does not see the chosen user agent")
+    ask = lambda kind: engine.request(lambda i: {kind: {"request_id": i, "source_id": source}})
+    ask("InteractOpen")
+    if not until(lambda: not ask("InteractState")["state"]["can_go_back"], 5):
+        raise SystemExit("the empty page before the first one is in the history")
+    engine.send({"InteractClose": {"source_id": source}})
     print("  the page sees the chosen user agent")
 
     engine.command({"OpenDevTools": source})
