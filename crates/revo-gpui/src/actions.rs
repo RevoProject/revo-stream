@@ -47,7 +47,6 @@ pub enum ComponentEvent {
     OpenGraphicPlanner,
     OpenPreviewWindow,
     OpenDebugConsoleWindow,
-    OpenBrowserInteractionWindow,
     Undo,
     Redo,
     SetStudioMode(bool),

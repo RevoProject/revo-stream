@@ -66,12 +66,19 @@ pub enum LayoutMode {
     Compact,
 }
 
+/// The lists that take turns in a narrow window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
     Scenes,
     Sources,
-    Tools,
 }
+
+/// Smallest height of the lower panels unless the user makes them lower.
+const BAND_HEIGHT: f32 = 240.;
+/// Room for two tools beside each other, in the largest case with explanations.
+const TOOLS_WIDTH: (f32, f32) = (320., 400.);
+/// Space at the sides of the preview, and below it.
+const PREVIEW_PAD: (f32, f32) = (24., 4.);
 
 impl LayoutMode {
     pub fn for_width(width: f32) -> Self {
@@ -84,13 +91,16 @@ impl LayoutMode {
         }
     }
 
-    pub fn panel_order(self) -> [PanelKind; 3] {
-        match self {
-            Self::Wide => [PanelKind::Scenes, PanelKind::Sources, PanelKind::Tools],
-            Self::Medium | Self::Compact => {
-                [PanelKind::Scenes, PanelKind::Tools, PanelKind::Sources]
+    /// Height of the lower panels. They grow with the window until the user
+    /// `chose` a height; the row of tools and the tabs come on top.
+    fn band_height(self, chosen: Option<f32>, window_height: f32) -> f32 {
+        let lists = chosen.unwrap_or((window_height * 0.2).clamp(BAND_HEIGHT, 360.));
+        lists
+            + match self {
+                Self::Wide => 0.,
+                Self::Medium => 44.,
+                Self::Compact => 84.,
             }
-        }
     }
 }
 
@@ -436,11 +446,6 @@ impl WorkspaceState {
             ComponentEvent::OpenDebugConsoleWindow => {
                 self.requested_window = Some(AuxiliaryWindowKind::DebugConsole);
                 self.status = "Debug console window requested".into();
-                return None;
-            }
-            ComponentEvent::OpenBrowserInteractionWindow => {
-                self.requested_window = Some(AuxiliaryWindowKind::BrowserInteraction);
-                self.status = "Browser interaction window requested".into();
                 return None;
             }
             ComponentEvent::AddScene => {
@@ -794,7 +799,10 @@ pub struct Workspace {
     settings_warmed: std::collections::HashSet<String>,
     /// Draggable panel-band height (px); the preview band takes the rest.
     /// Grabbing the divider above Scenes/Sources/Tools resizes it.
-    panel_band_height: f32,
+    /// Chosen with the divider.
+    panel_band_height: Option<f32>,
+    /// The list a narrow window shows.
+    narrow_panel: PanelKind,
     /// Y position where the divider drag started; `None` while not dragging.
     divider_drag_start: Option<f32>,
     pub advanced_drafts: HashMap<String, AdvancedDraft>,
@@ -1314,7 +1322,8 @@ impl Workspace {
             lights_task: None,
             source_settings_cache: std::collections::HashMap::new(),
             settings_warmed: std::collections::HashSet::new(),
-            panel_band_height: 240.0,
+            panel_band_height: None,
+            narrow_panel: PanelKind::Sources,
             divider_drag_start: None,
             advanced_drafts,
             aux_windows: AuxWindows::default(),
@@ -5028,178 +5037,113 @@ impl Workspace {
         });
     }
 
-    /// The `.tools` section: four icon+label+description buttons over an
-    /// embedded tool module (mixer/transitions when toggled), plus the
-    /// auxiliary-window shortcuts below.
-    fn tools(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
-        let mixer_button = self.tool_button(
-            cx,
-            "tool-audio-mixer",
-            "tool-mixer",
-            "Audio Mixer",
-            "Volume, mute and devices",
-            |this, _, _, cx| {
-                this.route_event(ComponentEvent::OpenMixer, cx);
-                cx.stop_propagation();
-            },
-        );
-        let planner_button = self.tool_button(
-            cx,
-            "open-graphic-planner",
-            "layers",
-            "Graphic Planner",
-            "Arrange sources on the canvas",
-            |this, _, _, cx| {
-                this.route_event(ComponentEvent::OpenGraphicPlanner, cx);
-                cx.stop_propagation();
-            },
-        );
-        let interaction_button = self.tool_button(
-            cx,
-            "open-browser-interaction-window",
-            "interact",
-            "Browser interaction",
-            "Click and type in a browser source",
-            |this, _, _, cx| {
-                this.route_event(ComponentEvent::OpenBrowserInteractionWindow, cx);
-                cx.stop_propagation();
-            },
-        );
-        let transitions_button = self.tool_button(
-            cx,
-            "tool-transitions",
-            "tool-transitions",
-            "Transitions",
-            "Scene change effects",
-            |this, _, _, cx| {
-                this.route_event(ComponentEvent::OpenTransitions, cx);
-                cx.stop_propagation();
-            },
-        );
-        let plugins_button = self.tool_button(
-            cx,
-            "tool-plugins",
-            "tool-plugins",
-            "Plugins",
-            "Extend your control room",
-            |this, _, _, cx| {
-                this.route_event(ComponentEvent::OpenPlugins, cx);
-                cx.stop_propagation();
-            },
-        );
-        let templates_button = self.tool_button(
-            cx,
-            "tool-templates",
-            "tool-templates",
-            "Templates",
-            "Ready-made scene layouts",
-            |this, _, _, cx| {
-                this.route_event(ComponentEvent::OpenTemplates, cx);
-                cx.stop_propagation();
-            },
-        );
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .size_full()
-            .text_color(self.theme.text)
-            .child(div().text_color(self.theme.text_strong).child("Tools"))
-            .child(
-                // The list scrolls: in a small window the last tools would
-                // otherwise be out of reach.
-                ScrollArea::new(
-                    "tool-list",
-                    self.theme,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .pb_2()
-                        .child(mixer_button)
-                        .child(planner_button)
-                        .child(transitions_button)
-                        .child(plugins_button)
-                        .child(templates_button)
-                        // Plan §22: the Preview and Debug Console window entries
-                        // are removed from the Tools menu; the auxiliary window
-                        // code stays reachable for the adapter/parity path.
-                        .child(interaction_button),
-                ),
-            )
-            // Which command ran is for developers.
-            .children(cfg!(debug_assertions).then(|| {
-                div()
-                    .flex_none()
-                    .truncate()
-                    .text_size(crate::theme::text_px(12.))
-                    .text_color(self.theme.text_muted)
-                    .child(self.state.status.clone())
-            }))
+    /// The tools as tiles: `columns` beside each other, with a line of
+    /// explanation where there is room and as a tooltip otherwise.
+    fn tools(&self, cx: &Context<'_, Self>, columns: usize, explained: bool) -> gpui::Div {
+        let tools = [
+            (
+                "tool-mixer",
+                "Audio Mixer",
+                "Volume, mute and devices",
+                ComponentEvent::OpenMixer,
+            ),
+            (
+                "layers",
+                "Graphic Planner",
+                "Arrange sources on the canvas",
+                ComponentEvent::OpenGraphicPlanner,
+            ),
+            (
+                "tool-transitions",
+                "Transitions",
+                "Scene change effects",
+                ComponentEvent::OpenTransitions,
+            ),
+            (
+                "tool-plugins",
+                "Plugins",
+                "Extend your control room",
+                ComponentEvent::OpenPlugins,
+            ),
+            (
+                "tool-templates",
+                "Templates",
+                "Ready-made scene layouts",
+                ComponentEvent::OpenTemplates,
+            ),
+        ];
+        let mut rows = div().flex().flex_col().gap_2().w_full();
+        for row in tools.chunks(columns) {
+            rows = rows.child(div().flex().gap_2().children(row.iter().map(
+                |(icon, label, about, event)| {
+                    self.tool_tile(cx, icon, label, about, event.clone(), explained)
+                },
+            )));
+        }
+        rows
     }
 
-    /// One `.tool-list` button: icon, two-line label with description, and a
-    /// chevron, styled per the Svelte reference.
-    #[allow(clippy::too_many_arguments)]
-    fn tool_button(
+    fn tool_tile(
         &self,
         cx: &Context<'_, Self>,
-        id: &'static str,
-        icon_name: &'static str,
+        icon: &'static str,
         label: &'static str,
-        desc: &'static str,
-        on_click: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut Window, &mut gpui::Context<'_, Workspace>)
-            + 'static,
+        about: &'static str,
+        event: ComponentEvent,
+        explained: bool,
     ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
         div()
-            .id(SharedString::from(id))
+            .id(SharedString::from(format!("tool-{label}")))
             .cursor_pointer()
             .flex()
-            .flex_row()
+            .flex_1()
+            // Equal shares, whatever the label.
+            .w_0()
+            .min_w_0()
             .items_center()
-            .flex_none()
-            .gap_2()
-            .px_2()
-            .py_1p5()
+            .gap(px(if explained { 8. } else { 6. }))
+            .px(px(if explained { 8. } else { 6. }))
+            .min_h(px(if explained { 50. } else { 36. }))
             .rounded_lg()
-            .bg(self.theme.surface)
+            .bg(theme.surface)
             .border_1()
-            .border_color(self.theme.border)
-            .text_color(self.theme.text)
-            .hover(|style| style.bg(self.theme.surface_active))
-            .on_click(cx.listener(on_click))
-            .child(crate::components::icon::icon(
-                self.theme.text,
-                icon_name,
-                15.,
-            ))
+            .border_color(theme.border)
+            .text_color(theme.text)
+            .hover(|style| {
+                style
+                    .bg(theme.surface_active)
+                    .border_color(theme.border_strong)
+            })
+            .when(!explained, |tile| {
+                tile.tooltip(crate::components::tooltip::tip(about, theme))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.route_event(event.clone(), cx);
+                cx.stop_propagation();
+            }))
+            .child(crate::components::icon::icon(theme.accent, icon, 14.))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
                     .child(
                         div()
-                            .text_size(crate::theme::text_px(11.2))
+                            .truncate()
+                            .text_size(crate::theme::text_px(11.6))
                             .font_weight(gpui::FontWeight(500.))
                             .child(label),
                     )
-                    .child(
+                    .children(explained.then(|| {
                         div()
-                            .text_color(self.theme.text_muted)
-                            .text_size(crate::theme::text_px(9.2))
                             .truncate()
-                            .child(desc),
-                    ),
+                            .text_color(theme.text_muted)
+                            .text_size(crate::theme::text_px(9.6))
+                            .child(about)
+                    })),
             )
-            .child(crate::components::icon::icon(
-                self.theme.text_muted,
-                "chevron-right",
-                13.,
-            ))
     }
 
     /// One 16:9-shaped capture frame on a black stage: the black frame hugs
@@ -5217,7 +5161,7 @@ impl Workspace {
         waiting_label: &str,
         container: &MeasuredContainer,
         ratio: f32,
-        reserve_h: f32,
+        reserve: (f32, f32),
     ) -> gpui::Stateful<gpui::Div> {
         let mut stage = div()
             .id(id.into())
@@ -5229,14 +5173,15 @@ impl Workspace {
             .border_color(self.theme.border)
             .rounded_lg()
             .overflow_hidden();
-        stage = match Self::aspect_frame_size(container, ratio, reserve_h) {
+        stage = match Self::aspect_frame_size(container, ratio, reserve) {
             Some((width, height)) => stage.w(width).h(height),
             None => stage.h_full().max_w_full(),
         };
         stage.child(match frame {
+            // Also larger than it was captured: the preview quality limits
+            // the picture, not the room it gets.
             Some(frame) => gpui::img(std::sync::Arc::clone(frame))
-                .max_w_full()
-                .max_h_full()
+                .size_full()
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element(),
             None => div()
@@ -5256,15 +5201,15 @@ impl Workspace {
     fn aspect_frame_size(
         container: &MeasuredContainer,
         ratio: f32,
-        reserve_h: f32,
+        reserve: (f32, f32),
     ) -> Option<(gpui::Pixels, gpui::Pixels)> {
         let size = container.get()?;
-        // `reserve_h` keeps room for a caption above the frame so the label
-        // stays within 10px of it (§19.1) instead of floating over centred
-        // empty space.
+        // `reserve` is the padding, and room for a caption above the frame so
+        // that the label stays within 10px of it (§19.1) instead of floating
+        // over centred empty space.
         let (width, height) = (
-            f32::from(size.width),
-            (f32::from(size.height) - reserve_h).max(1.0),
+            (f32::from(size.width) - reserve.0).max(1.0),
+            (f32::from(size.height) - reserve.1).max(1.0),
         );
         if width <= 0.0 || height <= 0.0 || ratio <= 0.0 {
             return None;
@@ -5330,7 +5275,7 @@ impl Workspace {
                 waiting_label,
                 container,
                 ratio,
-                PREVIEW_COLUMN_LABEL_RESERVE_PX,
+                (0., PREVIEW_COLUMN_LABEL_RESERVE_PX),
             ))
     }
 
@@ -5339,8 +5284,7 @@ impl Workspace {
     /// GPUI image; until the first frame lands (or for the mock backend) the
     /// demo placeholder is shown, including its "dims" status line.
     /// The `.render` band from the Svelte layout: fills the space above the
-    /// panel section, centers content, and keeps the preview surface inside
-    /// a `min(960px, 100%)` live-preview column.
+    /// panel section and centers the largest frame that fits.
     fn preview_surface(&self, cx: &mut Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
         let band = div()
             .id("preview-surface")
@@ -5350,8 +5294,8 @@ impl Workspace {
             .flex_col()
             .items_center()
             .justify_center()
-            .px_6()
-            .pb_4()
+            .px(px(PREVIEW_PAD.0))
+            .pb(px(PREVIEW_PAD.1))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -5425,12 +5369,12 @@ impl Workspace {
             // The playback bar of the selected media source sits under the
             // frame, which leaves room for it.
             let bar = self.media_bar.read(cx).active().is_some() && !studio;
-            let reserve = 16.
-                + if bar {
-                    crate::components::home::media_bar::BAR_HEIGHT_PX
-                } else {
-                    0.
-                };
+            let bar_height = if bar {
+                crate::components::home::media_bar::BAR_HEIGHT_PX
+            } else {
+                0.
+            };
+            let reserve = (PREVIEW_PAD.0 * 2., PREVIEW_PAD.1 + bar_height);
             let preview_scene = self.scenes.read(cx).preview_scene.clone();
             if studio {
                 // OBS-style studio split: the preview scene beside the live
@@ -5445,7 +5389,6 @@ impl Workspace {
                     .flex_1()
                     // The frames follow the height, not the other way round.
                     .min_h_0()
-                    .max_w(px(960.))
                     .child(self.preview_column(
                         "Preview",
                         self.studio_preview_frame.as_ref(),
@@ -5475,7 +5418,6 @@ impl Workspace {
                         "",
                         &self.preview_container_sizes.program,
                         ratio,
-                        // The band's bottom padding and the bar.
                         reserve,
                     ))
                     .children(bar.then(|| self.media_bar.clone())),
@@ -5504,10 +5446,6 @@ impl Workspace {
         }
     }
 
-    /// The bordered `.panel` section from the Svelte layout: fixed 240px
-    /// band (Wide), 1px border, 12px radius, 20px padding, 24px margin, and
-    /// equal-width columns with a 16px gap. Medium/Compact keep the
-    /// documented ordering and scroll instead of a fixed height.
     /// The drag handle above the Scenes/Sources/Tools band: dragging it
     /// resizes the band and the preview takes the remaining space.
     fn panel_divider(&self, cx: &mut Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
@@ -5527,59 +5465,64 @@ impl Workspace {
             )
     }
 
-    fn lower_panels(&self, cx: &mut Context<'_, Self>, mode: LayoutMode) -> gpui::Div {
-        let [first, second, third] = mode.panel_order();
-        let cell = |panel| div().flex_1().min_w_0().min_h_0().h_full().child(panel);
+    /// Scenes, sources, and tools. Every list scrolls by itself, so that nothing
+    /// has to be looked for: side by side in a wide window, with the tools as a
+    /// row above the lists in a smaller one, and with tabs in a narrow one.
+    fn lower_panels(
+        &self,
+        cx: &mut Context<'_, Self>,
+        mode: LayoutMode,
+        height: f32,
+        window_width: f32,
+    ) -> gpui::Div {
+        let tools_width = (window_width * 0.21).clamp(TOOLS_WIDTH.0, TOOLS_WIDTH.1);
+        let list = |panel: gpui::AnyView| div().flex_1().w_0().min_w_0().h_full().child(panel);
+        let scenes = || list(self.scenes.clone().into());
+        let sources = || list(self.sources.clone().into());
+        let lists = div().flex().flex_1().min_h_0().gap_4();
         let cells = match mode {
-            // Side by side, each list scrolls by itself.
-            LayoutMode::Wide => div()
-                .flex()
-                .flex_row()
-                .gap_4()
-                .size_full()
-                .child(cell(self.panel(cx, first)))
-                .child(cell(self.panel(cx, second)))
-                .child(cell(self.panel(cx, third)))
-                .into_any_element(),
-            // Below each other they need more height than there is, so they
-            // scroll together.
-            LayoutMode::Medium => ScrollArea::new(
-                "lower-panels",
-                self.theme,
+            LayoutMode::Wide => lists.child(scenes()).child(sources()).child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .flex_none()
+                    .w(px(tools_width))
+                    .h_full()
+                    .gap_2()
                     .child(
+                        // As high as the headings with a button beside them.
                         div()
                             .flex()
-                            .flex_row()
-                            .gap_4()
-                            .child(div().flex_1().min_w_0().child(self.panel(cx, first)))
-                            .child(div().flex_1().min_w_0().child(self.panel(cx, second))),
+                            .flex_none()
+                            .items_center()
+                            .h(px(28.))
+                            .text_color(self.theme.text_strong)
+                            .child("Tools"),
                     )
-                    .child(self.panel(cx, third)),
-            )
-            .into_any_element(),
-            LayoutMode::Compact => ScrollArea::new(
-                "lower-panels",
-                self.theme,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(self.panel(cx, first))
-                    .child(self.panel(cx, second))
-                    .child(self.panel(cx, third)),
-            )
-            .into_any_element(),
-        };
-        let height = match mode {
-            // The user-adjustable height (divider drag) replaces the fixed
-            // per-mode heights; preview keeps the remaining space.
-            LayoutMode::Wide => self.panel_band_height,
-            LayoutMode::Medium => self.panel_band_height + 60.,
-            LayoutMode::Compact => self.panel_band_height + 120.,
+                    .child(ScrollArea::new(
+                        "tool-list",
+                        self.theme,
+                        self.tools(cx, 2, tools_width >= TOOLS_WIDTH.1),
+                    )),
+            ),
+            LayoutMode::Medium => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .gap_2()
+                .child(self.tools(cx, 5, false).flex_none())
+                .child(lists.child(scenes()).child(sources())),
+            LayoutMode::Compact => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .gap_2()
+                .child(self.tools(cx, 5, false).flex_none())
+                .child(self.panel_tabs(cx))
+                .child(lists.child(match self.narrow_panel {
+                    PanelKind::Scenes => scenes(),
+                    PanelKind::Sources => sources(),
+                })),
         };
         div()
             .flex()
@@ -5591,22 +5534,45 @@ impl Workspace {
             .border_1()
             .border_color(self.theme.border)
             .rounded_lg()
-            .px_5()
-            .pt_5()
-            .pb_4()
+            .px_4()
+            .py_3()
             .mx_6()
-            .mb_6()
-            .mt_2()
+            .mb_4()
             .overflow_hidden()
             .child(cells)
     }
 
-    fn panel(&self, cx: &mut Context<'_, Self>, panel: PanelKind) -> gpui::Div {
-        match panel {
-            PanelKind::Scenes => div().size_full().child(self.scenes.clone()),
-            PanelKind::Sources => div().size_full().child(self.sources.clone()),
-            PanelKind::Tools => div().size_full().child(self.tools(cx)),
-        }
+    fn panel_tabs(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        let theme = self.theme;
+        let tab = |panel: PanelKind, label: &'static str| {
+            let shown = self.narrow_panel == panel;
+            div()
+                .id(label)
+                .cursor_pointer()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py_1()
+                .border_b_2()
+                .border_color(match shown {
+                    true => theme.accent,
+                    false => theme.border,
+                })
+                .text_color(match shown {
+                    true => theme.text_strong,
+                    false => theme.text_muted,
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.narrow_panel = panel;
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .child(tab(PanelKind::Scenes, "Scenes"))
+            .child(tab(PanelKind::Sources, "Sources"))
     }
 
     fn modal_content(
@@ -6173,7 +6139,9 @@ impl Render for Workspace {
         }
         self.update_toast(cx);
         self.update_header(cx);
-        let mode = LayoutMode::for_width(f32::from(window.viewport_size().width));
+        let viewport = window.viewport_size();
+        let mode = LayoutMode::for_width(f32::from(viewport.width));
+        let band_height = mode.band_height(self.panel_band_height, f32::from(viewport.height));
         #[cfg(feature = "obs-backend")]
         {
             self.preview_scale = window.scale_factor();
@@ -6260,8 +6228,12 @@ impl Render for Workspace {
                 if let Some(start) = this.divider_drag_start {
                     // Incremental deltas keep the drag stable at fast moves.
                     let delta = f32::from(event.position.y) - start;
-                    let max = (f32::from(window.viewport_size().height) - 280.0).max(160.0);
-                    this.panel_band_height = (this.panel_band_height - delta).clamp(120.0, max);
+                    let window_height = f32::from(window.viewport_size().height);
+                    let max = (window_height - 280.0).max(160.0);
+                    // What the wide layout has; the others add to it.
+                    let height =
+                        LayoutMode::Wide.band_height(this.panel_band_height, window_height);
+                    this.panel_band_height = Some((height - delta).clamp(120.0, max));
                     this.divider_drag_start = Some(f32::from(event.position.y));
                     cx.notify();
                 }
@@ -6278,7 +6250,7 @@ impl Render for Workspace {
             .child(self.header.clone())
             .child(self.preview_surface(cx))
             .child(self.panel_divider(cx))
-            .child(self.lower_panels(cx, mode));
+            .child(self.lower_panels(cx, mode, band_height, f32::from(viewport.width)));
 
         if let Some((config, lines, footer)) = self.modal_content(cx) {
             // Backdrop closes on click; the card is a sibling layer above it,

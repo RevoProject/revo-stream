@@ -13,14 +13,14 @@ fn studio_column_frames_reserve_room_for_their_caption() {
         gpui::px(400.),
     ))));
     let (width, height) =
-        Workspace::aspect_frame_size(&container, 16. / 9., PREVIEW_COLUMN_LABEL_RESERVE_PX)
+        Workspace::aspect_frame_size(&container, 16. / 9., (0., PREVIEW_COLUMN_LABEL_RESERVE_PX))
             .expect("measured frame");
     assert!((f32::from(height) - 380.).abs() < 0.5);
     assert!((f32::from(width) - 380. * 16. / 9.).abs() < 0.5);
 
     // Without a reserve the same column fills its full height.
     let (width, height) =
-        Workspace::aspect_frame_size(&container, 16. / 9., 0.).expect("measured frame");
+        Workspace::aspect_frame_size(&container, 16. / 9., (0., 0.)).expect("measured frame");
     assert_eq!(f32::from(height), 400.);
     assert!((f32::from(width) - 400. * 16. / 9.).abs() < 0.5);
 }
@@ -60,6 +60,17 @@ fn studio_transition_events_map_to_typed_commands() {
     );
 }
 
+#[cfg(feature = "obs-backend")]
+#[test]
+fn the_frame_keeps_its_shape_beside_the_padding() {
+    let container = MeasuredContainer::default();
+    container.set(Some(gpui::size(px(848.), px(900.))));
+    let (width, height) =
+        Workspace::aspect_frame_size(&container, 16. / 9., (48., 4.)).expect("measured frame");
+    assert_eq!(f32::from(width), 800.);
+    assert!((f32::from(height) - 450.).abs() < 0.01);
+}
+
 #[test]
 fn layout_breakpoints_are_classified_at_contract_boundaries() {
     assert_eq!(LayoutMode::for_width(1199.9), LayoutMode::Medium);
@@ -69,19 +80,13 @@ fn layout_breakpoints_are_classified_at_contract_boundaries() {
 }
 
 #[test]
-fn lower_panel_order_matches_each_responsive_contract() {
-    assert_eq!(
-        LayoutMode::Wide.panel_order(),
-        [PanelKind::Scenes, PanelKind::Sources, PanelKind::Tools]
-    );
-    assert_eq!(
-        LayoutMode::Medium.panel_order(),
-        [PanelKind::Scenes, PanelKind::Tools, PanelKind::Sources]
-    );
-    assert_eq!(
-        LayoutMode::Compact.panel_order(),
-        [PanelKind::Scenes, PanelKind::Tools, PanelKind::Sources]
-    );
+fn lower_panels_grow_with_the_window_until_a_height_is_chosen() {
+    let wide = |chosen, height| LayoutMode::Wide.band_height(chosen, height);
+    assert_eq!(wide(None, 600.), 240.);
+    assert_eq!(wide(None, 1300.), 1300. * 0.2);
+    assert_eq!(wide(None, 2160.), 360.);
+    assert_eq!(wide(Some(150.), 2160.), 150.);
+    assert!(LayoutMode::Medium.band_height(None, 720.) > wide(None, 720.));
 }
 
 #[test]
@@ -145,11 +150,6 @@ fn auxiliary_window_events_set_requested_window_without_backend_commands() {
         Some(AuxiliaryWindowKind::DebugConsole)
     );
 
-    state.route(ComponentEvent::OpenBrowserInteractionWindow);
-    assert_eq!(
-        state.requested_window.take(),
-        Some(AuxiliaryWindowKind::BrowserInteraction)
-    );
     assert_eq!(state.active_modal, ActiveModal::None);
 }
 
