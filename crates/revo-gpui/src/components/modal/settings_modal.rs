@@ -338,6 +338,35 @@ impl SettingsModal {
         field: TextField,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.field_row_with(window, label, value, field, None, cx)
+    }
+
+    /// A field for a path, with a button beside it that asks for one.
+    fn path_row(
+        &mut self,
+        window: &mut Window,
+        label: &str,
+        value: &str,
+        field: TextField,
+        browse: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let id = SharedString::from(format!("settings-browse-{}", self.field_id(field)));
+        let button = action_button(id, "Browse…", ButtonKind::Plain, true, self.theme)
+            .on_click(cx.listener(move |this, _, _, cx| browse(this, cx)))
+            .into_any_element();
+        self.field_row_with(window, label, value, field, Some(button), cx)
+    }
+
+    fn field_row_with(
+        &mut self,
+        window: &mut Window,
+        label: &str,
+        value: &str,
+        field: TextField,
+        button: Option<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         if field != TextField::Search {
             if self.hides(label) {
                 return div().hidden();
@@ -535,16 +564,23 @@ impl SettingsModal {
                 ))
             })
             .child(
-                value_box.child(
-                    // Bounds probe: records where the value box actually painted
-                    // so the next click can map pointer-x to a caret index.
-                    gpui::canvas(
-                        move |bounds, _, _| *bounds_cell.borrow_mut() = Some(bounds),
-                        |_, _, _, _| {},
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        value_box.flex_1().min_w_0().child(
+                            // Bounds probe: records where the value box actually painted
+                            // so the next click can map pointer-x to a caret index.
+                            gpui::canvas(
+                                move |bounds, _, _| *bounds_cell.borrow_mut() = Some(bounds),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
                     )
-                    .absolute()
-                    .inset_0(),
-                ),
+                    .children(button),
             )
             .children(issue.map(|message| {
                 div()
@@ -1669,32 +1705,14 @@ impl SettingsModal {
             SettingsSection::General => {
                 body = body
                     .child(self.group_label("Import / Export"))
-                    .child(self.field_row(
+                    .child(self.path_row(
                         window,
-                        "Scene collection file (empty: choose in a dialog)",
+                        "Scene collection file",
                         &self.draft.import_export_path.clone(),
                         TextField::ImportExportPath,
+                        Self::browse_collection_path,
                         cx,
                     ))
-                    .child(
-                        self.extra(
-                            "scene collection file browse",
-                            div().flex().child(
-                                action_button(
-                                    "general-browse-collection",
-                                    "Browse…",
-                                    ButtonKind::Plain,
-                                    true,
-                                    self.theme,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.browse_collection_path(cx);
-                                    },
-                                )),
-                            ),
-                        ),
-                    )
                     .child(
                         self.extra(
                             "RevoStream OBS import export scenes",
@@ -1905,30 +1923,14 @@ impl SettingsModal {
                             "record_no_spaces",
                             cx,
                         ))
-                        .child(self.field_row(
+                        .child(self.path_row(
                             window,
                             "Recording path",
                             &self.draft.settings().record_path.clone(),
                             TextField::RecordPath,
+                            Self::browse_record_path,
                             cx,
                         ))
-                        .child(
-                            self.extra(
-                                "recording path browse folder",
-                                div().flex().child(
-                                    action_button(
-                                        "record-path-browse",
-                                        "Browse…",
-                                        ButtonKind::Plain,
-                                        true,
-                                        self.theme,
-                                    )
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.browse_record_path(cx)),
-                                    ),
-                                ),
-                            ),
-                        )
                         .child(self.device_row(
                             "Recording format",
                             "record_format",
