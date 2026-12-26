@@ -61,9 +61,26 @@ pub fn set_startup_cwd(path: PathBuf) {
     let _ = APP_START_CWD.set(path);
 }
 
-/// Bundle identifier used for the standalone (non-Tauri) data directory, so a
-/// packaged GPUI install keeps the same per-user location the Tauri app used.
-pub const STANDALONE_APP_ID: &str = "com.klubuntuprojects.revo";
+/// Names the per-user data directory, and the passwords in the system's store.
+pub const STANDALONE_APP_ID: &str = "com.revoproject.stream";
+/// The same until 0.6.1; `settings::migration` takes that data over.
+pub const OLD_APP_ID: &str = "com.klubuntuprojects.revo";
+
+/// Where versions until 0.6.1 kept their data unless told otherwise.
+pub fn old_data_dirs() -> Vec<PathBuf> {
+    let usual = user_data_dir_from(None, standalone_home());
+    let mut dirs: Vec<PathBuf> = usual
+        .map(|dir| dir.with_file_name(OLD_APP_ID))
+        .into_iter()
+        .collect();
+    // What the launcher of the Windows packages names.
+    #[cfg(target_os = "windows")]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.insert(0, PathBuf::from(local).join(OLD_APP_ID));
+    }
+    dirs.dedup();
+    dirs
+}
 
 /// Per-user data directory for a process that has no GUI framework to ask:
 /// the environment variable wins, then the platform standard location.

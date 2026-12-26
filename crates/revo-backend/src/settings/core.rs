@@ -98,6 +98,7 @@ use revo_core::settings::KEPT_SECRET;
 
 const STREAM_KEY: &str = "stream_key";
 const WEBSOCKET_PASSWORD: &str = "obs_websocket_password";
+pub(super) const SECRETS: [&str; 2] = [STREAM_KEY, WEBSOCKET_PASSWORD];
 
 fn profile_of(settings: &crate::AppSettings) -> &str {
     settings.active_profile.as_deref().unwrap_or("default")

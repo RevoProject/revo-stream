@@ -182,6 +182,8 @@ pub struct ObsBackendRuntime {
     catalog: RefCell<Option<(Instant, Catalog)>>,
     /// The collection as it was before a scene was removed, for undo.
     removed_scenes: std::collections::VecDeque<(String, String)>,
+    /// Data of an older version.
+    data_migration: Option<revo_core::service::DataMigration>,
     /// Installed themes, once read.
     themes: RefCell<Option<Vec<revo_core::models::ThemePackage>>>,
     imported_theme: (u32, String),
@@ -366,7 +368,15 @@ impl ObsBackendRuntime {
     }
 
     pub fn new(root_dir: Option<String>, platform: Box<dyn ObsPlatform + Send>) -> Self {
+        let migrated = crate::settings::migration::take_outcome();
+        let notice = migrated.map(|result| revo_core::service::Notice {
+            count: 1,
+            important: result.is_err(),
+            text: result.unwrap_or_else(|error| error),
+            file: None,
+        });
         Self {
+            data_migration: crate::settings::migration::offer(),
             removed_scenes: Default::default(),
             runtime: ObsRuntime::default(),
             platform,
@@ -390,7 +400,7 @@ impl ObsBackendRuntime {
             themes: RefCell::new(None),
             imported_theme: Default::default(),
             imported_template: Default::default(),
-            notice: Default::default(),
+            notice: notice.unwrap_or_default(),
             obs_was_stopped: false,
             recording_follows_stream: false,
             replay_follows_stream: false,
@@ -672,6 +682,7 @@ impl BackendRuntime for ObsBackendRuntime {
             imported_theme: self.imported_theme.clone(),
             imported_template: self.imported_template.clone(),
             notice: self.notice.clone(),
+            data_migration: self.data_migration.clone(),
             transition_duration_ms: runtime.program_transition_duration_ms,
             transition_params: runtime.program_transition_params.clone(),
             transition_profiles: runtime.transition_profiles.clone(),
@@ -767,6 +778,27 @@ impl ObsBackendRuntime {
                     self.apply_audio_devices();
                 }
                 started
+            }
+            BackendCommand::MigrateData { from } => {
+                if !self.runtime.output_record.is_null()
+                    || !self.runtime.output_stream.is_null()
+                    || self.runtime.replay.is_some()
+                    || self.runtime.virtual_camera.is_some()
+                {
+                    return Err(
+                        "stop the recording, the stream, the replay buffer, and the \
+                                virtual camera first"
+                            .into(),
+                    );
+                }
+                crate::settings::migration::plan(&from)
+            }
+            BackendCommand::DeclineMigration => {
+                let answered = crate::settings::migration::decline();
+                if let Some(migration) = &mut self.data_migration {
+                    migration.ask = false;
+                }
+                answered
             }
             BackendCommand::StopObs => {
                 self.autosave_now();

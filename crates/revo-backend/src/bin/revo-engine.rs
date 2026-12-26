@@ -181,6 +181,7 @@ fn main() {
     }
 
     revo_backend::logging::crash::install();
+    revo_backend::settings::migration::run_planned();
 
     let mut backend = revo_backend::obs_service::ObsBackendRuntime::new(
         None,

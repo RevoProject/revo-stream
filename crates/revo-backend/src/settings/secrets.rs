@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-const SERVICE: &str = "com.klubuntuprojects.revo";
+use crate::utils::fs::{OLD_APP_ID as OLD_SERVICE, STANDALONE_APP_ID as SERVICE};
+
 /// A locked store may wait for the user to unlock it; the engine cannot.
 const STORE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -53,10 +54,15 @@ impl Keyring for SystemKeyring {
     fn get(&self, account: &str) -> Result<Option<String>, String> {
         let account = account.to_owned();
         self.run(
-            move || match keyring::Entry::new(SERVICE, &account)?.get_password() {
-                Ok(value) => Ok(Some(value)),
-                Err(keyring::Error::NoEntry) => Ok(None),
-                Err(error) => Err(error),
+            // Versions until 0.6.1 stored it under their own name.
+            move || {
+                for service in [SERVICE, OLD_SERVICE] {
+                    match keyring::Entry::new(service, &account)?.get_password() {
+                        Err(keyring::Error::NoEntry) => {}
+                        other => return other.map(Some),
+                    }
+                }
+                Ok(None)
             },
         )
     }
@@ -64,14 +70,17 @@ impl Keyring for SystemKeyring {
     fn set(&self, account: &str, value: Option<&str>) -> Result<(), String> {
         let (account, value) = (account.to_owned(), value.map(str::to_owned));
         self.run(move || {
-            let entry = keyring::Entry::new(SERVICE, &account)?;
-            match value {
-                Some(value) => entry.set_password(&value),
-                None => match entry.delete_credential() {
-                    Err(keyring::Error::NoEntry) => Ok(()),
-                    other => other,
-                },
+            if let Some(value) = value {
+                return keyring::Entry::new(SERVICE, &account)?.set_password(&value);
             }
+            // The old one too, or it would come back.
+            for service in [SERVICE, OLD_SERVICE] {
+                match keyring::Entry::new(service, &account)?.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
         })
     }
 }
@@ -159,6 +168,16 @@ impl SecretStore {
         Ok(value)
     }
 
+    /// As [`Self::get`], but leaves everything where it is.
+    fn peek(&self, profile: &str, field: &str) -> Result<Option<String>, String> {
+        let account = self.account(profile, field);
+        match (self.read_file()?.remove(&account), &self.keyring) {
+            (Some(value), _) => Ok(Some(value)),
+            (None, Some(keyring)) => keyring.get(&account),
+            (None, None) => Ok(None),
+        }
+    }
+
     /// Stores a secret; `None` or an empty value deletes it.
     pub fn set(&self, profile: &str, field: &str, value: Option<&str>) -> Result<(), String> {
         let account = self.account(profile, field);
@@ -206,8 +225,29 @@ fn stores() -> std::sync::MutexGuard<'static, HashMap<PathBuf, &'static SecretSt
 
 /// The store of the current data directory.
 pub fn store() -> Result<&'static SecretStore, String> {
-    let dir = crate::settings::core::runtime_data_dir()?;
-    Ok(*stores().entry(dir.clone()).or_insert_with(|| {
+    Ok(store_of(&crate::settings::core::runtime_data_dir()?))
+}
+
+/// Takes over the secrets of another data directory. A profile without one
+/// loses its own, which belonged to a server that is no longer set.
+pub(super) fn copy(from: &Path, to: &Path, profiles: &[String]) -> Result<(), String> {
+    copy_between(store_of(from), store_of(to), profiles)
+}
+
+fn copy_between(from: &SecretStore, to: &SecretStore, profiles: &[String]) -> Result<(), String> {
+    let mut result = Ok(());
+    for profile in profiles {
+        for field in super::core::SECRETS {
+            let copied = from.peek(profile, field);
+            let copied = copied.and_then(|value| to.set(profile, field, value.as_deref()));
+            result = result.and(copied);
+        }
+    }
+    result
+}
+
+fn store_of(dir: &Path) -> &'static SecretStore {
+    *stores().entry(dir.to_path_buf()).or_insert_with(|| {
         let file_only = cfg!(test)
             || std::env::var("REVO_SECRET_STORE").is_ok_and(|kind| kind.trim() == "file");
         let keyring: Option<Box<dyn Keyring>> = if file_only {
@@ -217,8 +257,8 @@ pub fn store() -> Result<&'static SecretStore, String> {
                 unresponsive: AtomicBool::new(false),
             }))
         };
-        Box::leak(Box::new(SecretStore::new(&dir, keyring)))
-    }))
+        Box::leak(Box::new(SecretStore::new(dir, keyring)))
+    })
 }
 
 /// Secrets that must never reach a log. Never blocks on the password store.
@@ -347,5 +387,28 @@ mod tests {
         open().set("test", "stream_key", None).unwrap();
         assert_eq!(open().get("test", "stream_key").unwrap(), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn secrets_follow_the_data_to_another_directory() {
+        let temp = std::env::temp_dir().join(format!("revo-secrets-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(temp.join("old")).unwrap();
+        std::fs::create_dir_all(temp.join("new")).unwrap();
+        let (old, new) = (file_store(&temp.join("old")), file_store(&temp.join("new")));
+        old.set("default", "stream_key", Some("old key")).unwrap();
+        new.set("default", "stream_key", Some("new key")).unwrap();
+        new.set("live", "stream_key", Some("of another server"))
+            .unwrap();
+        let profiles = ["default".to_string(), "live".to_string()];
+        copy_between(&file_store(&temp.join("old")), &new, &profiles).unwrap();
+        let key = |store: &SecretStore, profile| store.get(profile, "stream_key").unwrap();
+        assert_eq!(key(&new, "default").as_deref(), Some("old key"));
+        assert_eq!(key(&new, "live"), None);
+        // The older version still finds its own.
+        assert_eq!(
+            key(&file_store(&temp.join("old")), "default").as_deref(),
+            Some("old key")
+        );
+        std::fs::remove_dir_all(temp).unwrap();
     }
 }

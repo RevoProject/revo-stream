@@ -45,6 +45,13 @@ pub enum BackendCommand {
     SaveReplay,
     StartVirtualCamera,
     StopVirtualCamera,
+    /// Replaces the data with that of an older version found in this folder.
+    /// The engine only notes it; the client then has to replace the engine.
+    MigrateData {
+        from: String,
+    },
+    /// Leaves the data of the older version alone.
+    DeclineMigration,
     /// Saves a picture of a scene, or of what viewers see.
     TakeScreenshot {
         scene: Option<String>,
@@ -442,6 +449,8 @@ pub struct BackendSnapshot {
     pub replay_state: OutputState,
     #[serde(default)]
     pub virtual_camera: OutputState,
+    #[serde(default)]
+    pub data_migration: Option<DataMigration>,
     /// Grow with each failure, so that the same one twice is noticed.
     #[serde(default)]
     pub record_failures: u32,
@@ -533,6 +542,14 @@ pub struct AudioOptions {
     pub sync_ms: i32,
 }
 
+/// Data of an older version, kept in another place.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataMigration {
+    pub from: String,
+    /// The user has not said yet what to do with it.
+    pub ask: bool,
+}
+
 /// Something to tell the user that is not a failure.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
@@ -557,6 +574,7 @@ impl Default for BackendSnapshot {
             recorded_file: None,
             replay_state: OutputState::Idle,
             virtual_camera: OutputState::Idle,
+            data_migration: None,
             record_failures: 0,
             stream_failures: 0,
             stream_state: OutputState::Idle,
