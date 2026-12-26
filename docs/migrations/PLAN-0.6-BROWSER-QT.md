@@ -113,7 +113,7 @@ Gałąź `feature/0.6.2`. Gotowe:
 
 ### 0.7
 Jeszcze nie zaczęte. Uzgodniony zakres:
-- **Multiview**: podgląd wielu scen naraz.
+- **Multiview**: podgląd wielu scen naraz. Jedno kliknięcie daje scenę na podgląd, dwa na program.
 - **Nowy wygląd wtyczek** (okno Plugins).
 - **Doki przeglądarki** (etap 2 niżej), przeniesione z 0.6.x.
 - **Siatka scen jak w vMix**: ikona obok nagłówka Scenes przełącza między dzisiejszą listą a siatką
@@ -122,23 +122,33 @@ Jeszcze nie zaczęte. Uzgodniony zakres:
 - **Zasobnik jak w OBS**: nowa opcja w ustawieniach, żeby minimalizować okno zawsze do zasobnika.
 - **Odłączane moduły** (np. Scenes, Sources, Plugins): prawy przycisk na nagłówku modułu i „Detach”
   otwiera go w osobnym oknie, a przeciągnięcie wstawia go z powrotem.
+- **Zapamiętany układ okien**: odłączone moduły, doki i projektory wracają po restarcie na swoje
+  monitory. Na Waylandzie położenie okna wybiera pulpit.
+- **Kolory scen i źródeł**: własny akcent albo domyślny; kolor sceny widać na liście, w siatce
+  i w multiview.
+- **Suwaki dźwięku zagnieżdżonych scen** w mikserze sceny, która je pokazuje.
+- **WHIP w paczkach** na Linuksa i Windows (opis przy 0.6.1).
+- **Wtyczki OBS wymagające Qt i `obs-websocket`** (opis niżej), np. do sterowania ze Stream Decka.
 
-Zaplanowane na 0.7 już wcześniej:
-- wtyczki OBS wymagające Qt, potem `obs-websocket` (opis niżej)
-- multistream: kilka platform naraz; do ustalenia, czy w wersji otwartej, czy premium
-- drugi, pionowy obraz na TikTok i Shorts
+### 0.8
+Przeniesione z 0.7, bo mocno zmieniają silnik:
+- **Multistream**: kilka platform naraz; do ustalenia, czy w wersji otwartej, czy premium
+- **Drugi, pionowy obraz** na TikTok i Shorts
 
-### 0.8: pomysły, bez decyzji
+Pomysły, bez decyzji:
 - **Konta Twitch i YouTube**: logowanie przez przeglądarkę systemową, tytuł i kategoria transmisji
 - **Czat i alerty** w jednym panelu, bez doków
 - **Automatyka scen**: zmiana sceny według aktywnego okna, czasu lub zdarzenia
-- **Zdalne sterowanie** z telefonu w sieci lokalnej, z parowaniem
 - **Natychmiastowa powtórka** jako źródło na scenie, na bazie Replay Buffer
 - **Goście przez WebRTC** jako osobne źródła obrazu i dźwięku
 - **Dowolne przejścia i filtry z wtyczek**: lista z libobs zamiast stałej (`FUTURE_PLANS_0312.md`)
 - **Katalog wtyczek i motywów** z podpisami i sprawdzaniem zgodności z wersją OBS
 - **Skrypty** (Lua lub Python), jeśli będzie na nie popyt
 - **Własny silnik** na GStreamerze: tylko eksperyment obok libobs, bez terminu
+
+### RevoStream Mobile
+Zapowiedziane, bez terminu i numeru wersji. Samodzielna aplikacja albo pilot do RevoStream na
+komputerze: sterowanie w sieci lokalnej, z parowaniem.
 
 ## Etap 0: OBS 32.1.2 → 33.0.x
 
@@ -264,6 +274,8 @@ Wynik prototypu 3 nie wstrzymuje wersji 0.6.2.
 
 ## Do decyzji
 
+- RevoStream Mobile: osobna aplikacja, pilot czy oba tryby? Czy pilot ma używać protokołu
+  `obs-websocket`, czy własnego?
 - Czy doki w osobnych oknach wystarczą na 0.7 (ADR-004 mówi o doku w aplikacji)?
 - Przeglądarka w każdej paczce czy jako osobny dodatek?
 - Czy `obs-websocket` ma pierwszeństwo przed pozostałymi wtyczkami Qt?
