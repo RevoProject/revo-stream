@@ -248,6 +248,8 @@ pub struct SettingsModal {
     /// every row of a frame.
     filter: Vec<String>,
     issues: Vec<ValidationIssue>,
+    /// Looks at the paths before they are saved.
+    path_check: Option<gpui::Task<()>>,
     /// Rows the search has left over in the section being built.
     hits: Cell<usize>,
     content_scroll: ScrollHandle,
@@ -307,6 +309,7 @@ impl SettingsModal {
             reset_confirm: false,
             filter: Vec::new(),
             issues: Vec::new(),
+            path_check: None,
             hits: Cell::new(0),
             content_scroll: ScrollHandle::new(),
             output_active: false,
@@ -2636,13 +2639,54 @@ impl SettingsModal {
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if !self.draft.is_dirty() {
+        if !self.draft.is_dirty() || self.path_check.is_some() {
             return;
         }
-        match self.draft.commit() {
-            Ok(settings) => cx.emit(SettingsEvent::Saved(settings)),
-            Err(_) => cx.notify(),
+        // What was wrong with the paths may have been put right outside.
+        self.draft.path_issues = None;
+        cx.notify();
+        if !self.draft.validation_errors().is_empty() {
+            return;
         }
+        let (settings, saved) = (self.draft.settings().clone(), self.draft.saved().clone());
+        self.path_check = Some(cx.spawn(async move |modal, cx| {
+            let checked = settings.clone();
+            let issues = cx
+                .background_executor()
+                .spawn(async move { super::settings_state::check_paths(&settings, &saved) })
+                .await;
+            let _ = modal.update(cx, |this, cx| {
+                this.path_check = None;
+                this.paths_checked(checked, issues, cx);
+            });
+        }));
+    }
+
+    /// Saves the settings, or goes to the first path that cannot be used.
+    fn paths_checked(
+        &mut self,
+        checked: revo_core::models::AppSettings,
+        issues: Vec<ValidationIssue>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        if *self.draft.settings() != checked {
+            // Edited meanwhile.
+            return self.confirm(cx);
+        }
+        let Some(first) = issues.first() else {
+            if let Ok(settings) = self.draft.commit() {
+                cx.emit(SettingsEvent::Saved(settings));
+            }
+            return;
+        };
+        let (section, field) = (first.section, first.field);
+        if section == SettingsSection::Output {
+            self.draft.output_tab = OutputTab::Recording;
+        }
+        self.draft.path_issues = Some((checked, issues));
+        self.show_section(section, cx);
+        self.focused_field = field;
     }
 
     /// Drops the unsaved edits the prompt asked about.
@@ -2989,9 +3033,13 @@ impl Render for SettingsModal {
             .flex_row()
             .justify_between()
             .items_center()
+            .gap_3()
             .p_3()
             .child(
+                // A long message must not push the buttons out.
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .child(
@@ -3009,6 +3057,7 @@ impl Render for SettingsModal {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_none()
                     .justify_end()
                     .gap_2()
                     .child(
@@ -3031,9 +3080,14 @@ impl Render for SettingsModal {
                     .child(
                         action_button(
                             "settings-save",
-                            "Save",
+                            match self.path_check {
+                                Some(_) => "Checking…",
+                                None => "Save",
+                            },
                             ButtonKind::Primary,
-                            self.draft.is_dirty() && error_count == 0,
+                            self.draft.is_dirty()
+                                && self.path_check.is_none()
+                                && (error_count == 0 || self.draft.only_path_issues()),
                             theme,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),

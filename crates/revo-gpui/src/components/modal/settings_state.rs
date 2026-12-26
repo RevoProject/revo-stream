@@ -238,6 +238,9 @@ pub struct SettingsDraft {
     /// Whether an exported profile carries the stream key; not persisted, so
     /// every editing session starts without it.
     pub export_stream_key: bool,
+    /// Paths that could not be used, and the settings they are from: any edit
+    /// makes them old.
+    pub path_issues: Option<(AppSettings, Vec<ValidationIssue>)>,
 }
 
 impl SettingsDraft {
@@ -251,7 +254,12 @@ impl SettingsDraft {
             import_export_path: String::new(),
             search: String::new(),
             export_stream_key: false,
+            path_issues: None,
         }
+    }
+
+    pub fn saved(&self) -> &AppSettings {
+        &self.saved
     }
 
     /// Puts the stored key in place of its placeholder, unless the user has
@@ -644,7 +652,20 @@ impl SettingsDraft {
                 ),
             );
         }
+        issues.extend(self.current_path_issues().iter().cloned());
         issues
+    }
+
+    fn current_path_issues(&self) -> &[ValidationIssue] {
+        match &self.path_issues {
+            Some((settings, issues)) if *settings == self.settings => issues,
+            _ => &[],
+        }
+    }
+
+    /// Whether nothing but paths is wrong, which saving looks at again.
+    pub fn only_path_issues(&self) -> bool {
+        self.validation_errors().len() == self.current_path_issues().len()
     }
 
     fn saved_profile_value(&self, key: &str) -> String {
@@ -704,6 +725,109 @@ impl SettingsDraft {
 }
 
 /// Validates the streaming server URL; empty is allowed (unset).
+/// Looks whether the folders of the settings can be used, and creates the one
+/// recordings go to. Reads and writes the disk, so not for the main thread.
+pub fn check_paths(settings: &AppSettings, saved: &AppSettings) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    let mut report = |section, field, result: Result<(), String>| {
+        if let Err(message) = result {
+            issues.push(ValidationIssue {
+                section,
+                field: Some(field),
+                message,
+            });
+        }
+    };
+    let profile = |key: &str| {
+        let value = settings.ui_profile.as_ref().and_then(|map| map.get(key));
+        value.and_then(|value| value.as_str()).unwrap_or("").trim()
+    };
+    let own_format = matches!(profile("record_format"), "" | "auto");
+    report(
+        SettingsSection::Output,
+        TextField::RecordPath,
+        check_target(&settings.record_path, own_format),
+    );
+    const CUSTOM: &str = "record_custom_path";
+    if revo_core::settings::ui_profile_flag(settings, "record_custom_output")
+        && profile("record_custom_type") != "url"
+        && !profile(CUSTOM).is_empty()
+    {
+        // The container is a setting of its own there.
+        report(
+            SettingsSection::Output,
+            TextField::ProfileKey(CUSTOM),
+            check_target(profile(CUSTOM), false),
+        );
+    }
+    // OBS starts without these, so an old value keeps nobody from saving.
+    for (field, path, before) in [
+        (TextField::RootDir, &settings.root_dir, &saved.root_dir),
+        (
+            TextField::ObsPluginsPath,
+            &settings.obs_plugins_path,
+            &saved.obs_plugins_path,
+        ),
+    ] {
+        let path = path.as_deref().unwrap_or("").trim();
+        if path.is_empty() || Some(path) == before.as_deref() {
+            continue;
+        }
+        let found = match std::path::Path::new(path).is_dir() {
+            true => Ok(()),
+            false => Err(format!("there is no folder {path}")),
+        };
+        report(SettingsSection::Other, field, found);
+    }
+    issues
+}
+
+/// Whether files can be written where `path` says, which is a file or a folder.
+/// Creates the folder. `own_format`: the name decides about the container.
+fn check_target(path: &str, own_format: bool) -> Result<(), String> {
+    use std::io::ErrorKind;
+    let text = path.trim();
+    let path = std::path::Path::new(text);
+    if !path.is_absolute() && text != revo_core::settings::default_record_path() {
+        return Err("write the whole path, beginning with the disk or /".into());
+    }
+    let is_folder = text.ends_with(['/', '\\']) || path.is_dir();
+    let folder = match is_folder {
+        true => path,
+        false => path.parent().unwrap_or(path),
+    };
+    let extension = path.extension().filter(|_| own_format && !is_folder);
+    if let Some(extension) = extension.map(|extension| extension.to_string_lossy()) {
+        const KNOWN: [&str; 6] = ["mp4", "m4v", "mkv", "mov", "flv", "ts"];
+        if !KNOWN.contains(&extension.to_ascii_lowercase().as_str()) {
+            return Err(format!(
+                "recording to .{extension} is not supported; use mp4, mkv, mov, flv, or ts"
+            ));
+        }
+    }
+    let reason = |error: std::io::Error| match error.kind() {
+        ErrorKind::PermissionDenied => "you have no permission to write there".to_string(),
+        ErrorKind::ReadOnlyFilesystem => "the disk is read-only".into(),
+        ErrorKind::StorageFull => "the disk is full".into(),
+        ErrorKind::NotADirectory | ErrorKind::AlreadyExists => {
+            "a file is where a folder should be".into()
+        }
+        _ => error.to_string(),
+    };
+    std::fs::create_dir_all(folder).map_err(|error| {
+        let folder = folder.display();
+        format!("the folder {folder} cannot be created: {}", reason(error))
+    })?;
+    // Only writing tells: permissions alone do not know of read-only disks.
+    let probe = folder.join(format!(".revostream-{}", std::process::id()));
+    std::fs::write(&probe, b"").map_err(|error| {
+        let folder = folder.display();
+        format!("the folder {folder} cannot be used: {}", reason(error))
+    })?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
 pub fn validate_stream_url(value: &str) -> Result<(), String> {
     let lower = value.trim().to_ascii_lowercase();
     let known = ["rtmp://", "rtmps://", "srt://", "http://", "https://"];
@@ -734,6 +858,53 @@ mod tests {
         let saved = state.commit().expect("draft should commit");
         assert_eq!(saved.record_path, "/tmp/other.mp4");
         assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn folders_are_created_and_unusable_ones_reported() {
+        let root = std::env::temp_dir().join(format!("revo-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let at = |rest: &str| format!("{}/{rest}", root.display());
+
+        assert_eq!(check_target(&at("new/deep/clip.mkv"), true), Ok(()));
+        assert!(root.join("new/deep").is_dir());
+        assert_eq!(std::fs::read_dir(root.join("new/deep")).unwrap().count(), 0);
+        assert_eq!(check_target(&at("folder/"), true), Ok(()));
+        assert!(root.join("folder").is_dir());
+
+        std::fs::write(root.join("file"), "").unwrap();
+        let error = check_target(&at("file/clip.mkv"), true).unwrap_err();
+        assert!(error.contains("a file is where"), "{error}");
+        assert!(check_target(&at("clip.webm"), true).is_err());
+        assert_eq!(check_target(&at("clip.webm"), false), Ok(()));
+        assert!(check_target("Videos/clip.mkv", true).is_err());
+
+        let saved = default_settings();
+        let mut settings = saved.clone();
+        settings.record_path = at("clip.mkv");
+        settings.obs_plugins_path = Some(at("missing"));
+        let issues = check_paths(&settings, &saved);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].field, Some(TextField::ObsPluginsPath));
+        assert_eq!(check_paths(&settings, &settings).len(), 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn problems_with_paths_last_until_the_next_edit() {
+        let mut state = draft();
+        state.settings.record_path = "/tmp/a.mkv".into();
+        let issue = ValidationIssue {
+            section: SettingsSection::Output,
+            field: Some(TextField::RecordPath),
+            message: "no".into(),
+        };
+        state.path_issues = Some((state.settings.clone(), vec![issue]));
+        assert!(state.commit().is_err());
+        assert!(state.only_path_issues());
+        state.set_field_text(TextField::RecordPath, "/tmp/b.mkv".into());
+        assert!(state.commit().is_ok());
     }
 
     #[test]

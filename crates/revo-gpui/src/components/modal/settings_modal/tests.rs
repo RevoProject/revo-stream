@@ -518,12 +518,14 @@ fn every_section_renders_and_the_keyboard_reaches_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn only_valid_changes_are_saved(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("revo-save-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("file"), "").unwrap();
+    let file = |name: &str| folder.join(name).to_string_lossy().into_owned();
     let (entity, cx) = cx.add_window_view(|_, cx| {
-        SettingsModal::new(
-            revo_core::settings::default_settings(),
-            RevoTheme::future(),
-            cx,
-        )
+        let mut settings = revo_core::settings::default_settings();
+        settings.record_path = file("clip.mkv");
+        SettingsModal::new(settings, RevoTheme::future(), cx)
     });
     let mut events = cx.events(&entity);
     let url = |cx: &mut gpui::VisualTestContext, text: &str| {
@@ -539,6 +541,26 @@ fn only_valid_changes_are_saved(cx: &mut TestAppContext) {
     assert!(events.try_recv().is_err());
     url(cx, "rtmp://host/app");
     assert!(matches!(events.try_recv(), Ok(SettingsEvent::Saved(_))));
+
+    // A path that cannot be used is asked for again, and shown.
+    let path = |cx: &mut gpui::VisualTestContext, path: String| {
+        entity.update(cx, |modal, _| {
+            modal.draft.set_field_text(TextField::RecordPath, path);
+        });
+        cx.simulate_keystrokes("ctrl-s");
+    };
+    path(cx, file("file/clip.mkv"));
+    assert!(events.try_recv().is_err());
+    entity.update(cx, |modal, _| {
+        assert_eq!(modal.draft.active_section, SettingsSection::Output);
+        assert_eq!(modal.draft.output_tab, OutputTab::Recording);
+        assert_eq!(modal.focused_field, Some(TextField::RecordPath));
+        assert!(modal.draft.field_issue(TextField::RecordPath).is_some());
+    });
+    path(cx, file("new/clip.mkv"));
+    assert!(matches!(events.try_recv(), Ok(SettingsEvent::Saved(_))));
+    assert!(folder.join("new").is_dir());
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
