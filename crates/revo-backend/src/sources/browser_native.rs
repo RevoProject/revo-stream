@@ -3,9 +3,8 @@
 //! Without it, `super::browser` offers snapshots of an installed browser.
 
 use std::{
-    hash::{Hash, Hasher},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 use revo_core::settings::BROWSER_ACCELERATION_KEY;
@@ -94,7 +93,7 @@ pub fn open_dev_tools(runtime: &crate::ObsRuntime, id: &str) -> Result<String, S
 pub struct Page {
     source: *mut revo_lib::obs::obs_weak_source,
     /// Of the picture sent last.
-    shown: Option<u64>,
+    shown: Option<Arc<CapturedPreviewFrame>>,
 }
 
 // SAFETY: a weak reference is counted atomically and may be used on any thread.
@@ -135,7 +134,7 @@ impl Page {
     pub fn frame(
         &mut self,
         runtime: &mut crate::ObsRuntime,
-    ) -> Result<Option<CapturedPreviewFrame>, String> {
+    ) -> Result<Option<Arc<CapturedPreviewFrame>>, String> {
         if !runtime.initialized || runtime.preview_view.is_null() {
             return Err("OBS is not running".into());
         }
@@ -159,16 +158,15 @@ impl Page {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel[3] = 255;
         }
-        let mut hasher = std::hash::DefaultHasher::new();
-        (width, height, &pixels).hash(&mut hasher);
-        let hash = Some(hasher.finish());
-        if self.shown == hash {
+        let frame = CapturedPreviewFrame::from_parts(width, height, pixels);
+        if self.shown.as_deref().is_some_and(|shown| {
+            (shown.width(), shown.height()) == (width, height) && shown.pixels() == frame.pixels()
+        }) {
             return Ok(None);
         }
-        self.shown = hash;
-        Ok(Some(CapturedPreviewFrame::from_parts(
-            width, height, pixels,
-        )))
+        let frame = Arc::new(frame);
+        self.shown = Some(Arc::clone(&frame));
+        Ok(Some(frame))
     }
 
     /// One event with the names the interaction window uses. The point is in

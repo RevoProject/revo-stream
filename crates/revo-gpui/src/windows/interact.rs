@@ -19,7 +19,7 @@ use gpui::{
 
 #[cfg(feature = "obs-backend")]
 use crate::services::{
-    interact_close_session, interact_dispatch_key, interact_dispatch_mouse, interact_frame_png,
+    interact_close_session, interact_dispatch_key, interact_dispatch_mouse, interact_frame,
     interact_reapply, open_interaction_session,
 };
 use crate::services::{AnyBackend, BackendError, InteractKeyPayload, InteractMousePayload};
@@ -30,8 +30,11 @@ use crate::windows::frame::framed;
 /// same 1280x720 surface).
 pub const INTERACT_VIEWPORT: (u32, u32) = (1280, 720);
 
-/// Frame poll cadence matching the Svelte `setTimeout(..., 120)` loop.
-pub const INTERACT_FRAME_POLL_MS: u64 = 120;
+/// Time between two looks at the page. Without a change there, nothing is drawn.
+pub const INTERACT_FRAME_POLL_MS: u64 = 66;
+
+/// Shown above the page.
+const USAGE: &str = "Click and type in the page as in a browser";
 
 /// Pointer-move throttle window matching the Svelte `movePending` guard.
 pub const MOVE_THROTTLE_MS: u128 = 30;
@@ -400,20 +403,6 @@ pub fn keystroke_identity(control: bool, alt: bool, platform: bool, key: &str) -
     format!("{control}-{alt}-{platform}-{key}")
 }
 
-/// The status/last-pointer summary shown in the header.
-pub fn header_summary(
-    status: &str,
-    last_pointer: Option<(i64, i64, i64)>,
-    keys_held: usize,
-) -> String {
-    match last_pointer {
-        Some((x, y, buttons)) => {
-            format!("{status} — pointer ({x}, {y}) buttons {buttons}, keys {keys_held}")
-        }
-        None => format!("{status} — pointer (-, -), keys {keys_held}"),
-    }
-}
-
 pub struct InteractWindow {
     pub source_id: Option<String>,
     pub viewport: (u32, u32),
@@ -480,8 +469,8 @@ impl InteractWindow {
     }
 
     /// Opens the CDP session (obs backend, browser source required) or falls
-    /// back to the documented mock placeholder, then starts the 120 ms
-    /// frame-poll loop on success.
+    /// back to the documented mock placeholder, then starts the frame-poll
+    /// loop on success.
     fn start_session(&mut self, cx: &mut Context<'_, Self>) {
         if self.source_id.is_none() {
             self.phase = InteractSessionPhase::Failed("No source selected".into());
@@ -503,7 +492,7 @@ impl InteractWindow {
                     .update(cx, |window, cx| {
                         window.phase = advance_session_phase(outcome.clone());
                         if window.phase == InteractSessionPhase::Ready {
-                            window.status = "Interaction session ready".into();
+                            window.status = USAGE.into();
                         }
                         cx.notify();
                     })
@@ -527,7 +516,7 @@ impl InteractWindow {
     }
 
     /// Bounded frame loop: newest CDP frame lands on the foreground context
-    /// every 120 ms; the owned task cancels on view drop.
+    /// when the page changed; the owned task cancels on view drop.
     #[cfg(feature = "obs-backend")]
     fn spawn_frame_poll(&self, cx: &mut Context<'_, Self>) -> Task<()> {
         let backend = self.backend.clone();
@@ -540,11 +529,7 @@ impl InteractWindow {
             let source_id = source_id.clone();
             let frame = cx
                 .background_executor()
-                .spawn(async move {
-                    interact_frame_png(&backend, &source_id).map(|data_uri| {
-                        data_uri.and_then(|uri| crate::services::decode_png_data_uri(&uri))
-                    })
-                })
+                .spawn(async move { interact_frame(&backend, &source_id) })
                 .await;
             let alive = window
                 .update(cx, |window, cx| window.apply_frame(frame, cx))
@@ -563,14 +548,13 @@ impl InteractWindow {
         cx: &mut Context<'_, Self>,
     ) {
         match frame {
-            Ok(image) => {
-                if let Some(image) = &image {
-                    let size = image.size(0);
-                    self.viewport = (size.width.0 as u32, size.height.0 as u32);
-                }
-                // An undecodable frame keeps the previous picture.
-                self.frame_image = image.or(self.frame_image.take());
-                self.status = "Receiving browser frames (120ms loop)".into();
+            // Drawing the window again for the same page is work for nothing.
+            Ok(None) => return,
+            Ok(Some(image)) => {
+                let size = image.size(0);
+                self.viewport = (size.width.0 as u32, size.height.0 as u32);
+                self.frame_image = Some(image);
+                self.status = USAGE.into();
             }
             Err(error) => {
                 self.phase = InteractSessionPhase::Failed(format!("frame poll failed: {error}"));
@@ -599,7 +583,7 @@ impl InteractWindow {
 
     /// Central typed-event handler: pointer/key bookkeeping stays structural
     /// in every mode; remote dispatch only happens for the obs backend.
-    pub fn handle_interact_event(&mut self, event: InteractEvent, cx: &mut Context<'_, Self>) {
+    pub fn handle_interact_event(&mut self, event: InteractEvent, _: &mut Context<'_, Self>) {
         match &event {
             InteractEvent::PointerDown { x, y, buttons, .. }
             | InteractEvent::PointerUp { x, y, buttons, .. }
@@ -609,15 +593,9 @@ impl InteractWindow {
             InteractEvent::Wheel { x, y, .. } => {
                 self.last_pointer = Some((*x, *y, 0));
             }
-            InteractEvent::KeyDown { key, code, .. } => {
-                self.status = format!("Key down: {key} ({code})");
-            }
-            InteractEvent::KeyUp { key, .. } => {
-                self.status = format!("Key up: {key}");
-            }
+            InteractEvent::KeyDown { .. } | InteractEvent::KeyUp { .. } => {}
         }
         self.dispatch_remote(&event);
-        cx.notify();
     }
 
     /// Hands the event to the thread that sends them in order: a release that
@@ -670,11 +648,7 @@ impl Render for InteractWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.retirement.rendered(&self.frame_image, window);
         let theme = self.theme;
-        let summary = header_summary(
-            &status_line(&self.phase, &self.status),
-            self.last_pointer,
-            self.keys_held.len(),
-        );
+        let summary = status_line(&self.phase, &self.status);
 
         let frame_bounds_slot = Arc::clone(&self.frame_bounds);
         let frame_overlay = canvas(
@@ -1104,18 +1078,6 @@ mod tests {
         assert_ne!(
             keystroke_identity(false, false, false, "a"),
             keystroke_identity(true, false, false, "a")
-        );
-    }
-
-    #[test]
-    fn header_summary_formats_pointer_and_keys() {
-        assert_eq!(
-            header_summary("ready", Some((10, 20, 1)), 2),
-            "ready — pointer (10, 20) buttons 1, keys 2"
-        );
-        assert_eq!(
-            header_summary("ready", None, 0),
-            "ready — pointer (-, -), keys 0"
         );
     }
 }

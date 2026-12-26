@@ -15,9 +15,8 @@ pub use engine::EngineClient;
 pub use mock::MockBackendRuntime;
 #[cfg(feature = "obs-backend")]
 pub use obs::{
-    capture_preview_frame, capture_scene_frame, decode_png_data_uri, interact_close_session,
-    interact_dispatch_key, interact_dispatch_mouse, interact_frame_png, interact_reapply,
-    open_interaction_session,
+    capture_preview_frame, capture_scene_frame, interact_close_session, interact_dispatch_key,
+    interact_dispatch_mouse, interact_frame, interact_reapply, open_interaction_session,
 };
 pub use revo_core::service::{BackendCommand, BackendError, BackendRuntime, BackendSnapshot};
 
@@ -33,6 +32,7 @@ pub fn preview_frame_image(
         image::Frame::new(buffer),
     ])))
 }
+
 /// Drops a picture that is already shown: drawing the window again for it is
 /// work for nothing.
 pub fn unless_shown(
@@ -61,7 +61,6 @@ fn a_picture_is_shown_once() {
     assert!(unless_shown(image(2, 1), Some(&image(1, 1))).is_some());
     assert!(unless_shown(image(1, 2), Some(&image(1, 1))).is_some());
 }
-
 
 /// Time between preview frames, in milliseconds. `software` means there is no
 /// usable GPU: every redraw then costs the CPU the whole window, so the picture

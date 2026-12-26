@@ -122,7 +122,7 @@ def interact(engine, source, log):
     def ask(request, **values):
         reply = engine.request(
             lambda i: {request: {"request_id": i, "source_id": source, **values}})
-        return reply.get("data_uri")
+        return reply.get("size")
 
     def click(x, y):
         for kind, buttons in (("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)):
@@ -130,7 +130,7 @@ def interact(engine, source, log):
                 click_count=1, delta_x=0, delta_y=0)
 
     ask("InteractOpen")
-    if not until(lambda: (ask("InteractFrame") or "").startswith("data:image/png"), 10):
+    if not until(lambda: ask("InteractFrame") == (640, 360), 10):
         raise SystemExit("the page sends no pictures to the interaction window")
     # Chromium ignores clicks until a new page has settled.
     if not until(lambda: click(80, 60) or CLICKED in log(), 10):

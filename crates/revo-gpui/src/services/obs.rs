@@ -11,6 +11,7 @@
 use revo_core::ipc::{DebugLogEntry, PreviewFrame};
 use revo_core::service::{BackendError, BackendService};
 
+use crate::services::engine::PagePicture;
 pub use crate::services::engine::{EngineClient, EngineEvents};
 
 /// Collects what the engine reported on its own and lets a crashed one be
@@ -151,7 +152,7 @@ pub fn clear_debug_logs(service: &BackendService<EngineClient>) -> Result<(), Ba
 /// Decodes a `data:image/png;base64,...` reply into a GPU-ready image. Runs on
 /// a background thread. Interaction frames stay PNG: they come from a CDP
 /// screencast, not from libobs, and are not on the preview path.
-pub fn decode_png_data_uri(data_uri: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+fn decode_png_data_uri(data_uri: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
     use base64::Engine as _;
     const PREFIX: &str = "data:image/png;base64,";
     let payload = data_uri.strip_prefix(PREFIX)?;
@@ -189,17 +190,20 @@ pub fn open_interaction_session(
     }
 }
 
-/// Newest frame of the source's browser session as a data URI; `None` when the
-/// page looks the same as last time. Blocks on the browser, so background
-/// threads only.
-pub fn interact_frame_png(
+/// Newest picture of the page the user is working in; `None` when it looks the
+/// same as last time. Background threads only.
+pub fn interact_frame(
     backend: &super::AnyBackend,
     source_id: &str,
-) -> Result<Option<String>, BackendError> {
+) -> Result<Option<std::sync::Arc<gpui::RenderImage>>, BackendError> {
     let source_id = source_id.to_owned();
     match backend {
         super::AnyBackend::Obs(service) => {
-            detached(service, move |client| client.interact_frame(&source_id))
+            let picture = detached(service, move |client| client.interact_frame(&source_id))?;
+            Ok(picture.and_then(|picture| match picture {
+                PagePicture::Raw(frame) => super::preview_frame_image(frame),
+                PagePicture::Png(uri) => decode_png_data_uri(&uri),
+            }))
         }
         super::AnyBackend::Mock(_) => Err(BackendError::Runtime(
             "interaction frames require the obs backend".into(),

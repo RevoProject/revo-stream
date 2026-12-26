@@ -18,7 +18,6 @@ use revo_core::transport::EngineStream;
 use revo_core::wire::{FrameReader, FrameWriter, PreviewPixels};
 
 use crate::obs_service::ObsBackendRuntime;
-use crate::runtime::preview::encode_screenshot;
 use crate::runtime::preview::{CapturedPreviewFrame, PendingSceneFrame};
 use crate::sources::{browser_interact, browser_native};
 
@@ -381,10 +380,15 @@ fn apply_request(
                 Some(page) => page.frame(&mut backend.runtime),
                 None => Err(PAGE_CLOSED.into()),
             };
-            browser.interact(request_id, move || {
-                let frame = frame?;
-                frame.as_ref().map(encode_screenshot).transpose()
-            });
+            let answer = match frame {
+                Ok(Some(frame)) => match writer.reply_preview(request_id, frame) {
+                    Ok(()) => return Ok(true),
+                    Err(error) => Err(format!("The page cannot be shown: {error}")),
+                },
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            browser.interact(request_id, move || answer);
         }
         UiToEngine::InteractFrame {
             request_id,

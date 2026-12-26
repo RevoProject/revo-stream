@@ -63,9 +63,10 @@ class Engine:
         head = self.exactly(4)
         if head == b"RVPF":
             rest = self.exactly(20)
-            self.exactly(struct.unpack("<I", rest[16:])[0])
+            request, width, height, length = struct.unpack("<QIII", rest)
+            self.exactly(length)
             self.frames += 1
-            return {}
+            return {"Picture": {"request_id": request, "size": (width, height)}}
         return json.loads(self.exactly(struct.unpack("<I", head)[0]))
 
     def request(self, build):

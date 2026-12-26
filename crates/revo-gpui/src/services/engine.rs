@@ -54,6 +54,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// A picture of a page: from the browser of OBS as it is, from a separately
+/// installed one as a PNG data URI.
+pub enum PagePicture {
+    Raw(PreviewFrame),
+    Png(String),
+}
+
 enum Reply {
     Control(EngineToUi),
     Preview(PreviewFrame),
@@ -600,13 +607,20 @@ impl EngineClient {
         .map(|_| ())
     }
 
-    /// Fetches the newest browser-source frame from its CDP session.
-    pub fn interact_frame(&mut self, source_id: &str) -> Result<Option<String>, BackendError> {
+    /// The page as it looks now; `None` when it looks the same as last time.
+    pub fn interact_frame(&mut self, source_id: &str) -> Result<Option<PagePicture>, BackendError> {
         let source_id = source_id.to_owned();
-        self.interact(|request_id| UiToEngine::InteractFrame {
-            request_id,
-            source_id,
-        })
+        let reply =
+            self.connection()?
+                .request(INTERACT_TIMEOUT, |request_id| UiToEngine::InteractFrame {
+                    request_id,
+                    source_id,
+                });
+        match reply? {
+            Reply::Preview(frame) => Ok(Some(PagePicture::Raw(frame))),
+            reply => expect_reply!(Ok::<_, BackendError>(reply),
+                EngineToUi::InteractReply { data_uri, .. } => data_uri.map(PagePicture::Png)),
+        }
     }
 
     /// Forwards one typed mouse interaction (Svelte payload fields).
