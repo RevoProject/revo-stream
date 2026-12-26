@@ -9,6 +9,7 @@
   there is a page to go back or forward to, and "revo_navigate" goes there.
 - A setting chooses what the page takes the browser for, its user agent.
 - Addresses can be blocked, from a list in the settings and from a file.
+- A new source shows the page of RevoStream.
 
 Usage: patch-obs-browser.py OBS_BROWSER_SOURCE
 Running it twice changes nothing; a source it does not know is an error.
@@ -273,6 +274,10 @@ public:
 ]
 
 PLUGIN = [
+    (
+        '"url", "https://obsproject.com/browser-source"',
+        '"url", "https://revostream.in"',
+    ),
     (
         """	obs_property_t *p = obs_properties_add_text(props, "css",""",
         """	obs_property_t *agents = obs_properties_add_list(props, "revo_user_agent", "Browser identity (user agent)",
