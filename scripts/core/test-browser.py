@@ -29,6 +29,7 @@ from soak import PROTOCOL, Engine
 MARK = "revo browser test"
 CLICKED, TYPED = "revo page clicked", "revo page typed a.b"
 STYLED = "revo page styled"
+AGENT = "revo page agent iPhone"
 PAGE = f"""<!doctype html><title>test</title><style>body {{ margin: 0; background: #fff }}
 button {{ position: absolute; left: 40px; top: 40px; width: 80px; height: 40px }}
 input {{ position: absolute; left: 40px; top: 120px; width: 200px }}
@@ -39,9 +40,14 @@ document.querySelector("button").onclick = () => report("{CLICKED}");
 document.querySelector("input").onkeydown = event => {{
   if (event.key == "Enter") report("revo page typed " + event.target.value) }};
 report("{MARK}");
+if (navigator.userAgent.includes("iPhone")) report("{AGENT}");
 const styled = setInterval(() => {{
   if (getComputedStyle(document.body).outlineWidth != "7px") return;
   clearInterval(styled); report("{STYLED}") }}, 200)</script>"""
+
+
+# What the server was told.
+AGENTS = []
 
 
 class PackagedEngine(Engine):
@@ -111,6 +117,7 @@ def tools_window():
 def serve():
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            AGENTS.append(self.headers.get("User-Agent", ""))
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
@@ -205,6 +212,12 @@ def check(engine, log):
     if not until(lambda: STYLED in log(), 20):
         raise SystemExit("the page does not use the CSS of its source")
     print("  the page uses the CSS of its source")
+
+    engine.command({"UpdateSource": {"update": {"id": source, "name": "", "source_type": "",
+                                                "params": {"revo_user_agent": "iphone"}}}})
+    if not until(lambda: AGENT in log() and any("iPhone" in agent for agent in AGENTS), 20):
+        raise SystemExit("the page does not see the chosen user agent")
+    print("  the page sees the chosen user agent")
 
     engine.command({"OpenDevTools": source})
     if not until(tools_window, 20):
