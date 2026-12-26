@@ -61,6 +61,18 @@ pub enum BackendCommand {
     },
     RemoveScene(String),
     AddScene(String),
+    /// A scene with the same sources as another, placed after it.
+    DuplicateScene {
+        from: String,
+        to: String,
+    },
+    /// Adds the filters of the source named `from` to those of an item.
+    PasteFilters {
+        from: String,
+        to: String,
+    },
+    /// Every microphone: that of the settings and those in scenes.
+    SetMicrophonesMuted(bool),
     AddSource {
         name: String,
         source_type: String,
@@ -438,6 +450,11 @@ pub struct BackendSnapshot {
     pub locked_sources: Vec<String>,
     pub source_volumes: Vec<(String, u32)>,
     pub muted_sources: Vec<String>,
+    /// Whether every microphone is muted; `None` without one.
+    #[serde(default)]
+    pub mic_muted: Option<bool>,
+    #[serde(default)]
+    pub audio_options: Vec<(String, AudioOptions)>,
     pub volume_locked_sources: Vec<String>,
     pub transition_kind: Option<String>,
     #[serde(default)]
@@ -489,6 +506,21 @@ pub struct BackendSnapshot {
     pub media: Vec<MediaStatus>,
 }
 
+/// Shortest and longest delay of a sound, in milliseconds, as OBS has them.
+pub const SYNC_RANGE_MS: (i32, i32) = (-950, 20_000);
+
+/// What the mixer's advanced dialog changes on one source.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioOptions {
+    /// 0 off, 1 only to the monitor, 2 to both.
+    pub monitoring: u8,
+    /// -100 (left) to 100 (right).
+    pub balance_pan: i32,
+    /// Tracks from 1.
+    pub tracks: Vec<u8>,
+    pub sync_ms: i32,
+}
+
 /// Something to tell the user that is not a failure.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
@@ -528,6 +560,8 @@ impl Default for BackendSnapshot {
             locked_sources: Vec::new(),
             source_volumes: Vec::new(),
             muted_sources: Vec::new(),
+            mic_muted: None,
+            audio_options: Vec::new(),
             volume_locked_sources: Vec::new(),
             transition_kind: Some("fade".into()),
             themes: Vec::new(),

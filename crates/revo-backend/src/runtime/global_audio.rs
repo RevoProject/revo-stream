@@ -42,6 +42,7 @@ pub fn apply(runtime: &mut crate::ObsRuntime, settings: &AppSettings) {
         if runtime.global_audio.get(&channel) == wanted.as_ref() {
             continue;
         }
+        let muted = !desktop && microphones_muted() == Some(true);
         // SAFETY: libobs is running; the channel holds its own reference.
         unsafe {
             let source = wanted.as_deref().map_or(std::ptr::null_mut(), |id| {
@@ -51,6 +52,13 @@ pub fn apply(runtime: &mut crate::ObsRuntime, settings: &AppSettings) {
             if !source.is_null() {
                 revo_lib::obs::obs_source_release(source);
             }
+        }
+        // Another microphone does not go live because the last one was muted.
+        if muted {
+            each_microphone(|source| {
+                // SAFETY: the source is alive for this call.
+                unsafe { revo_lib::obs::obs_source_set_muted(source, true) }
+            });
         }
         match wanted {
             Some(id) => runtime.global_audio.insert(channel, id),
@@ -82,6 +90,72 @@ unsafe fn create(kind: &CStr, name: &CStr, device: &str) -> *mut revo_lib::obs::
     source
 }
 
+/// Whether a source type records a microphone or another audio input.
+fn is_microphone(kind: &str) -> bool {
+    kind.contains("input_capture") && !kind.contains("video")
+}
+
+/// Runs `visit` for the microphone of the settings and those in any scene.
+/// libobs has to be running.
+fn each_microphone(mut visit: impl FnMut(*mut revo_lib::obs::obs_source)) {
+    unsafe extern "C" fn collect(
+        list: *mut std::os::raw::c_void,
+        source: *mut revo_lib::obs::obs_source,
+    ) -> bool {
+        let id = revo_lib::obs::obs_source_get_unversioned_id(source);
+        if !id.is_null() && is_microphone(&CStr::from_ptr(id).to_string_lossy()) {
+            let source = revo_lib::obs::obs_source_get_ref(source);
+            if !source.is_null() {
+                (*list.cast::<Vec<*mut revo_lib::obs::obs_source>>()).push(source);
+            }
+        }
+        true
+    }
+    let mut sources: Vec<*mut revo_lib::obs::obs_source> = Vec::new();
+    // SAFETY: every collected source has a reference of its own until released.
+    unsafe {
+        revo_lib::obs::obs_enum_sources(Some(collect), &mut sources as *mut _ as *mut _);
+        for (channel, _, desktop, _) in DEVICES {
+            // Private sources are not in the list above.
+            let source = match desktop {
+                true => std::ptr::null_mut(),
+                false => revo_lib::obs::obs_get_output_source(channel),
+            };
+            if !source.is_null() {
+                sources.push(source);
+            }
+        }
+        for source in sources {
+            visit(source);
+            revo_lib::obs::obs_source_release(source);
+        }
+    }
+}
+
+/// Whether every microphone is muted; `None` without one.
+pub fn microphones_muted() -> Option<bool> {
+    let mut muted = None;
+    each_microphone(|source| {
+        // SAFETY: the source is alive for this call.
+        let this = unsafe { revo_lib::obs::obs_source_muted(source) };
+        muted = Some(muted.unwrap_or(true) && this);
+    });
+    muted
+}
+
+pub fn mute_microphones(muted: bool) -> Result<String, String> {
+    let mut count = 0;
+    each_microphone(|source| {
+        // SAFETY: the source is alive for this call.
+        unsafe { revo_lib::obs::obs_source_set_muted(source, muted) };
+        count += 1;
+    });
+    match count {
+        0 => Err("there is no microphone; choose one in Settings > Audio".into()),
+        _ => Ok(format!("microphones muted: {muted} ({count})")),
+    }
+}
+
 /// Must run before OBS shuts down.
 pub fn release(runtime: &mut crate::ObsRuntime) {
     for (channel, ..) in DEVICES {
@@ -106,4 +180,24 @@ fn nothing_is_captured_unless_chosen() {
         Some("alsa_input.x")
     );
     assert_eq!(device(&settings("x"), "audio_desktop_device"), None);
+}
+
+#[cfg(test)]
+#[test]
+fn only_audio_inputs_are_microphones() {
+    for kind in [
+        "pulse_input_capture",
+        "wasapi_input_capture",
+        "alsa_input_capture",
+    ] {
+        assert!(is_microphone(kind), "{kind}");
+    }
+    for kind in [
+        "pulse_output_capture",
+        "v4l2_input",
+        "xshm_input",
+        "wasapi_process_output_capture",
+    ] {
+        assert!(!is_microphone(kind), "{kind}");
+    }
 }

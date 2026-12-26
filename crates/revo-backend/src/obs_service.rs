@@ -47,6 +47,9 @@ fn changes_collection(command: &BackendCommand) -> bool {
             | ReorderScene { .. }
             | RemoveScene(_)
             | AddScene(_)
+            | DuplicateScene { .. }
+            | PasteFilters { .. }
+            | SetMicrophonesMuted(_)
             | AddSource { .. }
             | AddExistingSource(_)
             | SetTransition { .. }
@@ -635,6 +638,14 @@ impl BackendRuntime for ObsBackendRuntime {
                 .map(|flags| (flags.id.clone(), flags.volume_percent))
                 .collect(),
             muted_sources: having(|flags| flags.muted),
+            mic_muted: match runtime.initialized {
+                true => crate::runtime::global_audio::microphones_muted(),
+                false => None,
+            },
+            audio_options: flags
+                .iter()
+                .map(|flags| (flags.id.clone(), flags.audio.clone()))
+                .collect(),
             volume_locked_sources: having(|flags| flags.volume_locked),
             transition_kind: Some(runtime.program_transition_kind.clone()),
             themes: self
@@ -837,6 +848,16 @@ impl ObsBackendRuntime {
             }
             BackendCommand::RemoveScene(name) => scene_ops::remove_scene(&mut self.runtime, name),
             BackendCommand::AddScene(name) => scene_ops::create_scene(&mut self.runtime, name),
+            BackendCommand::DuplicateScene { from, to } => {
+                scene_ops::duplicate_scene(&mut self.runtime, &from, &to)
+            }
+            BackendCommand::PasteFilters { from, to } => {
+                source_ops::paste_filters(&self.runtime, &from, &to)
+            }
+            BackendCommand::SetMicrophonesMuted(muted) => match self.runtime.initialized {
+                true => crate::runtime::global_audio::mute_microphones(muted),
+                false => Err("OBS is not running".into()),
+            },
             BackendCommand::AddSource {
                 name,
                 source_type,

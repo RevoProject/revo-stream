@@ -1318,7 +1318,7 @@ fn apply_audio_runtime_params(
                 "on" | "monitor_and_output" | "output" => 2,
                 _ => 0,
             };
-            revo_lib::obs::obs_source_set_monitoring_type(source, monitoring_type);
+            crate::sources::source_flags::set_monitoring(source, monitoring_type);
         }
 
         // -100 (left) to 100 (right); libobs takes 0 to 1 with 0.5 in the middle.
@@ -1328,6 +1328,12 @@ fn apply_audio_runtime_params(
         {
             let balance = ((pan.clamp(-100., 100.) + 100.) / 200.).clamp(0., 1.);
             revo_lib::obs::obs_source_set_balance_value(source, balance);
+        }
+
+        if let Some(sync) = params.get("sync_ms").and_then(|v| v.parse::<i32>().ok()) {
+            let (shortest, longest) = revo_core::service::SYNC_RANGE_MS;
+            let nanoseconds = i64::from(sync.clamp(shortest, longest)) * 1_000_000;
+            revo_lib::obs::obs_source_set_sync_offset(source, nanoseconds);
         }
 
         if let Some(tracks_raw) = params.get("audio_tracks") {
@@ -1346,7 +1352,7 @@ fn apply_audio_runtime_params(
             if mixers_mask == 0 {
                 mixers_mask = 1;
             }
-            revo_lib::obs::obs_source_set_audio_mixers(source, mixers_mask);
+            crate::sources::source_flags::set_tracks(source, mixers_mask);
         }
 
         if let Some(muted) = params.get("muted") {
@@ -1484,6 +1490,34 @@ unsafe extern "C" fn collect_filter_names_cb(
 
 /// Collects one source's filter list (name, kind from the filter's id,
 /// enabled state, current settings as strings).
+/// Adds copies of the filters of the source named `from` to those of the item
+/// `to`. libobs copies them, so settings of any plugin stay complete.
+pub fn paste_filters(runtime: &crate::ObsRuntime, from: &str, to: &str) -> Result<String, String> {
+    let name = std::ffi::CString::new(from).map_err(|_| "invalid source name".to_string())?;
+    crate::sources::source_flags::with_scene_item(runtime, to, |_, target| {
+        // SAFETY: the target is alive for this call, and `source` is released.
+        unsafe {
+            let source = revo_lib::obs::obs_get_source_by_name(name.as_ptr());
+            if source.is_null() {
+                return Err(format!("there is no source '{from}' any more"));
+            }
+            let before = revo_lib::obs::obs_source_filter_count(target);
+            let copied = match source == target {
+                true => Err("these are the filters of this source".to_string()),
+                false => {
+                    revo_lib::obs::obs_source_copy_filters(target, source);
+                    Ok(revo_lib::obs::obs_source_filter_count(target) - before)
+                }
+            };
+            revo_lib::obs::obs_source_release(source);
+            match copied? {
+                0 => Err("none of these filters fits this source".to_string()),
+                count => Ok(format!("filters pasted: {count}")),
+            }
+        }
+    })?
+}
+
 pub fn get_source_filters(
     runtime: &crate::ObsRuntime,
     source_id: String,

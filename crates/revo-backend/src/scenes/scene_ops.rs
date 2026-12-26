@@ -375,6 +375,74 @@ pub fn create_scene(runtime: &mut crate::ObsRuntime, name: String) -> Result<Str
     Ok(format!("created {trimmed}"))
 }
 
+/// Makes a scene with the same sources, not copies of them, as OBS does. The
+/// scene on air stays.
+pub fn duplicate_scene(
+    runtime: &mut crate::ObsRuntime,
+    from: &str,
+    to: &str,
+) -> Result<String, String> {
+    let to = to.trim();
+    if to.is_empty() {
+        return Err("scene name required".to_string());
+    }
+    if runtime.scenes.contains_key(to) {
+        return Err("scene already exists".to_string());
+    }
+    let original = runtime.scenes.get(from).ok_or("scene not found")?;
+    let name = std::ffi::CString::new(to).map_err(|_| "scene name invalid".to_string())?;
+    let items = |scene| {
+        let mut items: Vec<*mut revo_lib::obs::obs_scene_item> = Vec::new();
+        // SAFETY: the scene is alive and the callback only fills the list.
+        unsafe {
+            revo_lib::obs::obs_scene_enum_items(
+                scene,
+                Some(crate::scenes::scene_items::collect_scene_items_cb),
+                &mut items as *mut _ as *mut std::os::raw::c_void,
+            );
+        }
+        items
+    };
+    // SAFETY: the original is alive; the new scene is owned by its state below.
+    let (scene, source) = unsafe {
+        let scene = revo_lib::obs::obs_scene_duplicate(
+            original.scene,
+            name.as_ptr(),
+            revo_lib::obs::obs_scene_duplicate_type_OBS_SCENE_DUP_REFS,
+        );
+        if scene.is_null() {
+            return Err("failed to duplicate the scene".to_string());
+        }
+        (scene, revo_lib::obs::obs_scene_get_source(scene))
+    };
+    let mut state = crate::SceneState::new(to.to_string(), scene, source);
+    let (before, after) = (items(original.scene), items(scene));
+    // The items keep their ids, by which the program knows them.
+    if before.len() == after.len() {
+        for (old, new) in before.into_iter().zip(after) {
+            if old == original.item_accent {
+                state.item_accent = new;
+            } else if old == original.item_text {
+                state.item_text = new;
+            } else if let Some((id, _)) = original.custom_items.iter().find(|(_, i)| **i == old) {
+                state.custom_items.insert(id.clone(), new);
+            }
+            // SAFETY: both items belong to scenes that are alive.
+            unsafe {
+                let locked = revo_lib::obs::obs_sceneitem_locked(old);
+                revo_lib::obs::obs_sceneitem_set_locked(new, locked);
+                let source = revo_lib::obs::obs_sceneitem_get_source(new);
+                crate::devices::levels::attach_volmeter(source);
+            }
+        }
+    }
+    runtime.scenes.insert(to.to_string(), state);
+    let place = runtime.scene_order.iter().position(|name| name == from);
+    let place = place.map_or(runtime.scene_order.len(), |index| index + 1);
+    runtime.scene_order.insert(place, to.to_string());
+    Ok(format!("duplicated {from} as {to}"))
+}
+
 pub fn rename_scene(
     runtime: &mut crate::ObsRuntime,
     old_name: String,

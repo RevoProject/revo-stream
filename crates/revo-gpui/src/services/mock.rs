@@ -409,6 +409,15 @@ impl BackendRuntime for MockBackendRuntime {
                     self.snapshot.source_volumes.push((id, volume));
                 }
             }
+            BackendCommand::SetMicrophonesMuted(muted) => self.snapshot.mic_muted = Some(muted),
+            BackendCommand::DuplicateScene { from, to } => {
+                let scenes = &mut self.snapshot.scenes;
+                let Some(index) = scenes.iter().position(|scene| *scene == from) else {
+                    return Err(BackendError::Runtime("scene not found".into()));
+                };
+                scenes.insert(index + 1, to);
+            }
+            BackendCommand::PasteFilters { .. } => {}
             BackendCommand::SetSourceMuted { id, muted } => {
                 upsert_source_list(&mut self.snapshot.muted_sources, &id, muted);
             }

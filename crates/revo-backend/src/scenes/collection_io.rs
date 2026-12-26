@@ -297,10 +297,10 @@ fn apply_imported_item_state(
             revo_lib::obs::obs_source_set_sync_offset(source, sync);
         }
         if let Some(mixers) = src.get("mixers").and_then(|v| v.as_u64()) {
-            revo_lib::obs::obs_source_set_audio_mixers(source, (mixers & 0x3F) as u32);
+            crate::sources::source_flags::set_tracks(source, (mixers & 0x3F) as u32);
         }
         if let Some(kind) = src.get("monitoring_type").and_then(|v| v.as_u64()) {
-            revo_lib::obs::obs_source_set_monitoring_type(source, kind.min(2) as _);
+            crate::sources::source_flags::set_monitoring(source, kind.min(2) as i64);
         }
     }
 }
@@ -394,8 +394,8 @@ pub fn build_collection_json(runtime: &crate::ObsRuntime) -> Result<String, Stri
                     "muted": revo_lib::obs::obs_source_muted(source),
                     "balance": revo_lib::obs::obs_source_get_balance_value(source),
                     "sync": revo_lib::obs::obs_source_get_sync_offset(source),
-                    "mixers": revo_lib::obs::obs_source_get_audio_mixers(source),
-                    "monitoring_type": revo_lib::obs::obs_source_get_monitoring_type(source),
+                    "mixers": crate::sources::source_flags::tracks(source),
+                    "monitoring_type": crate::sources::source_flags::monitoring(source),
                     "visible": revo_lib::obs::obs_sceneitem_visible(item),
                     "locked": revo_lib::obs::obs_sceneitem_locked(item),
                     "volume_locked": crate::sources::source_flags::volume_locked(source),

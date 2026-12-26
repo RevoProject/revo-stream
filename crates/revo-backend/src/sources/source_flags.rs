@@ -22,6 +22,72 @@ pub unsafe fn set_volume_locked(source: *mut revo_lib::obs::obs_source, locked: 
     revo_lib::obs::obs_data_release(data);
 }
 
+const MONITORING: &std::ffi::CStr = c"revo_monitoring";
+const TRACKS: &std::ffi::CStr = c"revo_tracks";
+/// Heard by the user, but neither recorded nor streamed.
+const MONITOR_ONLY: i64 = 1;
+
+/// How a source is monitored: 0 not at all, 1 only there, 2 there as well.
+/// libobs 33 knows only on and off, so the choice is kept with the source.
+///
+/// # Safety
+/// `source` must be alive.
+pub unsafe fn monitoring(source: *mut revo_lib::obs::obs_source) -> i64 {
+    private_int(source, MONITORING)
+}
+
+/// # Safety
+/// `source` must be alive.
+pub unsafe fn set_monitoring(source: *mut revo_lib::obs::obs_source, kind: i64) {
+    let (before, tracks) = (monitoring(source), tracks(source));
+    if before == kind {
+        return;
+    }
+    set_private_int(source, MONITORING, kind);
+    revo_lib::obs::obs_source_set_monitoring_type(source, kind as _);
+    set_tracks(source, tracks);
+}
+
+/// The tracks chosen for a source, as bits.
+///
+/// # Safety
+/// `source` must be alive.
+pub unsafe fn tracks(source: *mut revo_lib::obs::obs_source) -> u32 {
+    match monitoring(source) {
+        MONITOR_ONLY => private_int(source, TRACKS) as u32,
+        _ => revo_lib::obs::obs_source_get_audio_mixers(source),
+    }
+}
+
+/// # Safety
+/// `source` must be alive.
+pub unsafe fn set_tracks(source: *mut revo_lib::obs::obs_source, tracks: u32) {
+    set_private_int(source, TRACKS, i64::from(tracks));
+    // On no track is how libobs 33 keeps a source out of the output.
+    let heard = match monitoring(source) {
+        MONITOR_ONLY => 0,
+        _ => tracks,
+    };
+    revo_lib::obs::obs_source_set_audio_mixers(source, heard);
+}
+
+unsafe fn private_int(source: *mut revo_lib::obs::obs_source, key: &std::ffi::CStr) -> i64 {
+    let data = revo_lib::obs::obs_source_get_private_settings(source);
+    let value = revo_lib::obs::obs_data_get_int(data, key.as_ptr());
+    revo_lib::obs::obs_data_release(data);
+    value
+}
+
+unsafe fn set_private_int(
+    source: *mut revo_lib::obs::obs_source,
+    key: &std::ffi::CStr,
+    value: i64,
+) {
+    let data = revo_lib::obs::obs_source_get_private_settings(source);
+    revo_lib::obs::obs_data_set_int(data, key.as_ptr(), value);
+    revo_lib::obs::obs_data_release(data);
+}
+
 /// Mixer and lock state as libobs has it.
 pub struct SourceFlags {
     pub id: String,
@@ -29,6 +95,24 @@ pub struct SourceFlags {
     pub muted: bool,
     pub volume_locked: bool,
     pub locked: bool,
+    pub audio: revo_core::service::AudioOptions,
+}
+
+/// # Safety
+/// `source` must be alive.
+unsafe fn audio_options(
+    source: *mut revo_lib::obs::obs_source,
+) -> revo_core::service::AudioOptions {
+    let mixers = tracks(source);
+    let balance = revo_lib::obs::obs_source_get_balance_value(source);
+    revo_core::service::AudioOptions {
+        monitoring: monitoring(source) as u8,
+        balance_pan: (balance * 200. - 100.).round() as i32,
+        tracks: (1..=6)
+            .filter(|track| mixers & (1 << (track - 1)) != 0)
+            .collect(),
+        sync_ms: (revo_lib::obs::obs_source_get_sync_offset(source) / 1_000_000) as i32,
+    }
 }
 
 pub fn source_flags(
@@ -56,6 +140,7 @@ pub fn source_flags(
                     muted: revo_lib::obs::obs_source_muted(source),
                     volume_locked: volume_locked(source),
                     locked: revo_lib::obs::obs_sceneitem_locked(item),
+                    audio: audio_options(source),
                 })
             }
         })
