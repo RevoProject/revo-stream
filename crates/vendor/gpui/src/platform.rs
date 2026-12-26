@@ -729,7 +729,7 @@ impl AtlasKey {
     pub(crate) fn texture_kind(&self) -> AtlasTextureKind {
         match self {
             AtlasKey::Glyph(params) => {
-                if params.is_emoji {
+                if params.is_emoji || params.lcd {
                     AtlasTextureKind::Polychrome
                 } else {
                     AtlasTextureKind::Monochrome

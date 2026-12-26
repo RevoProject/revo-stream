@@ -22,6 +22,11 @@ without its examples and tests, except for the changes below, marked
    (`src/platform/blade/shaders.wgsl`, `plain_area`). Away from borders and round
    corners the pixel shader no longer reads the whole description of the box.
 
+7. **Text that uses the parts of a pixel** (`lcd` in `src/text_system.rs`,
+   `src/platform/linux/text_system.rs`, and `src/platform/blade`). On X11 with
+   `Xft.rgba` set to `rgb` or `bgr`, as other programs have it. Gray smoothing alone
+   blurs small text. Everywhere else text is drawn as before.
+
 Two literals in `src/taffy.rs` are also typed, which newer compilers ask for.
 
 Drop the copy and the `[patch.crates-io]` entry in `crates/revo-gpui/Cargo.toml`

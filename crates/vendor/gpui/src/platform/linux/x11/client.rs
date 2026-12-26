@@ -416,6 +416,12 @@ impl X11Client {
         let resource_database = x11rb::resource_manager::new_from_default(&xcb_connection)
             .context("Failed to create resource database")?;
         let scale_factor = get_scale_factor(&xcb_connection, &resource_database, x_root_index);
+        // RevoStream: text as the other programs draw it.
+        match resource_database.get_string("Xft.rgba", "Xft.rgba") {
+            Some("rgb") => crate::text_system::set_lcd_order(crate::text_system::LcdOrder::Rgb),
+            Some("bgr") => crate::text_system::set_lcd_order(crate::text_system::LcdOrder::Bgr),
+            _ => {}
+        }
         let cursor_handle = cursor::Handle::new(&xcb_connection, x_root_index, &resource_database)
             .context("Failed to initialize cursor theme handler")?
             .reply()

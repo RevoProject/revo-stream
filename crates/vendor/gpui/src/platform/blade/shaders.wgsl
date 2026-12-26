@@ -1216,6 +1216,32 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     return blend_color(input.color, alpha_corrected);
 }
 
+// --- RevoStream: text with a mask for each of red, green, and blue --- //
+
+// Without the correction for gray text, which would make the edges more colorful;
+// other programs on Linux do not have one either.
+fn lcd_sprite(input: MonoSpriteVarying, sample: f32) -> vec4<f32> {
+    if (any(input.clip_distances < vec4<f32>(0.0))) {
+        return vec4<f32>(0.0);
+    }
+    return blend_color(input.color, sample);
+}
+
+@fragment
+fn fs_lcd_red(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
+    return lcd_sprite(input, textureSample(t_sprite, s_sprite, input.tile_position).r);
+}
+
+@fragment
+fn fs_lcd_green(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
+    return lcd_sprite(input, textureSample(t_sprite, s_sprite, input.tile_position).g);
+}
+
+@fragment
+fn fs_lcd_blue(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
+    return lcd_sprite(input, textureSample(t_sprite, s_sprite, input.tile_position).b);
+}
+
 // --- polychrome sprites --- //
 
 struct PolychromeSprite {

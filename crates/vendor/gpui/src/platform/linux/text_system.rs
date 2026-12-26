@@ -33,8 +33,60 @@ impl FontKey {
     }
 }
 
+/// RevoStream: turns coverage in thirds of a pixel, beginning at `left`, into
+/// pixels. Every part takes some of its neighbors, which keeps thin lines from
+/// looking colored; the weights are those of FreeType.
+fn lcd_mask(left: i32, width: usize, coverage: &[u8], bgr: bool) -> (i32, usize, Vec<u8>) {
+    const WEIGHTS: [u32; 5] = [0x08, 0x4d, 0x56, 0x4d, 0x08];
+    if width == 0 {
+        return (left.div_euclid(3), 0, Vec::new());
+    }
+    let first = (left - 2).div_euclid(3);
+    let last = (left + width as i32 + 2 + 2).div_euclid(3);
+    let pixels = (last - first) as usize;
+    let mut data = Vec::with_capacity(pixels * 4 * coverage.len() / width);
+    for row in coverage.chunks_exact(width) {
+        for pixel in first..last {
+            let part = |part: i32| {
+                let sum: u32 = (-2..=2)
+                    .zip(WEIGHTS)
+                    .filter_map(|(by, weight)| {
+                        let at = usize::try_from(pixel * 3 + part + by - left).ok()?;
+                        Some(u32::from(*row.get(at)?) * weight)
+                    })
+                    .sum();
+                (sum / 256).min(255) as u8
+            };
+            let (red, blue) = if bgr { (2, 0) } else { (0, 2) };
+            data.extend([part(blue), part(1), part(red), 255]);
+        }
+    }
+    (first, pixels, data)
+}
+
+#[cfg(test)]
+mod lcd_tests {
+    use super::lcd_mask;
+
+    #[test]
+    fn a_wide_line_is_full_inside_and_a_thin_one_keeps_its_place() {
+        // Two whole pixels, from pixel 1 on.
+        let (left, width, data) = lcd_mask(3, 6, &[255; 6], false);
+        assert_eq!((left, width), (0, 4));
+        assert!(data[4 + 1] >= 240 && data[8 + 1] >= 240, "{data:?}");
+        // Red of pixel 1 only: blue of pixel 0 and green of pixel 1 get as much.
+        let (left, width, data) = lcd_mask(3, 1, &[255], false);
+        assert_eq!((left, width), (0, 2));
+        assert_eq!(data[0], data[4 + 1]);
+        assert!(data[4 + 2] > data[4 + 1]);
+        // The other order mirrors it.
+        assert_eq!(lcd_mask(3, 1, &[255], true).2[4], data[4 + 2]);
+    }
+}
+
 struct CosmicTextSystemState {
     swash_cache: SwashCache,
+    scale_context: swash::scale::ScaleContext,
     font_system: FontSystem,
     scratch: ShapeBuffer,
     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
@@ -58,6 +110,7 @@ impl CosmicTextSystem {
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
             swash_cache: SwashCache::new(),
+            scale_context: swash::scale::ScaleContext::new(),
             scratch: ShapeBuffer::default(),
             loaded_fonts: Vec::new(),
             font_ids_by_family_cache: HashMap::default(),
@@ -272,7 +325,43 @@ impl CosmicTextSystemState {
         }
     }
 
+    /// RevoStream: the glyph with a mask for each of red, green, and blue, as BGRA.
+    fn lcd_glyph(&mut self, params: &RenderGlyphParams) -> Option<(Bounds<DevicePixels>, Vec<u8>)> {
+        let font = self.loaded_fonts[params.font_id.0].font.as_swash();
+        let mut scaler = self
+            .scale_context
+            .builder(font)
+            .size((params.font_size * params.scale_factor).into())
+            .hint(true)
+            .build();
+        // Three times as wide, so that a column is a third of a pixel.
+        let shift = params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32;
+        let image = swash::scale::Render::new(&[swash::scale::Source::Outline])
+            .transform(Some(swash::zeno::Transform::new(
+                3., 0., 0., 1., shift * 3., 0.,
+            )))
+            .render(&mut scaler, params.glyph_id.0 as u16)?;
+        let bgr = crate::text_system::lcd_order() == Some(crate::text_system::LcdOrder::Bgr);
+        let (left, width, data) = lcd_mask(
+            image.placement.left,
+            image.placement.width as usize,
+            &image.data,
+            bgr,
+        );
+        let bounds = Bounds {
+            origin: point(left.into(), (-image.placement.top).into()),
+            size: size((width as u32).into(), image.placement.height.into()),
+        };
+        Some((bounds, data))
+    }
+
     fn raster_bounds(&mut self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        if params.lcd {
+            let (bounds, _) = self
+                .lcd_glyph(params)
+                .with_context(|| format!("no outline for {params:?}"))?;
+            return Ok(bounds);
+        }
         let font = &self.loaded_fonts[params.font_id.0].font;
         let subpixel_shift = point(
             params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
@@ -309,6 +398,12 @@ impl CosmicTextSystemState {
             anyhow::bail!("glyph bounds are empty");
         } else {
             let bitmap_size = glyph_bounds.size;
+            if params.lcd {
+                let (_, data) = self
+                    .lcd_glyph(params)
+                    .with_context(|| format!("no outline for {params:?}"))?;
+                return Ok((bitmap_size, data));
+            }
             let font = &self.loaded_fonts[params.font_id.0].font;
             let subpixel_shift = point(
                 params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,

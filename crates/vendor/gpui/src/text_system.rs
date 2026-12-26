@@ -767,6 +767,27 @@ pub(crate) struct RenderGlyphParams {
     pub(crate) subpixel_variant: Point<u8>,
     pub(crate) scale_factor: f32,
     pub(crate) is_emoji: bool,
+    /// RevoStream: whether the glyph covers red, green, and blue by themselves.
+    pub(crate) lcd: bool,
+}
+
+/// RevoStream: how the pixels of the screen are made up, if text is to use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LcdOrder {
+    Rgb,
+    Bgr,
+}
+
+static LCD_ORDER: std::sync::OnceLock<LcdOrder> = std::sync::OnceLock::new();
+
+/// Text drawn from now on uses the parts of a pixel. Only on Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn set_lcd_order(order: LcdOrder) {
+    LCD_ORDER.set(order).ok();
+}
+
+pub(crate) fn lcd_order() -> Option<LcdOrder> {
+    LCD_ORDER.get().copied()
 }
 
 impl Eq for RenderGlyphParams {}
@@ -779,6 +800,7 @@ impl Hash for RenderGlyphParams {
         self.subpixel_variant.hash(state);
         self.scale_factor.to_bits().hash(state);
         self.is_emoji.hash(state);
+        self.lcd.hash(state);
     }
 }
 

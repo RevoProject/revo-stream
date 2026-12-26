@@ -129,6 +129,8 @@ struct BladePipelines {
     paths: gpu::RenderPipeline,
     underlines: gpu::RenderPipeline,
     mono_sprites: gpu::RenderPipeline,
+    /// RevoStream: one for each color of text that uses the parts of a pixel.
+    lcd_sprites: [gpu::RenderPipeline; 3],
     poly_sprites: gpu::RenderPipeline,
     surfaces: gpu::RenderPipeline,
 }
@@ -272,6 +274,34 @@ impl BladePipelines {
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
             }),
+            lcd_sprites: [
+                ("fs_lcd_red", gpu::ColorWrites::RED),
+                (
+                    "fs_lcd_green",
+                    gpu::ColorWrites::GREEN | gpu::ColorWrites::ALPHA,
+                ),
+                ("fs_lcd_blue", gpu::ColorWrites::BLUE),
+            ]
+            .map(|(fragment, write_mask)| {
+                gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                    name: "lcd-sprites",
+                    data_layouts: &[&ShaderMonoSpritesData::layout()],
+                    vertex: shader.at("vs_mono_sprite"),
+                    vertex_fetches: &[],
+                    primitive: gpu::PrimitiveState {
+                        topology: gpu::PrimitiveTopology::TriangleStrip,
+                        ..Default::default()
+                    },
+                    depth_stencil: None,
+                    fragment: Some(shader.at(fragment)),
+                    color_targets: &[gpu::ColorTargetState {
+                        format: surface_info.format,
+                        blend: Some(blend_mode),
+                        write_mask,
+                    }],
+                    multisample_state: gpu::MultisampleState::default(),
+                })
+            }),
             poly_sprites: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "poly-sprites",
                 data_layouts: &[&ShaderPolySpritesData::layout()],
@@ -310,6 +340,9 @@ impl BladePipelines {
         gpu.destroy_render_pipeline(&mut self.paths);
         gpu.destroy_render_pipeline(&mut self.underlines);
         gpu.destroy_render_pipeline(&mut self.mono_sprites);
+        for pipeline in &mut self.lcd_sprites {
+            gpu.destroy_render_pipeline(pipeline);
+        }
         gpu.destroy_render_pipeline(&mut self.poly_sprites);
         gpu.destroy_render_pipeline(&mut self.surfaces);
     }
@@ -778,21 +811,29 @@ impl BladeRenderer {
                     let tex_info = self.atlas.get_texture_info(texture_id);
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(sprites, &self.gpu) };
-                    let mut encoder = pass.with(&self.pipelines.mono_sprites);
-                    encoder.bind(
-                        0,
-                        &ShaderMonoSpritesData {
-                            globals,
-                            gamma_ratios: self.rendering_parameters.gamma_ratios,
-                            grayscale_enhanced_contrast: self
-                                .rendering_parameters
-                                .grayscale_enhanced_contrast,
-                            t_sprite: tex_info.raw_view,
-                            s_sprite: self.atlas_sampler,
-                            b_mono_sprites: instance_buf,
-                        },
-                    );
-                    encoder.draw(0, 4, 0, sprites.len() as u32);
+                    let pipelines = match texture_id.kind {
+                        crate::AtlasTextureKind::Monochrome => {
+                            std::slice::from_ref(&self.pipelines.mono_sprites)
+                        }
+                        crate::AtlasTextureKind::Polychrome => &self.pipelines.lcd_sprites[..],
+                    };
+                    for pipeline in pipelines {
+                        let mut encoder = pass.with(pipeline);
+                        encoder.bind(
+                            0,
+                            &ShaderMonoSpritesData {
+                                globals,
+                                gamma_ratios: self.rendering_parameters.gamma_ratios,
+                                grayscale_enhanced_contrast: self
+                                    .rendering_parameters
+                                    .grayscale_enhanced_contrast,
+                                t_sprite: tex_info.raw_view,
+                                s_sprite: self.atlas_sampler,
+                                b_mono_sprites: instance_buf,
+                            },
+                        );
+                        encoder.draw(0, 4, 0, sprites.len() as u32);
+                    }
                 }
                 PrimitiveBatch::PolychromeSprites {
                     texture_id,
