@@ -55,6 +55,16 @@ Write-Host "=== Staging application tree ($Version) ==="
 Copy-Item $UiBin (Join-Path $Stage "revo-gpui.exe")
 Copy-Item $EngineBin (Join-Path $Stage "revo-engine.exe")
 Copy-Item $RuntimeRoot (Join-Path $Stage "revo-root") -Recurse
+# The C++ runtime both programs and OBS need. Windows does not come with it, and
+# libobs-d3d11.dll then fails to load like a file that is missing.
+$VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path $VsWhere)) { throw "vswhere.exe not found; the C++ runtime cannot be located" }
+$VisualStudio = & $VsWhere -latest -products * -property installationPath
+$Crt = Get-ChildItem "$VisualStudio\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
+    Sort-Object { [version]$_.Parent.Parent.Name } | Select-Object -Last 1
+if (-not $Crt) { throw "no redistributable C++ runtime in $VisualStudio" }
+Copy-Item (Join-Path $Crt.FullName "*.dll") $Stage
+Write-Host "    C++ runtime: $($Crt.FullName)"
 if (Test-Path "crates\revo-gpui\assets\app-icon\icon.ico") {
     Copy-Item "crates\revo-gpui\assets\app-icon\icon.ico" (Join-Path $Stage "revo-gpui.ico")
 }

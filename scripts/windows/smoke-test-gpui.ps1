@@ -80,6 +80,12 @@ function Read-Exact([System.IO.Stream]$stream, [int]$count) {
 
 function Read-Frame([System.IO.Stream]$stream) {
     $header = Read-Exact $stream 4
+    if ([System.Text.Encoding]::ASCII.GetString($header) -eq "RVPF") {
+        # A picture of the preview: request, width, height, length, pixels.
+        $rest = Read-Exact $stream 20
+        [void](Read-Exact $stream ([System.BitConverter]::ToInt32($rest, 16)))
+        return "picture"
+    }
     $length = [System.BitConverter]::ToInt32($header, 0)
     if ($length -le 0) { throw "engine frame is not a length prefix ($length)" }
     $payload = Read-Exact $stream $length
