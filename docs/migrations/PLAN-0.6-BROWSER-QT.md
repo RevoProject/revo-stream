@@ -65,6 +65,11 @@ Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
 - **Powiadomienia** o początku i końcu nagrywania, streamu i powtórek; kliknięcie zapisanego pliku
   otwiera jego folder. `[T]` dla nagrania i powtórki; stream tylko w teście jednostkowym.
 - **Sprawdzanie ścieżek** przy zapisie ustawień: folder nagrań jest tworzony i próbnie zapisywany. `[T]`
+- **Mikrofon**: przycisk w nagłówku, skrót wyciszania i push-to-talk dla wszystkich mikrofonów. `[T]` na X11;
+  na Waylandzie i Windows niesprawdzone, a na Windows i macOS skróty działają tylko w oknie programu.
+- **Sync offset** w mikserze (od -950 ms do 20 s); okno pokazuje wartości z silnika. `[T]` Przy okazji
+  „Monitor only" znów nie trafia do nagrania z OBS 33: zmieniony zapis sprawdzony, samo nagranie nie.
+- **Duplikowanie sceny** (te same źródła, jak w OBS) oraz **kopiowanie filtrów** między źródłami, z cofaniem. `[T]`
 - **Rozdziały** dodawane skrótem; tylko MP4 i MOV, bo w MKV libobs ich nie zapisuje. `[T]`
 
 Do zrobienia:

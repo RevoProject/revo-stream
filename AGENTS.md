@@ -155,6 +155,15 @@ are absent from the final architecture.
 - `output_toasts` compares two snapshots and tells what began or ended; failures have a
   dialog instead. `Notice::file` and `recorded_file` name the file whose folder a click
   opens. Start programs of the desktop with `desktop_command`, without our libraries.
+- Microphones are the device of the settings (channel 3, private) and every
+  `*input_capture*` source in any scene; `global_audio::mute_microphones` takes them all.
+  With keys for push to talk, `Workspace` mutes them whenever a snapshot says one is on and
+  the keys are not held. `hotkeys::Event` reports keys going down and up.
+- libobs 33 has no "monitor only" and warns about the old functions. Use
+  `source_flags::{monitoring, set_monitoring, tracks, set_tracks}`, never
+  `obs_source_*_monitoring_type` or `obs_source_*_audio_mixers`.
+- The festive accent is dark because colored smoothing blurs white text on a medium green.
+  Icons, words, and lines in the accent use `RevoTheme::accent_line`, fills use `accent`.
 - `components/modal/text_editor.rs` is the large editor for text of many lines.
   Properties of the kind `multiline` open it; CSS always does.
 - `windows/frame.rs` draws the title bar and resize edges where the desktop does not
