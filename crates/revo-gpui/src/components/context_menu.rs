@@ -16,7 +16,7 @@ use crate::{
     theme::RevoTheme,
 };
 
-pub const CONTEXT_MENU_WIDTH_PX: f32 = 180.0;
+pub const CONTEXT_MENU_WIDTH_PX: f32 = 190.0;
 pub const CONTEXT_MENU_ROW_HEIGHT_PX: f32 = 26.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +78,7 @@ pub fn entries(target: &ContextMenuTarget) -> Vec<MenuEntry> {
         } => {
             let mut entries = vec![
                 MenuEntry::Action(ContextMenuAction::Edit, "Properties".into()),
+                MenuEntry::Action(ContextMenuAction::PreviewInWindow, "Preview source".into()),
                 MenuEntry::Action(
                     ContextMenuAction::ToggleVisibility,
                     if *visible { "Hide" } else { "Show" }.into(),
@@ -108,6 +109,37 @@ pub fn entries(target: &ContextMenuTarget) -> Vec<MenuEntry> {
                 "Toggle studio mode".into(),
             ),
         ],
+    }
+}
+
+/// Icon of one action; those that switch something show what they do.
+fn action_icon(action: ContextMenuAction, target: &ContextMenuTarget) -> &'static str {
+    let (visible, locked) = match target {
+        ContextMenuTarget::Source {
+            visible, locked, ..
+        } => (*visible, *locked),
+        ContextMenuTarget::Scene { locked, .. } => (true, *locked),
+        ContextMenuTarget::Preview => (true, false),
+    };
+    match action {
+        ContextMenuAction::Select => "layers",
+        ContextMenuAction::SetPreview => "eye",
+        ContextMenuAction::SetProgram => "video",
+        ContextMenuAction::ToggleLock if locked => "unlock",
+        ContextMenuAction::ToggleLock => "lock",
+        ContextMenuAction::ToggleVisibility if visible => "eye-off",
+        ContextMenuAction::ToggleVisibility => "eye",
+        ContextMenuAction::Move(MoveDirection::Up) => "chevron-up",
+        ContextMenuAction::Move(MoveDirection::Down) => "chevron-down",
+        ContextMenuAction::Move(MoveDirection::Top) => "move-top",
+        ContextMenuAction::Move(MoveDirection::Bottom) => "move-bottom",
+        ContextMenuAction::Remove => "trash",
+        ContextMenuAction::Edit => "settings",
+        ContextMenuAction::QuickAction => "interact",
+        ContextMenuAction::DevTools => "code",
+        ContextMenuAction::ForcePreviewResolution => "display",
+        ContextMenuAction::ToggleStudioMode => "layers",
+        ContextMenuAction::PreviewInWindow => "monitor",
     }
 }
 
@@ -144,8 +176,6 @@ pub struct WorkspaceContextMenu {
     /// Painted bounds of the menu and of its submenu row, for the flyout.
     pub(crate) menu_bounds: popup::Probe,
     pub(crate) submenu_bounds: popup::Probe,
-    /// Inline remove confirmation (OBS-style safety prompt).
-    pub confirm_remove: bool,
     pub theme: RevoTheme,
 }
 
@@ -160,7 +190,6 @@ impl Default for WorkspaceContextMenu {
             submenu_index: 0,
             menu_bounds: popup::Probe::default(),
             submenu_bounds: popup::Probe::default(),
-            confirm_remove: false,
             theme: RevoTheme::future(),
         }
     }
@@ -176,7 +205,6 @@ impl WorkspaceContextMenu {
         self.selected_index = Some(0);
         self.submenu_open = false;
         self.submenu_index = 0;
-        self.confirm_remove = false;
     }
 
     pub fn close(&mut self) {
@@ -186,7 +214,6 @@ impl WorkspaceContextMenu {
         self.selected_index = None;
         self.submenu_open = false;
         self.submenu_index = 0;
-        self.confirm_remove = false;
     }
 
     /// Applies one choice, closing the menu; `None` while closed or when the
@@ -198,26 +225,6 @@ impl WorkspaceContextMenu {
         let target = self.target.clone()?;
         self.close();
         Some(ContextMenuEvent::Chosen { target, action })
-    }
-
-    /// Clicking Remove arms the inline confirmation instead of removing.
-    pub fn arm_remove(&mut self) {
-        self.confirm_remove = true;
-        self.submenu_open = false;
-    }
-
-    /// Confirms or cancels the pending removal; `Some` carries the Remove
-    /// action once confirmed.
-    pub fn resolve_remove(&mut self, confirmed: bool) -> Option<ContextMenuEvent> {
-        if !self.confirm_remove {
-            return None;
-        }
-        self.confirm_remove = false;
-        if confirmed {
-            self.choose(ContextMenuAction::Remove)
-        } else {
-            None
-        }
     }
 
     /// Click-outside/Escape dismissal; `None` while already closed so
@@ -251,8 +258,11 @@ impl Render for WorkspaceContextMenu {
                 .px_2()
                 .flex()
                 .items_center()
+                .gap_2()
                 .rounded_sm()
         };
+        let muted = self.theme.text_muted;
+        let icon = |name| crate::components::icon::icon(muted, name, 13.);
 
         let mut menu = div()
             .id("context-menu-popup")
@@ -281,160 +291,80 @@ impl Render for WorkspaceContextMenu {
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
             );
 
-        if self.confirm_remove {
-            let question = match &target {
-                ContextMenuTarget::Scene { .. } => "Remove scene?",
-                _ => "Remove source?",
-            };
-            menu = menu
-                .child(
-                    div()
-                        .h(px(CONTEXT_MENU_ROW_HEIGHT_PX))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .text_color(self.theme.danger)
-                        .text_size(crate::theme::text_px(11.2))
-                        .child(question),
-                )
-                .child(
-                    div()
-                        .id("context-menu-confirm-remove")
-                        .cursor_pointer()
-                        .h(px(CONTEXT_MENU_ROW_HEIGHT_PX))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded_sm()
-                        .bg(if self.selected_index == Some(0) {
-                            self.theme.surface_selected
-                        } else {
-                            self.theme.surface_elevated
-                        })
-                        .text_color(self.theme.danger)
-                        .text_size(crate::theme::text_px(11.2))
-                        .child("Yes, remove")
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered && this.selected_index != Some(0) {
-                                this.selected_index = Some(0);
+        for (index, entry) in rows.into_iter().enumerate() {
+            match entry {
+                MenuEntry::Action(action, label) => {
+                    menu = menu.child(
+                        row_base(format!("context-menu-row-{index}"))
+                            .bg(if self.selected_index == Some(index) {
+                                self.theme.surface_selected
+                            } else {
+                                self.theme.surface_elevated
+                            })
+                            .text_color(self.theme.text)
+                            .text_size(crate::theme::text_px(11.2))
+                            .child(icon(action_icon(action, &target)))
+                            .child(div().min_w_0().truncate().child(label))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    // Hovering any direct action closes the
+                                    // flyout, Windows-menu style.
+                                    if this.selected_index != Some(index) || this.submenu_open {
+                                        this.selected_index = Some(index);
+                                        this.submenu_open = false;
+                                        cx.notify();
+                                    }
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(event) = this.choose(action) {
+                                    cx.emit(event);
+                                }
                                 cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(event) = this.resolve_remove(true) {
-                                cx.emit(event);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .id("context-menu-cancel-remove")
-                        .cursor_pointer()
-                        .h(px(CONTEXT_MENU_ROW_HEIGHT_PX))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded_sm()
-                        .bg(if self.selected_index == Some(1) {
-                            self.theme.surface_selected
-                        } else {
-                            self.theme.surface_elevated
-                        })
-                        .text_color(self.theme.text)
-                        .text_size(crate::theme::text_px(11.2))
-                        .child("Cancel")
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered && this.selected_index != Some(1) {
-                                this.selected_index = Some(1);
+                            })),
+                    );
+                }
+                MenuEntry::Submenu { label, .. } => {
+                    menu = menu.child(
+                        row_base(format!("context-menu-row-{index}"))
+                            .bg(if self.selected_index == Some(index) {
+                                self.theme.surface_selected
+                            } else {
+                                self.theme.surface_elevated
+                            })
+                            .text_color(self.theme.text)
+                            .text_size(crate::theme::text_px(11.2))
+                            .child(icon("move"))
+                            .child(div().flex_1().child(label))
+                            .child(icon("chevron-right"))
+                            .relative()
+                            .child(popup::probe(&self.submenu_bounds))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    // Hover opens the cascading flyout next
+                                    // to the parent row (Windows start-menu
+                                    // style); no click needed.
+                                    if !this.submenu_open || this.selected_index != Some(index) {
+                                        this.submenu_open = true;
+                                        this.submenu_index = index;
+                                        this.selected_index = Some(index);
+                                        cx.notify();
+                                    }
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.submenu_open = !this.submenu_open;
+                                this.submenu_index = index;
                                 cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.resolve_remove(false);
-                            cx.notify();
-                        })),
-                );
-        } else {
-            for (index, entry) in rows.into_iter().enumerate() {
-                match entry {
-                    MenuEntry::Action(action, label) => {
-                        menu = menu.child(
-                            row_base(format!("context-menu-row-{index}"))
-                                .bg(if self.selected_index == Some(index) {
-                                    self.theme.surface_selected
-                                } else {
-                                    self.theme.surface_elevated
-                                })
-                                .text_color(self.theme.text)
-                                .text_size(crate::theme::text_px(11.2))
-                                .truncate()
-                                .child(label)
-                                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                    if *hovered {
-                                        // Hovering any direct action closes the
-                                        // flyout, Windows-menu style.
-                                        if this.selected_index != Some(index) || this.submenu_open {
-                                            this.selected_index = Some(index);
-                                            this.submenu_open = false;
-                                            cx.notify();
-                                        }
-                                    }
-                                }))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(event) = this.choose(action) {
-                                        cx.emit(event);
-                                    }
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                    MenuEntry::Submenu { label, .. } => {
-                        menu = menu.child(
-                            row_base(format!("context-menu-row-{index}"))
-                                .bg(if self.selected_index == Some(index) {
-                                    self.theme.surface_selected
-                                } else {
-                                    self.theme.surface_elevated
-                                })
-                                .text_color(self.theme.text)
-                                .text_size(crate::theme::text_px(11.2))
-                                .flex()
-                                .justify_between()
-                                .child(label)
-                                .child("▸")
-                                .relative()
-                                .child(popup::probe(&self.submenu_bounds))
-                                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                    if *hovered {
-                                        // Hover opens the cascading flyout next
-                                        // to the parent row (Windows start-menu
-                                        // style); no click needed.
-                                        if !this.submenu_open || this.selected_index != Some(index)
-                                        {
-                                            this.submenu_open = true;
-                                            this.submenu_index = index;
-                                            this.selected_index = Some(index);
-                                            cx.notify();
-                                        }
-                                    }
-                                }))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.submenu_open = !this.submenu_open;
-                                    this.submenu_index = index;
-                                    cx.notify();
-                                })),
-                        );
-                    }
+                            })),
+                    );
                 }
             }
         }
 
         // The cascading flyout: a second panel beside the parent menu.
         let parent = self.menu_bounds.get().zip(self.submenu_bounds.get());
-        let flyout = if let Some((parent, row)) =
-            parent.filter(|_| self.submenu_open && !self.confirm_remove)
-        {
+        let flyout = if let Some((parent, row)) = parent.filter(|_| self.submenu_open) {
             let children = move_children();
             let mut flyout = div()
                 .id("context-menu-flyout")
@@ -475,7 +405,8 @@ impl Render for WorkspaceContextMenu {
                         })
                         .text_color(self.theme.text_secondary)
                         .text_size(crate::theme::text_px(11.2))
-                        .truncate()
+                        .gap_2()
+                        .child(icon(action_icon(action, &target)))
                         .child(child_label)
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             if *hovered && this.selected_index != Some(1000 + child_index) {
@@ -603,25 +534,6 @@ mod tests {
     }
 
     #[test]
-    fn remove_confirmation_flow() {
-        let mut menu = WorkspaceContextMenu::default();
-        menu.open_menu(scene_target(false), (10.0, 10.0));
-        menu.arm_remove();
-        assert!(menu.confirm_remove);
-        // Cancelling keeps the menu usable without emitting Remove.
-        assert_eq!(menu.resolve_remove(false), None);
-        assert!(!menu.confirm_remove);
-        menu.arm_remove();
-        assert!(matches!(
-            menu.resolve_remove(true),
-            Some(ContextMenuEvent::Chosen {
-                action: ContextMenuAction::Remove,
-                ..
-            })
-        ));
-    }
-
-    #[test]
     fn only_web_pages_offer_developer_tools() {
         let mut target = source_target(true, false);
         assert!(!direct_actions(&target).contains(&ContextMenuAction::DevTools));
@@ -636,9 +548,10 @@ mod tests {
         let open = direct_actions(&source_target(true, false));
         assert!(!open.contains(&ContextMenuAction::QuickAction));
         assert_eq!(open.first(), Some(&ContextMenuAction::Edit));
-        assert_eq!(open[1], ContextMenuAction::ToggleVisibility);
-        assert_eq!(open[2], ContextMenuAction::ToggleLock);
-        assert_eq!(open[3], ContextMenuAction::Remove);
+        assert_eq!(open[1], ContextMenuAction::PreviewInWindow);
+        assert_eq!(open[2], ContextMenuAction::ToggleVisibility);
+        assert_eq!(open[3], ContextMenuAction::ToggleLock);
+        assert_eq!(open[4], ContextMenuAction::Remove);
         assert_eq!(move_children().len(), 4);
     }
 

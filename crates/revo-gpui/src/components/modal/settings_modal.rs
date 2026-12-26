@@ -107,6 +107,16 @@ const BROADCAST_SERVICES: [(&str, &str); 4] = [
     ("Custom", ""),
 ];
 
+/// Icon of a broadcast service in the color of its brand, if it has one.
+fn service_icon(service: &str) -> (&'static str, Option<u32>) {
+    match service {
+        "Twitch" => ("twitch", Some(0x9146ff)),
+        "YouTube" => ("youtube", Some(0xff0000)),
+        "Facebook" => ("facebook", Some(0x1877f2)),
+        _ => ("settings", None),
+    }
+}
+
 /// Bitrate and name keys of the recorded audio channels.
 const AUDIO_CHANNEL_KEYS: [(&str, &str); 5] = [
     ("audio_channel_1_bitrate", "audio_channel_1_name"),
@@ -2071,6 +2081,8 @@ impl SettingsModal {
                                 .iter()
                                 .map(|(name, url)| {
                                     let (name, url) = (*name, (*url).to_string());
+                                    let (icon, brand) = service_icon(name);
+                                    let color = brand.map_or(self.theme.text, gpui::rgb);
                                     div()
                                         .id(SharedString::from(format!("broadcast-service-{name}")))
                                         .cursor_pointer()
@@ -2082,6 +2094,10 @@ impl SettingsModal {
                                         .bg(self.theme.surface_active)
                                         .text_color(self.theme.text)
                                         .text_size(crate::theme::text_px(11.))
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(crate::components::icon::icon(color, icon, 14.))
                                         .child(name)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.draft

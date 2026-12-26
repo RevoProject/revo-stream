@@ -975,7 +975,7 @@ impl Workspace {
     /// WindowOptions for one auxiliary window: centered on the active
     /// display at the given size, titled, and focused on open.
     fn auxiliary_window_options(
-        title: &'static str,
+        title: impl Into<SharedString>,
         width: Pixels,
         height: Pixels,
         cx: &App,
@@ -1012,20 +1012,24 @@ impl Workspace {
     fn open_auxiliary_window(&mut self, kind: AuxiliaryWindowKind, cx: &mut Context<'_, Self>) {
         match kind {
             AuxiliaryWindowKind::Preview { source_id } => {
+                let sources = &self.last_snapshot.source_items;
+                let name = source_id.as_ref().and_then(|id| {
+                    let source = sources.iter().find(|source| source.id == *id)?;
+                    Some(source.name.clone())
+                });
+                let title = crate::windows::preview::window_title(name.as_deref());
                 let handle = self.aux_windows.preview.take();
                 match handle {
                     Some(handle) if Self::focus_auxiliary(&handle, cx) => {
-                        // Retarget an already open preview window when the
-                        // request carries a scene/source id. The window's
-                        // own capture loop redraws each frame, so no notify
-                        // is needed here.
-                        if let Some(id) = &source_id {
-                            handle
-                                .update(cx, |window, _, _| {
-                                    window.source_id = Some(id.clone());
-                                })
-                                .ok();
-                        }
+                        // Its capture loop redraws each frame, so no notify is
+                        // needed here.
+                        handle
+                            .update(cx, |preview, window, _| {
+                                preview.source_id = source_id.clone();
+                                preview.name = name;
+                                window.set_window_title(&title);
+                            })
+                            .ok();
                         self.aux_windows.preview = Some(handle);
                         self.state.status = match &source_id {
                             Some(id) => format!("Preview window retargeted to {id}"),
@@ -1034,16 +1038,12 @@ impl Workspace {
                     }
                     _ => {
                         let backend = self.backend.clone();
-                        let options = Self::auxiliary_window_options(
-                            "Preview - RevoStream",
-                            px(1280.),
-                            px(720.),
-                            cx,
-                        );
+                        let options =
+                            Self::auxiliary_window_options(title.clone(), px(1280.), px(720.), cx);
                         self.aux_windows.preview = cx
                             .open_window(options, |_, cx| {
                                 cx.new(|cx| {
-                                    PreviewWindow::new(backend.clone(), source_id.clone(), cx)
+                                    PreviewWindow::new(backend.clone(), source_id.clone(), name, cx)
                                 })
                             })
                             .ok();

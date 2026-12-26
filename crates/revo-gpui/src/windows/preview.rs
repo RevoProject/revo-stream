@@ -62,6 +62,8 @@ pub fn initial_status(backend: &AnyBackend) -> String {
 
 pub struct PreviewWindow {
     pub source_id: Option<String>,
+    /// Of the source, for the title.
+    pub name: Option<String>,
     pub frame_image: Option<Arc<RenderImage>>,
     retirement: crate::components::frame_retirement::FrameRetirement,
     /// Pixels the frame area can show, measured on the last render.
@@ -75,10 +77,16 @@ pub struct PreviewWindow {
 }
 
 impl PreviewWindow {
-    pub fn new(backend: AnyBackend, source_id: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        backend: AnyBackend,
+        source_id: Option<String>,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let theme = RevoTheme::future();
         let mut window = Self {
             source_id,
+            name,
             frame_image: None,
             retirement: Default::default(),
             frame_size: (1280, 720),
@@ -97,16 +105,18 @@ impl PreviewWindow {
     fn spawn_poll(&self, backend: AnyBackend, cx: &mut Context<Self>) -> Task<()> {
         #[cfg(feature = "obs-backend")]
         if matches!(backend, AnyBackend::Obs(_)) {
-            let source_id = self.source_id.clone();
             return cx.spawn(async move |window, cx| loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(PREVIEW_POLL_INTERVAL_MS))
                     .await;
-                let Ok(size) = window.read_with(cx, |window, _| window.frame_size) else {
+                // Another source may have been chosen meanwhile.
+                let wanted = window.read_with(cx, |window, _| {
+                    (window.source_id.clone(), window.frame_size)
+                });
+                let Ok((source_id, size)) = wanted else {
                     return;
                 };
                 let backend = backend.clone();
-                let source_id = source_id.clone();
                 let captured = cx
                     .background_executor()
                     .spawn(
@@ -187,11 +197,16 @@ impl Render for PreviewWindow {
 
         root = match &self.frame_image {
             Some(frame) => root.child(
-                div().id("preview-window-frame").size_full().child(
-                    gpui::img(Arc::clone(frame))
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Contain),
-                ),
+                div()
+                    .id("preview-window-frame")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        gpui::img(Arc::clone(frame))
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Contain),
+                    ),
             ),
             None => root.child(
                 div()
@@ -200,22 +215,31 @@ impl Render for PreviewWindow {
             ),
         };
 
-        let content = root.child(
+        // A picture says for itself that it is there.
+        let shown = self.frame_state == PreviewFrameState::Ready;
+        let content = root.children((!shown).then(|| {
             div()
                 .text_color(match &self.frame_state {
                     PreviewFrameState::Failed(_) => theme.danger,
                     _ => theme.text_muted,
                 })
-                .child(SharedString::from(status_text)),
-        );
+                .child(SharedString::from(status_text))
+        }));
         framed(
-            "Preview - RevoStream",
+            window_title(self.name.as_deref()),
             theme,
             content,
             window,
             cx,
             |window, _| window.remove_window(),
         )
+    }
+}
+
+pub fn window_title(source: Option<&str>) -> String {
+    match source {
+        Some(name) => format!("Preview: {name} - RevoStream"),
+        None => "Preview - RevoStream".into(),
     }
 }
 

@@ -21,7 +21,7 @@ const CORNER: f32 = 12.;
 /// Puts a title bar and edges around `content` if nobody else draws them.
 /// `close` runs for the close button.
 pub fn framed(
-    title: &'static str,
+    title: impl Into<gpui::SharedString>,
     theme: RevoTheme,
     content: impl IntoElement,
     window: &mut Window,
@@ -47,7 +47,7 @@ pub fn framed(
 }
 
 fn bar(
-    title: &'static str,
+    title: impl Into<gpui::SharedString>,
     theme: RevoTheme,
     window: &mut Window,
     cx: &mut App,
@@ -109,7 +109,7 @@ fn bar(
             window.show_window_menu(event.position);
         })
         .child(moves)
-        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(div().flex_1().min_w_0().truncate().child(title.into()))
         .child(
             div()
                 .flex()

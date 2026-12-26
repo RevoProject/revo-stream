@@ -625,11 +625,12 @@ impl InteractWindow {
     /// The menu of the right button, over a layer that closes it.
     fn menu_layer(&self, at: (f32, f32), cx: &Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
-        let entry = |label: &'static str, keys: &'static str, enabled: bool| {
+        let entry = |icon, label: &'static str, keys: &'static str, enabled: bool| {
             div()
                 .id(label)
                 .flex()
-                .justify_between()
+                .items_center()
+                .gap_2()
                 .px_2()
                 .py_1()
                 .rounded_sm()
@@ -637,7 +638,15 @@ impl InteractWindow {
                     true => theme.text,
                     false => theme.text_disabled,
                 })
-                .child(label)
+                .child(crate::components::icon::icon(
+                    match enabled {
+                        true => theme.text_muted,
+                        false => theme.text_disabled,
+                    },
+                    icon,
+                    13.,
+                ))
+                .child(div().flex_1().child(label))
                 .child(div().text_color(theme.text_muted).child(keys))
                 .when(enabled, |entry| {
                     entry
@@ -658,16 +667,18 @@ impl InteractWindow {
             .shadow_md()
             .text_size(crate::theme::text_px(12.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(entry("Back", "Alt+Left", back).when(back, |entry| {
-                entry.on_click(cx.listener(|this, _, _, cx| this.navigate(false, cx)))
-            }))
             .child(
-                entry("Forward", "Alt+Right", forward).when(forward, |entry| {
+                entry("chevron-left", "Back", "Alt+Left", back).when(back, |entry| {
+                    entry.on_click(cx.listener(|this, _, _, cx| this.navigate(false, cx)))
+                }),
+            )
+            .child(
+                entry("chevron-right", "Forward", "Alt+Right", forward).when(forward, |entry| {
                     entry.on_click(cx.listener(|this, _, _, cx| this.navigate(true, cx)))
                 }),
             )
             .child(
-                entry("Reload", "", true).on_click(cx.listener(|this, _, _, cx| {
+                entry("refresh", "Reload", "", true).on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
                     this.reapply(cx);
                 })),

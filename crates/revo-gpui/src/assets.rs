@@ -10,6 +10,32 @@ use std::path::Path;
 /// the binary so the shell needs no filesystem asset directory.
 const ASSETS: &[(&str, &[u8])] = &[
     (
+        "icons/check.svg",
+        include_bytes!("../assets/icons/check.svg"),
+    ),
+    (
+        "icons/twitch.svg",
+        include_bytes!("../assets/icons/twitch.svg"),
+    ),
+    (
+        "icons/youtube.svg",
+        include_bytes!("../assets/icons/youtube.svg"),
+    ),
+    (
+        "icons/facebook.svg",
+        include_bytes!("../assets/icons/facebook.svg"),
+    ),
+    ("icons/code.svg", include_bytes!("../assets/icons/code.svg")),
+    ("icons/move.svg", include_bytes!("../assets/icons/move.svg")),
+    (
+        "icons/move-top.svg",
+        include_bytes!("../assets/icons/move-top.svg"),
+    ),
+    (
+        "icons/move-bottom.svg",
+        include_bytes!("../assets/icons/move-bottom.svg"),
+    ),
+    (
         "brand/favicon.png",
         include_bytes!("../assets/brand/favicon.png"),
     ),
