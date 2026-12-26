@@ -81,7 +81,7 @@ IMPORTANT
                      (endpoint string, e.g. tcp:127.0.0.1:5599)
     REVO_ENGINE_TOKEN shared secret (32+ characters) for that engine
     REVO_DATA_DIR    per-user settings and logs
-                     (default: %LOCALAPPDATA%\com.klubuntuprojects.revo)
+                     (default: %LOCALAPPDATA%\com.revoproject.stream)
 
   Logs:      %REVO_DATA_DIR%\logs\<year>\*.log
              No logs directory means the engine never started.
@@ -99,7 +99,7 @@ setlocal
 set "APPDIR=%~dp0"
 set "REVO_ROOT=%APPDIR%revo-root"
 if not defined REVO_ENGINE_BIN set "REVO_ENGINE_BIN=%APPDIR%revo-engine.exe"
-if not defined REVO_DATA_DIR set "REVO_DATA_DIR=%LOCALAPPDATA%\com.klubuntuprojects.revo"
+if not defined REVO_DATA_DIR set "REVO_DATA_DIR=%LOCALAPPDATA%\com.revoproject.stream"
 set "PATH=%APPDIR%revo-root\core\lib;%PATH%"
 if not exist "%REVO_ENGINE_BIN%" echo [revo] WARNING: engine binary not found: "%REVO_ENGINE_BIN%" - OBS runtime will not start.
 rem --obs is required: without it the UI runs the built-in mock backend and never spawns revo-engine.

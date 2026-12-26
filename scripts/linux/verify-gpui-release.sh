@@ -14,7 +14,7 @@ VERSION="$(awk '/^\[package\]/{f=1} f && /^version = /{gsub(/[",]/,""); print $3
   crates/revo-gpui/Cargo.toml)"
 test -n "$VERSION"
 PREFIX="revo-gpui-${VERSION}-linux-x64"
-APP_ID="com.klubuntuprojects.revo"
+APP_ID="com.revoproject.stream"
 
 echo "=== Checking artifact presence ==="
 appimages=("$BUNDLE"/*.AppImage)
@@ -59,8 +59,8 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "./usr/lib/revo-stream/revo-gpui" \
     "./usr/lib/revo-stream/revo-engine" \
     "./usr/lib/revo-stream/revo-root/core/lib/libobs.so" \
-    "./usr/share/applications/com.klubuntuprojects.revo.desktop" \
-    "./usr/share/metainfo/com.klubuntuprojects.revo.appdata.xml"; do
+    "./usr/share/applications/com.revoproject.stream.desktop" \
+    "./usr/share/metainfo/com.revoproject.stream.appdata.xml"; do
     grep -Fq "$path" <<<"$contents" || { echo "ERROR: DEB is missing $path"; exit 1; }
   done
 fi

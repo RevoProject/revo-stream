@@ -32,7 +32,7 @@ OBS_INSTALL="${1:-}"
 BIN="crates/revo-gpui/target/release/revo-gpui"
 ENGINE_BIN="crates/revo-backend/target/release/revo-engine"
 BUNDLE_DIR="crates/revo-gpui/target/release/bundle"
-APP_ID="com.klubuntuprojects.revo"
+APP_ID="com.revoproject.stream"
 VERSION="$(awk '/^\[package\]/{f=1} f && /^version = /{gsub(/[",]/,""); print $3; exit}' \
   "$PROJECT_DIR/crates/revo-gpui/Cargo.toml")"
 test -n "$VERSION"

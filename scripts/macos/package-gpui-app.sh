@@ -17,7 +17,7 @@ set -euo pipefail
 TARGET="${REVO_TARGET:?REVO_TARGET is required}"
 ARCH="${REVO_ARCH:?REVO_ARCH is required}"
 ROOT="${REVO_ROOT_STAGED:-src-tauri/resources/revo-root}"
-BUNDLE_ID="com.klubuntuprojects.revo"
+BUNDLE_ID="com.revoproject.stream"
 APP_NAME="RevoStream"
 
 UI_BIN="crates/revo-gpui/target/$TARGET/release/revo-gpui"

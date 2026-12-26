@@ -28,7 +28,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$PROJECT_DIR"
 
 BUNDLE_DIR="crates/revo-gpui/target/release/bundle"
-APP_ID="com.klubuntuprojects.revo"
+APP_ID="com.revoproject.stream"
 APP_NAME="RevoStream"
 # Install prefix inside DEB/RPM. The launcher is generated per package so the
 # runtime path is absolute and does not depend on a portable directory.
