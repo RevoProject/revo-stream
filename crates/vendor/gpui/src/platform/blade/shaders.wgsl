@@ -496,6 +496,21 @@ struct QuadVarying {
     @location(3) @interpolate(flat) background_solid: vec4<f32>,
     @location(4) @interpolate(flat) background_color0: vec4<f32>,
     @location(5) @interpolate(flat) background_color1: vec4<f32>,
+    // RevoStream: see `plain_area`.
+    @location(6) @interpolate(flat) plain: vec4<f32>,
+}
+
+// RevoStream: the part of a box (left, top, right, bottom) that neither its
+// border nor its round corners reach. Its pixels need nothing else about the
+// box; reading all of it for each of them is most of the work on a CPU.
+fn plain_area(bounds: Bounds, radii: Corners, border: f32) -> vec4<f32> {
+    let radius = max(max(radii.top_left, radii.top_right), max(radii.bottom_left, radii.bottom_right));
+    let inset = max(radius, border) + 1.0;
+    return vec4<f32>(bounds.origin + inset, bounds.origin + bounds.size - inset);
+}
+
+fn is_plain(position: vec2<f32>, area: vec4<f32>) -> bool {
+    return all(position >= area.xy) && all(position <= area.zw);
 }
 
 @vertex
@@ -518,6 +533,13 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     out.border_color = hsla_to_rgba(quad.border_color);
     out.quad_id = instance_id;
     out.clip_distances = distance_from_clip_rect(unit_vertex, quad.bounds, quad.content_mask);
+    if (quad.background.tag == 0u) {
+        let widths = quad.border_widths;
+        let border = max(max(widths.top, widths.bottom), max(widths.left, widths.right));
+        out.plain = plain_area(quad.bounds, quad.corner_radii, border);
+    } else {
+        out.plain = vec4<f32>(1.0, 1.0, 0.0, 0.0);
+    }
     return out;
 }
 
@@ -526,6 +548,9 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     // Alpha clip first, since we don't have `clip_distance`.
     if (any(input.clip_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
+    }
+    if (is_plain(input.position.xy, input.plain)) {
+        return blend_color(input.background_solid, 1.0);
     }
 
     let quad = b_quads[input.quad_id];
@@ -1210,6 +1235,9 @@ struct PolySpriteVarying {
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) sprite_id: u32,
     @location(3) clip_distances: vec4<f32>,
+    // RevoStream: see `plain_area`.
+    @location(4) @interpolate(flat) plain: vec4<f32>,
+    @location(5) @interpolate(flat) opacity: f32,
 }
 
 @vertex
@@ -1222,6 +1250,12 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
     out.sprite_id = instance_id;
     out.clip_distances = distance_from_clip_rect(unit_vertex, sprite.bounds, sprite.content_mask);
+    out.opacity = sprite.opacity;
+    if ((sprite.grayscale & 0xFFu) == 0u) {
+        out.plain = plain_area(sprite.bounds, sprite.corner_radii, 0.0);
+    } else {
+        out.plain = vec4<f32>(1.0, 1.0, 0.0, 0.0);
+    }
     return out;
 }
 
@@ -1231,6 +1265,10 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     // Alpha clip after using the derivatives.
     if (any(input.clip_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
+    }
+
+    if (is_plain(input.position.xy, input.plain)) {
+        return blend_color(sample, input.opacity);
     }
 
     let sprite = b_poly_sprites[input.sprite_id];

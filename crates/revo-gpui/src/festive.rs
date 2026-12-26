@@ -1,12 +1,13 @@
 //! The Christmas look: colors, snow on the buttons, a few hats, and a string of
 //! lights below the header. It applies by itself from 24 December to 6 January, over
 //! the chosen theme, and can be switched off in Settings > Look.
+//!
+//! Nothing here is drawn as a path: GPUI goes over the whole window for each group
+//! of those, which without a GPU doubled the work.
 
 use std::time::Duration;
 
-use gpui::{
-    canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Div, PathBuilder, Pixels, Rgba,
-};
+use gpui::{canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Div, Pixels, Rgba};
 
 use crate::theme::RevoTheme;
 
@@ -57,19 +58,18 @@ pub fn snowy<E: Styled + ParentElement>(button: E, theme: RevoTheme) -> E {
         |_, _, _| {},
         |bounds: Bounds<Pixels>, _, window, _| {
             let width = f32::from(bounds.size.width);
-            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-            let mut shape = PathBuilder::fill();
+            let mut heap = |from: f32, to: f32, depth: f32, radius: f32| {
+                let at = bounds.origin + point(px(from), px(-1.));
+                let quad = fill(
+                    Bounds::new(at, size(px((to - from).max(0.)), px(depth + 1.))),
+                    rgb(SNOW),
+                );
+                window.paint_quad(quad.corner_radii(px(radius)));
+            };
             // Away from the round corners.
-            shape.move_to(at(2., 2.));
-            shape.curve_to(at(6., -1.), at(2.5, -1.));
-            shape.line_to(at(width - 6., -1.));
-            shape.curve_to(at(width - 2., 2.), at(width - 2.5, -1.));
-            for (from, to, depth) in drifts(width).into_iter().rev() {
-                shape.curve_to(at(from, 2.), at((from + to) / 2., 2. * depth - 2.));
-            }
-            shape.close();
-            if let Ok(shape) = shape.build() {
-                window.paint_path(shape, rgb(SNOW));
+            heap(2., width - 2., 2., 1.5);
+            for (from, to, depth) in drifts(width) {
+                heap(from, to, depth, (depth + 1.) / 2.);
             }
         },
     );
@@ -101,21 +101,17 @@ fn drifts(width: f32) -> Vec<(f32, f32, f32)> {
 pub fn hat(flipped: bool) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window, _| {
+        move |bounds: Bounds<Pixels>, _, window, cx| {
             let at = |x: f32, y: f32| {
                 let x = if flipped { 18. - x } else { x };
                 bounds.origin + point(px(x), px(y))
             };
-            let mut cloth = PathBuilder::fill();
-            cloth.move_to(at(2., 11.));
-            cloth.curve_to(at(9., 1.), at(3., 3.));
-            cloth.curve_to(at(16., 7.), at(14.5, 1.));
-            cloth.curve_to(at(11.5, 6.), at(13.5, 5.));
-            cloth.curve_to(at(13., 11.), at(13., 8.));
-            cloth.close();
-            if let Ok(cloth) = cloth.build() {
-                window.paint_path(cloth, rgb(0xcf3440));
-            }
+            let cloth = match flipped {
+                true => "icons/hat-left.svg",
+                false => "icons/hat.svg",
+            };
+            let color = rgb(0xcf3440).into();
+            let _ = window.paint_svg(bounds, cloth.into(), Default::default(), color, cx);
             let mut fur = |x: f32, y: f32, width: f32, height: f32| {
                 let corner = at(if flipped { x + width } else { x }, y);
                 let quad = fill(Bounds::new(corner, size(px(width), px(height))), rgb(SNOW));
@@ -140,18 +136,23 @@ pub fn lights(step: Option<u32>) -> Div {
         move |bounds: Bounds<Pixels>, _, window, _| {
             let count = (f32::from(bounds.size.width) / SPACING).floor().max(1.) as usize;
             let spacing = f32::from(bounds.size.width) / count as f32;
-            // The wire sags between two bulbs.
-            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-            let mut wire = PathBuilder::stroke(px(1.));
-            wire.move_to(at(0., 1.5));
-            wire.line_to(at(spacing / 2., 1.));
-            for index in 1..count {
-                let x = (index as f32 + 0.5) * spacing;
-                wire.curve_to(at(x, 1.), at(x - spacing / 2., 6.));
-            }
-            wire.line_to(at(count as f32 * spacing, 1.5));
-            if let Ok(wire) = wire.build() {
-                window.paint_path(wire, rgb(0x3a6b4f));
+            // The wire sags between two bulbs, in steps of a pixel.
+            const WIRE: [(f32, f32, f32); 5] = [
+                (0., 0.12, 1.),
+                (0.12, 0.3, 2.),
+                (0.3, 0.7, 3.),
+                (0.7, 0.88, 2.),
+                (0.88, 1., 1.),
+            ];
+            for index in 0..=count {
+                for (from, to, y) in WIRE {
+                    let along = |part: f32| {
+                        ((index as f32 - 0.5 + part) * spacing).clamp(0., count as f32 * spacing)
+                    };
+                    let at = bounds.origin + point(px(along(from)), px(y - 0.5));
+                    let length = px(along(to) - along(from));
+                    window.paint_quad(fill(Bounds::new(at, size(length, px(1.))), rgb(0x3a6b4f)));
+                }
             }
             let mut dot = |x: f32, y: f32, width: f32, height: f32, color: Rgba| {
                 let at = bounds.origin + point(px(x - width / 2.), px(y));

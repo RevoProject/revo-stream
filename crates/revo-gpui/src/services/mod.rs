@@ -33,6 +33,35 @@ pub fn preview_frame_image(
         image::Frame::new(buffer),
     ])))
 }
+/// Drops a picture that is already shown: drawing the window again for it is
+/// work for nothing.
+pub fn unless_shown(
+    image: std::sync::Arc<gpui::RenderImage>,
+    shown: Option<&std::sync::Arc<gpui::RenderImage>>,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let same = shown.is_some_and(|shown| {
+        image.size(0) == shown.size(0) && image.as_bytes(0) == shown.as_bytes(0)
+    });
+    (!same).then_some(image)
+}
+
+#[cfg(test)]
+#[test]
+fn a_picture_is_shown_once() {
+    let image = |shade, width| {
+        preview_frame_image(revo_core::ipc::PreviewFrame::new(
+            width,
+            2 / width,
+            vec![shade; 8],
+        ))
+        .unwrap()
+    };
+    assert!(unless_shown(image(1, 1), None).is_some());
+    assert!(unless_shown(image(1, 1), Some(&image(1, 1))).is_none());
+    assert!(unless_shown(image(2, 1), Some(&image(1, 1))).is_some());
+    assert!(unless_shown(image(1, 2), Some(&image(1, 1))).is_some());
+}
+
 
 /// Time between preview frames, in milliseconds. `software` means there is no
 /// usable GPU: every redraw then costs the CPU the whole window, so the picture

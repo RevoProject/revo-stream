@@ -14,7 +14,9 @@ use gpui::RenderImage;
 
 use crate::services::AnyBackend;
 #[cfg(feature = "obs-backend")]
-use crate::services::{capture_preview_frame, capture_scene_frame, preview_frame_image};
+use crate::services::{
+    capture_preview_frame, capture_scene_frame, preview_frame_image, unless_shown,
+};
 
 use crate::{
     actions::{
@@ -3120,21 +3122,40 @@ impl Workspace {
                 continue;
             }
             let backend_for_program = backend.clone();
+            let Ok((shown, studio_shown)) = workspace.read_with(cx, |workspace, _| {
+                (
+                    workspace.preview_frame.clone(),
+                    workspace.studio_preview_frame.clone(),
+                )
+            }) else {
+                return;
+            };
             let program = cx
                 .background_executor()
-                .spawn(async move { capture_scene_frame(&backend_for_program, size, interval) })
+                .spawn(async move {
+                    let frame = capture_scene_frame(&backend_for_program, size, interval)?;
+                    Ok::<_, BackendError>(
+                        preview_frame_image(frame)
+                            .and_then(|image| unless_shown(image, shown.as_ref())),
+                    )
+                })
                 .await;
             let failed = program.is_err();
-            let program = program.ok().and_then(preview_frame_image);
+            let program = program.ok().flatten();
             let studio_preview = match &preview_scene {
                 Some(scene) => {
                     let scene = scene.clone();
                     let backend = backend.clone();
                     let frame = cx
                         .background_executor()
-                        .spawn(async move { capture_preview_frame(&backend, Some(&scene), size) })
+                        .spawn(async move {
+                            capture_preview_frame(&backend, Some(&scene), size)
+                                .ok()
+                                .and_then(preview_frame_image)
+                                .and_then(|image| unless_shown(image, studio_shown.as_ref()))
+                        })
                         .await;
-                    frame.ok().and_then(preview_frame_image)
+                    frame
                 }
                 None => None,
             };
@@ -4308,6 +4329,9 @@ impl Workspace {
                 false => Duration::from_millis(300),
             };
             cx.spawn(async move |_, cx| loop {
+                let Ok(shown) = modal.read_with(cx, |modal, _| modal.preview().cloned()) else {
+                    return;
+                };
                 let image = cx
                     .background_executor()
                     .spawn({
@@ -4316,6 +4340,7 @@ impl Workspace {
                             capture_preview_frame(&backend, Some(&id), (600, 338))
                                 .ok()
                                 .and_then(preview_frame_image)
+                                .and_then(|image| unless_shown(image, shown.as_ref()))
                         }
                     })
                     .await;

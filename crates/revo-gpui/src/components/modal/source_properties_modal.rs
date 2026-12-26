@@ -1172,6 +1172,10 @@ impl SourcePropertiesModal {
             &self.source_type,
             self.offered_filter_kinds() == AUDIO_FILTER_KINDS,
         );
+    pub fn preview(&self) -> Option<&std::sync::Arc<gpui::RenderImage>> {
+        self.preview.as_ref()
+    }
+
         let picture = match &self.preview {
             Some(image) => gpui::img(image.clone())
                 .size_full()
