@@ -1024,3 +1024,76 @@ fn escape_closes_dialogs_and_undo_has_its_usual_keys(cx: &mut TestAppContext) {
         assert_eq!(w.state.status, "Nothing to redo");
     });
 }
+
+#[gpui::test]
+fn the_microphone_follows_its_shortcuts(cx: &mut TestAppContext) {
+    let (workspace, cx) = cx.add_window_view(|_, cx| Workspace::new(cx));
+    cx.run_until_parked();
+    let keystroke = |keys: &str| gpui::Keystroke::parse(keys).unwrap();
+    let with = |shortcuts: serde_json::Value, mic_muted| BackendSnapshot {
+        settings: Some(revo_core::models::AppSettings {
+            ui_profile: Some(shortcuts),
+            ..revo_core::settings::default_settings()
+        }),
+        mic_muted,
+        ..BackendSnapshot::default()
+    };
+    let last = |w: &Workspace| w.state.last_command.clone();
+    let muted = |muted| Some(BackendCommand::SetMicrophonesMuted(muted));
+    workspace.update(cx, |w, cx| {
+        let toggle = serde_json::json!({ "shortcut_toggle_mic": "F7" });
+        w.apply_snapshot(with(toggle.clone(), None), cx);
+        assert!(w.shortcut_event("shortcut_toggle_mic", cx).is_none());
+        w.apply_snapshot(with(toggle, Some(false)), cx);
+        assert!(w.shortcut_key(&keystroke("f7"), cx));
+        assert_eq!(last(w), muted(true));
+
+        let hold = serde_json::json!({ "shortcut_push_to_talk": "Ctrl+F8" });
+        w.apply_snapshot(with(hold, Some(true)), cx);
+        assert!(w.shortcut_key(&keystroke("ctrl-f8"), cx));
+        assert_eq!(last(w), muted(false));
+        // Another key does not end it, and the modifier may go up first.
+        w.key_released(&keystroke("a"), cx);
+        assert!(w.talking);
+        w.key_released(&keystroke("f8"), cx);
+        assert_eq!(last(w), muted(true));
+        assert!(!w.talking);
+
+        // New keys end it as well.
+        w.shortcut_key(&keystroke("ctrl-f8"), cx);
+        w.apply_snapshot(with(serde_json::json!({}), Some(false)), cx);
+        assert!(!w.talking);
+        assert_eq!(last(w), muted(true));
+    });
+}
+
+#[gpui::test]
+fn scenes_are_duplicated_and_filters_pasted(cx: &mut TestAppContext) {
+    let (workspace, cx) = cx.add_window_view(|_, cx| Workspace::new(cx));
+    cx.run_until_parked();
+    let (scene, source) = workspace.update(cx, |w, cx| {
+        let scene = w.last_snapshot.scenes[0].clone();
+        w.route_event(ComponentEvent::DuplicateScene(scene.clone()), cx);
+        (scene, w.last_snapshot.sources[0].clone())
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| {
+        let copy = crate::components::naming::copy_name(&[scene.clone()], &scene);
+        assert_eq!(w.last_snapshot.scenes[1], copy);
+        w.route_event(ComponentEvent::Undo, cx);
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| {
+        assert_ne!(w.last_snapshot.scenes.get(1), Some(&format!("{scene} 2")));
+        w.route_event(ComponentEvent::CopyFilters("Mic".into()), cx);
+        w.route_event(ComponentEvent::PasteFilters(source.clone()), cx);
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |w, _| {
+        let paste = BackendCommand::PasteFilters {
+            from: "Mic".into(),
+            to: source.clone(),
+        };
+        assert_eq!(w.state.last_command, Some(paste));
+    });
+}

@@ -18,10 +18,13 @@ use crate::{
     theme::RevoTheme,
 };
 
+/// The microphone is on only while these keys are held.
+pub const PUSH_TO_TALK: &str = "shortcut_push_to_talk";
+
 /// Every shortcut row the Settings modal renders, in display order. The
 /// second element is the `ui_profile` key; keys are `'static` because they are
 /// also used as row identifiers and event payloads.
-pub const SHORTCUTS: [(&str, &'static str); 19] = [
+pub const SHORTCUTS: [(&str, &'static str); 21] = [
     ("Start streaming", "shortcut_start_stream"),
     ("Stop streaming", "shortcut_stop_stream"),
     ("Start recording", "shortcut_start_record"),
@@ -33,6 +36,8 @@ pub const SHORTCUTS: [(&str, &'static str); 19] = [
     ("Start replay buffer", "shortcut_start_replay"),
     ("Stop replay buffer", "shortcut_stop_replay"),
     ("Save replay", "shortcut_save_replay"),
+    ("Mute or unmute the microphone", "shortcut_toggle_mic"),
+    ("Push to talk (hold)", PUSH_TO_TALK),
     ("Show all sources", "shortcut_show_sources"),
     ("Hide all sources", "shortcut_hide_sources"),
     ("Show source transform window", "shortcut_show_transform"),

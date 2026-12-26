@@ -37,7 +37,7 @@ use crate::{
             first_page, AddSceneEvent, AddSceneModal, AddSourceEvent, AddSourceModal, Import, Page,
             PluginsEvent, PluginsModal, SettingsEvent, SettingsModal, SourcePropertiesEvent,
             SourcePropertiesModal, TemplatesEvent, TemplatesModal, Then, WelcomeEvent,
-            WelcomeModal,
+            WelcomeModal, PUSH_TO_TALK,
         },
         modal_shell::{
             action_button, modal_card, modal_shell_with_body, ButtonKind, ModalConfig, ModalSize,
@@ -166,6 +166,9 @@ pub struct WorkspaceState {
     /// the preview surface; consumed (`take`) by the Workspace to open the
     /// shared menu at the cursor position.
     pub requested_menu: Option<(ContextMenuTarget, (f32, f32))>,
+    /// Name of the source whose filters can be pasted.
+    pub copied_filters: Option<String>,
+    pub scene_names: Vec<String>,
     /// Persisted settings as most recently reported by the backend snapshot;
     /// seeds the settings draft when the modal opens.
     pub settings: Option<AppSettings>,
@@ -216,6 +219,8 @@ impl Default for WorkspaceState {
             history: crate::history::HistoryLog::default(),
             requested_window: None,
             requested_menu: None,
+            copied_filters: None,
+            scene_names: Vec::new(),
             settings: None,
             permissions: revo_core::platform::permissions::PermissionsStatus::default(),
             permissions_requesting: false,
@@ -522,6 +527,29 @@ impl WorkspaceState {
             ComponentEvent::ToggleSourceVisibility(id) => {
                 BackendCommand::ToggleSourceVisibility(id)
             }
+            ComponentEvent::SetMicrophonesMuted(muted) => {
+                self.status = match muted {
+                    true => "Microphone muted".into(),
+                    false => "Microphone on".into(),
+                };
+                let command = BackendCommand::SetMicrophonesMuted(muted);
+                self.last_command = Some(command.clone());
+                return Some(command);
+            }
+            // The workspace asks for the present filters first.
+            ComponentEvent::PasteFilters(_) => return None,
+            ComponentEvent::DuplicateScene(from) => {
+                let to = crate::components::naming::copy_name(&self.scene_names, &from);
+                self.status = format!("Scene '{from}' duplicated as '{to}'");
+                let command = BackendCommand::DuplicateScene { from, to };
+                self.last_command = Some(command.clone());
+                return Some(command);
+            }
+            ComponentEvent::CopyFilters(name) => {
+                self.status = format!("Filters of '{name}' copied");
+                self.copied_filters = Some(name);
+                return None;
+            }
             ComponentEvent::SetRecordingPaused(paused) => {
                 BackendCommand::SetRecordingPaused(paused)
             }
@@ -570,6 +598,7 @@ impl WorkspaceState {
     /// flags live on their panels, but the status line surfaces the backend's
     /// last error (real libobs runtime failures do not interrupt dispatch).
     pub fn apply_snapshot(&mut self, snapshot: &BackendSnapshot) {
+        self.scene_names.clone_from(&snapshot.scenes);
         if let Some(last_error) = &snapshot.last_error {
             self.status = format!("Backend error: {last_error}");
         } else if self.status.starts_with("Backend error: ") || self.status.starts_with("Backend: ")
@@ -852,6 +881,10 @@ pub struct Workspace {
     shortcuts: Vec<crate::services::hotkeys::Binding>,
     /// Counts changes of `shortcuts`; an older watcher ends.
     hotkeys_watch: u64,
+    /// The watcher also reports the keys pressed in our own windows.
+    hotkeys_see_us: bool,
+    /// The push-to-talk keys are held.
+    talking: bool,
     /// The last shortcut run, and whether it came from outside the window.
     last_shortcut: Option<(&'static str, bool, Instant)>,
     /// Frames missed in a row, and whether the preview gave up because of them.
@@ -1033,6 +1066,7 @@ fn changes_picture(command: &BackendCommand) -> bool {
         command,
         BackendCommand::UpdateSource { .. }
             | BackendCommand::SetSourceFilters { .. }
+            | BackendCommand::PasteFilters { .. }
             | BackendCommand::MoveSource { .. }
             | BackendCommand::ReorderSource { .. }
             | BackendCommand::SetSourceTransform { .. }
@@ -1050,6 +1084,7 @@ fn is_lifecycle_command(command: &BackendCommand) -> bool {
             | BackendCommand::StartReplay
             | BackendCommand::StopReplay
             | BackendCommand::SaveReplay
+            | BackendCommand::SetMicrophonesMuted(_)
             | BackendCommand::StartStreaming
             | BackendCommand::StopStreaming
     )
@@ -1438,6 +1473,8 @@ impl Workspace {
             output_toast_count: 0,
             shortcuts: Vec::new(),
             hotkeys_watch: 0,
+            hotkeys_see_us: false,
+            talking: false,
             last_shortcut: None,
             #[cfg(feature = "obs-backend")]
             preview_misses: 0,
@@ -1614,6 +1651,7 @@ impl Workspace {
         self.header.update(cx, |header, cx| {
             header.state.recording = snapshot.recording;
             header.state.replay = snapshot.replay_state.is_running();
+            header.state.mic_muted = snapshot.mic_muted;
             header.state.streaming = snapshot.streaming;
             header.state.studio_mode = snapshot.studio_mode;
             cx.notify();
@@ -1685,6 +1723,15 @@ impl Workspace {
         self.apply_theme_style(&snapshot, cx);
         self.apply_tray(&snapshot, cx);
         self.apply_shortcuts(&snapshot, cx);
+        for (id, options) in &snapshot.audio_options {
+            self.advanced_drafts.insert(id.clone(), options.into());
+        }
+        // Also a microphone that was just added waits for the keys.
+        if self.push_to_talk() && !self.talking && snapshot.mic_muted == Some(false) {
+            let _ = self
+                .backend
+                .try_dispatch(BackendCommand::SetMicrophonesMuted(true));
+        }
         if let Some(modal) = &self.source_properties_modal {
             modal.update(cx, |modal, cx| {
                 let id = &modal.source_id;
@@ -1821,6 +1868,9 @@ impl Workspace {
         if bindings == self.shortcuts {
             return;
         }
+        // Its keys may be other ones now.
+        self.talk(false, cx);
+        self.hotkeys_see_us = false;
         self.shortcuts = bindings.clone();
         self.hotkeys_watch += 1;
         let watch = self.hotkeys_watch;
@@ -1858,6 +1908,11 @@ impl Workspace {
                     return;
                 }
             };
+            let _ = workspace.update(cx, |workspace, _| {
+                if workspace.hotkeys_watch == watch {
+                    workspace.hotkeys_see_us = hotkeys.sees_our_windows();
+                }
+            });
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(40))
@@ -1865,7 +1920,20 @@ impl Workspace {
                 let events = hotkeys.events();
                 let current = workspace.update(cx, |workspace, cx| {
                     let active = cx.active_window().is_some();
-                    for action in events {
+                    if workspace.hotkeys_watch != watch {
+                        return false;
+                    }
+                    for (action, down) in events {
+                        if action == PUSH_TO_TALK {
+                            // In the settings they are only being chosen.
+                            let chosen =
+                                active && workspace.state.active_modal == ActiveModal::Settings;
+                            workspace.talk(down && !chosen, cx);
+                            continue;
+                        }
+                        if !down {
+                            continue;
+                        }
                         // GPUI delivers the keys pressed in our own windows,
                         // unless the desktop keeps them to itself.
                         let ours = active
@@ -1875,7 +1943,7 @@ impl Workspace {
                             workspace.run_shortcut(action, cx);
                         }
                     }
-                    workspace.hotkeys_watch == watch
+                    true
                 });
                 if !matches!(current, Ok(true)) {
                     return;
@@ -1883,6 +1951,43 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Whether the microphones wait for the push-to-talk keys.
+    fn push_to_talk(&self) -> bool {
+        let mut shortcuts = self.shortcuts.iter();
+        shortcuts.any(|(action, _)| *action == PUSH_TO_TALK)
+    }
+
+    /// Turns the microphones on while the push-to-talk keys are held.
+    fn talk(&mut self, talking: bool, cx: &mut Context<'_, Self>) {
+        if self.talking == talking || (talking && !self.push_to_talk()) {
+            return;
+        }
+        self.talking = talking;
+        self.dispatch([BackendCommand::SetMicrophonesMuted(!talking)], cx);
+    }
+
+    /// A key let go in the main window, for where no watcher reports it. The
+    /// modifiers may be up already, so the key alone counts.
+    fn key_released(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<'_, Self>) {
+        if !self.talking || self.hotkeys_see_us {
+            return;
+        }
+        let with_shift = gpui::Keystroke {
+            modifiers: gpui::Modifiers::shift(),
+            ..keystroke.clone()
+        };
+        let released = crate::components::modal::format_keystroke(&with_shift);
+        let released = released.ok().flatten().unwrap_or_default();
+        let bound = self
+            .shortcuts
+            .iter()
+            .find(|(action, _)| *action == PUSH_TO_TALK);
+        let key = |combo: &str| combo.rsplit('+').next().unwrap_or_default().to_owned();
+        if bound.is_none_or(|(_, combo)| key(combo) == key(&released)) {
+            self.talk(false, cx);
+        }
     }
 
     /// Whether a shortcut is new. A desktop may report a key press that the
@@ -1936,6 +2041,12 @@ impl Workspace {
             return false;
         };
         let action = *action;
+        if action == PUSH_TO_TALK {
+            if !self.hotkeys_see_us {
+                self.talk(true, cx);
+            }
+            return true;
+        }
         if self.first_report(action, false) {
             self.run_shortcut(action, cx);
         }
@@ -2050,6 +2161,9 @@ impl Workspace {
             "shortcut_start_replay" => (!header.replay).then_some(ComponentEvent::StartReplay),
             "shortcut_stop_replay" => header.replay.then_some(ComponentEvent::StopReplay),
             "shortcut_save_replay" => header.replay.then_some(ComponentEvent::SaveReplay),
+            "shortcut_toggle_mic" => header
+                .mic_muted
+                .map(|muted| ComponentEvent::SetMicrophonesMuted(!muted)),
             "shortcut_show_sources" => visible(true, false),
             "shortcut_hide_sources" => visible(false, false),
             "shortcut_show_scene_items" => visible(true, true),
@@ -2112,6 +2226,10 @@ impl Workspace {
             _ => {}
         }
         let Some(event) = self.shortcut_event(action, cx) else {
+            if action == "shortcut_toggle_mic" {
+                self.state.status = "No microphone: choose one in Settings > Audio".into();
+                cx.notify();
+            }
             return;
         };
         // The question would replace the open dialog and lose what is in it.
@@ -2342,6 +2460,17 @@ impl Workspace {
                 vec![BackendCommand::AddScene(name.clone())],
                 vec![BackendCommand::RemoveScene(name.clone())],
             ),
+            ComponentEvent::DuplicateScene(from) => {
+                let to = crate::components::naming::copy_name(&self.state.scene_names, from);
+                entry(
+                    format!("Duplicate scene '{from}'"),
+                    vec![BackendCommand::RemoveScene(to.clone())],
+                    vec![BackendCommand::DuplicateScene {
+                        from: from.clone(),
+                        to,
+                    }],
+                )
+            }
             ComponentEvent::RenameScene { from, to } => entry(
                 format!("Rename scene '{from}' → '{to}'"),
                 vec![BackendCommand::RenameScene {
@@ -3502,6 +3631,38 @@ impl Workspace {
         self.refresh_snapshot(cx);
     }
 
+    /// Adds the copied filters to a source. Its own are read before, for undo.
+    fn paste_filters(&mut self, id: String, cx: &mut Context<'_, Self>) {
+        let Some(from) = self.state.copied_filters.clone() else {
+            return;
+        };
+        let backend = self.backend.clone();
+        cx.spawn(async move |workspace, cx| {
+            let source = id.clone();
+            let filters = cx
+                .background_executor()
+                .spawn(async move { crate::services::fetch_source_filters(&backend, &source) })
+                .await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                let paste = BackendCommand::PasteFilters {
+                    from: from.clone(),
+                    to: id.clone(),
+                };
+                if let Some(filters) = filters {
+                    let entry = crate::history::HistoryEntry {
+                        label: format!("Paste filters of '{from}'"),
+                        undo: vec![BackendCommand::SetSourceFilters { id, filters }],
+                        redo: vec![paste.clone()],
+                    };
+                    workspace.state.history.record(entry);
+                }
+                workspace.state.status = format!("Filters of '{from}' pasted");
+                workspace.dispatch([paste], cx);
+            });
+        })
+        .detach();
+    }
+
     /// Opens the source editor on its Filters tab for one channel (§17.2).
     fn open_source_filters(&mut self, source_id: &str, cx: &mut Context<'_, Self>) {
         if !self
@@ -3570,6 +3731,7 @@ impl Workspace {
                         ),
                         ("balance_pan".to_string(), draft.balance_pan().to_string()),
                         ("audio_tracks".to_string(), draft.tracks.join(",")),
+                        ("sync_ms".to_string(), draft.sync_ms.to_string()),
                     ]);
                     self.dispatch(
                         [BackendCommand::UpdateSource {
@@ -3654,6 +3816,18 @@ impl Workspace {
             self.state.active_modal = ActiveModal::Confirm;
             cx.notify();
             return;
+        }
+        match &event {
+            ComponentEvent::SetMicrophonesMuted(_) if self.push_to_talk() => {
+                self.state.status = "The microphone is on while you hold push to talk".into();
+                cx.notify();
+                return;
+            }
+            ComponentEvent::PasteFilters(id) => {
+                self.paste_filters(id.clone(), cx);
+                return;
+            }
+            _ => {}
         }
         self.update_header_flags(&event, cx);
         // Plan §19.3: scene context menu. "Set preview" only arms the local
@@ -3791,7 +3965,9 @@ impl Workspace {
             self.open_auxiliary_window(kind, cx);
         }
         if let Some((target, position)) = self.state.requested_menu.take() {
+            let can_paste_filters = self.state.copied_filters.is_some();
             self.context_menu.update(cx, |menu, cx| {
+                menu.can_paste_filters = can_paste_filters;
                 menu.open_menu(target, position);
                 cx.notify();
             });
@@ -4047,6 +4223,15 @@ impl Workspace {
                 vec![ComponentEvent::OpenPreviewInWindow {
                     target_id: Some(name),
                 }]
+            }
+            (ContextMenuTarget::Scene { name, .. }, ContextMenuAction::Duplicate) => {
+                vec![ComponentEvent::DuplicateScene(name)]
+            }
+            (ContextMenuTarget::Source { name, .. }, ContextMenuAction::CopyFilters) => {
+                vec![ComponentEvent::CopyFilters(name)]
+            }
+            (ContextMenuTarget::Source { id, .. }, ContextMenuAction::PasteFilters) => {
+                vec![ComponentEvent::PasteFilters(id)]
             }
             (ContextMenuTarget::Scene { name, .. }, ContextMenuAction::Remove) => {
                 vec![ComponentEvent::RemoveScene(name)]
@@ -6337,6 +6522,13 @@ impl Render for Workspace {
                 window.remove_window();
             }
         };
+        // The keys may go up where nobody reports it.
+        if self.talking && !self.hotkeys_see_us && !window.is_window_active() {
+            let workspace = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = workspace.update(cx, |workspace, cx| workspace.talk(false, cx));
+            });
+        }
         let ui_scale = self.state.accessibility.ui_scale;
         let square = self.square_corners;
         if window.ui_scale() != ui_scale || window.square_corners() != square {
@@ -6460,6 +6652,9 @@ impl Render for Workspace {
                     }
                 }),
             )
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                this.key_released(&event.keystroke, cx);
+            }))
             .child(self.header.clone())
             .child(self.preview_surface(cx))
             .child(self.panel_divider(cx))

@@ -35,6 +35,18 @@ pub fn default_scene_name(existing: &[String]) -> String {
     format!("{prefix}{}", next_number(existing, prefix))
 }
 
+/// Name for a copy: the same with the next free number.
+pub fn copy_name(existing: &[String], name: &str) -> String {
+    let base = match name.rsplit_once(' ') {
+        Some((base, number)) if number.parse::<u32>().is_ok() => base,
+        _ => name,
+    };
+    (2..)
+        .map(|number| format!("{base} {number}"))
+        .find(|name| !existing.contains(name))
+        .expect("some number is free")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,6 +60,14 @@ mod tests {
         let existing = vec!["Image".to_string(), "Image 3".to_string()];
         assert_eq!(default_source_name(&existing, "Image"), "Image 2");
         assert_eq!(default_source_name(&existing, "Browser"), "Browser");
+    }
+
+    #[test]
+    fn copies_take_the_next_free_number() {
+        let existing = ["Game", "Game 2", "Cam"].map(String::from);
+        assert_eq!(copy_name(&existing, "Game"), "Game 3");
+        assert_eq!(copy_name(&existing, "Game 2"), "Game 3");
+        assert_eq!(copy_name(&existing, "Cam"), "Cam 2");
     }
 
     #[test]

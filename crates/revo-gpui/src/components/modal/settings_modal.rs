@@ -2393,6 +2393,18 @@ impl SettingsModal {
                             }),
                     ),
                 );
+                body = body.child(
+                    self.extra(
+                        "push to talk microphone hold",
+                        div()
+                            .text_color(self.theme.text_muted)
+                            .text_size(crate::theme::text_px(10.))
+                            .child(
+                                "With keys for push to talk, every microphone stays muted \
+                                 until you hold them.",
+                            ),
+                    ),
+                );
                 for (label, key) in SHORTCUTS {
                     body = body.child(self.shortcut_row(label, key, cx));
                 }

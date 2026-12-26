@@ -67,6 +67,7 @@ pub fn entries(target: &ContextMenuTarget) -> Vec<MenuEntry> {
                     label: "Transform".into(),
                     children: move_children(),
                 },
+                MenuEntry::Action(ContextMenuAction::Duplicate, "Duplicate scene".into()),
                 MenuEntry::Action(ContextMenuAction::Remove, "Remove scene".into()),
             ]
         }
@@ -91,6 +92,8 @@ pub fn entries(target: &ContextMenuTarget) -> Vec<MenuEntry> {
                     label: "Transform".into(),
                     children: move_children(),
                 },
+                MenuEntry::Action(ContextMenuAction::CopyFilters, "Copy filters".into()),
+                MenuEntry::Action(ContextMenuAction::PasteFilters, "Paste filters".into()),
                 MenuEntry::Action(ContextMenuAction::Remove, "Remove source".into()),
             ];
             if *browser {
@@ -140,6 +143,8 @@ fn action_icon(action: ContextMenuAction, target: &ContextMenuTarget) -> &'stati
         ContextMenuAction::ForcePreviewResolution => "display",
         ContextMenuAction::ToggleStudioMode => "layers",
         ContextMenuAction::PreviewInWindow => "monitor",
+        ContextMenuAction::Duplicate | ContextMenuAction::CopyFilters => "copy",
+        ContextMenuAction::PasteFilters => "sliders",
     }
 }
 
@@ -173,6 +178,8 @@ pub struct WorkspaceContextMenu {
     /// Zero-based index of the submenu row inside the menu, for flyout
     /// positioning.
     pub submenu_index: usize,
+    /// Whether filters were copied.
+    pub can_paste_filters: bool,
     /// Painted bounds of the menu and of its submenu row, for the flyout.
     pub(crate) menu_bounds: popup::Probe,
     pub(crate) submenu_bounds: popup::Probe,
@@ -188,6 +195,7 @@ impl Default for WorkspaceContextMenu {
             selected_index: None,
             submenu_open: false,
             submenu_index: 0,
+            can_paste_filters: false,
             menu_bounds: popup::Probe::default(),
             submenu_bounds: popup::Probe::default(),
             theme: RevoTheme::future(),
@@ -246,7 +254,11 @@ impl Render for WorkspaceContextMenu {
         if !self.open {
             return div();
         }
-        let rows = entries(&target);
+        let mut rows = entries(&target);
+        rows.retain(|row| {
+            self.can_paste_filters
+                || !matches!(row, MenuEntry::Action(ContextMenuAction::PasteFilters, _))
+        });
         // Row geometry is fixed so the flyout can align to the submenu row
         // precisely; hover/click live on the stateful row itself.
         let row_base = |id: String| {
@@ -516,6 +528,7 @@ mod tests {
                 ContextMenuAction::SetPreview,
                 ContextMenuAction::SetProgram,
                 ContextMenuAction::ToggleLock,
+                ContextMenuAction::Duplicate,
                 ContextMenuAction::Remove,
             ]
         );
@@ -551,7 +564,9 @@ mod tests {
         assert_eq!(open[1], ContextMenuAction::PreviewInWindow);
         assert_eq!(open[2], ContextMenuAction::ToggleVisibility);
         assert_eq!(open[3], ContextMenuAction::ToggleLock);
-        assert_eq!(open[4], ContextMenuAction::Remove);
+        assert_eq!(open[4], ContextMenuAction::CopyFilters);
+        assert_eq!(open[5], ContextMenuAction::PasteFilters);
+        assert_eq!(open[6], ContextMenuAction::Remove);
         assert_eq!(move_children().len(), 4);
     }
 

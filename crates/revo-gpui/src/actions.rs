@@ -56,6 +56,12 @@ pub enum ComponentEvent {
     StartRecording,
     StopRecording,
     SetRecordingPaused(bool),
+    SetMicrophonesMuted(bool),
+    DuplicateScene(String),
+    /// Remembers the source with this name.
+    CopyFilters(String),
+    /// Adds the remembered filters to the source with this id.
+    PasteFilters(String),
     SplitRecording,
     AddRecordingChapter,
     OpenDevTools(String),
@@ -240,6 +246,9 @@ pub enum ContextMenuAction {
     PreviewInWindow,
     SetPreview,
     SetProgram,
+    Duplicate,
+    CopyFilters,
+    PasteFilters,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

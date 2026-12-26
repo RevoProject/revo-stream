@@ -15,6 +15,8 @@ pub struct HeaderBarState {
     pub streaming: bool,
     /// The replay buffer is running.
     pub replay: bool,
+    /// Whether the microphones are muted; `None` without one.
+    pub mic_muted: Option<bool>,
     pub busy: bool,
     pub studio_mode: bool,
     pub can_undo: bool,
@@ -190,6 +192,20 @@ impl Render for HeaderBar {
                 cx.notify();
             }))
         });
+        let microphone =
+            self.state.mic_muted.map(|muted| {
+                let mut theme = self.theme;
+                let (icon, tip) = match muted {
+                    true => {
+                        theme.text_muted = theme.danger;
+                        ("mic-off", "Unmute the microphone")
+                    }
+                    false => ("mic", "Mute the microphone"),
+                };
+                ghost_button(theme, icon, true, "header-microphone", tip).on_click(cx.listener(
+                    move |_, _, _, cx| cx.emit(ComponentEvent::SetMicrophonesMuted(!muted)),
+                ))
+            });
         let start_replay = ghost_button(
             self.theme,
             "replay",
@@ -277,6 +293,7 @@ impl Render for HeaderBar {
             .gap_1()
             .child(preview)
             .child(studio)
+            .children(microphone)
             .child(settings);
         actions = match replay {
             true => actions.child(save_replay).child(stop_replay),

@@ -17,10 +17,14 @@ use std::sync::{
 /// An action and the combination that triggers it, in canonical form.
 pub type Binding = (&'static str, String);
 
+/// An action whose keys went down (`true`) or up.
+pub type Event = (&'static str, bool);
+
 pub struct GlobalHotkeys {
-    events: Receiver<&'static str>,
+    events: Receiver<Event>,
     stop: Arc<AtomicBool>,
     takes_keys: bool,
+    sees_our_windows: bool,
 }
 
 /// Tells the portal which application this is; it wants to know before anything
@@ -46,8 +50,10 @@ impl GlobalHotkeys {
             };
             // Xwayland still shows the keys pressed in the X11 programs.
             eprintln!("[hotkeys] no global shortcuts from the desktop: {error}");
-            Self::watch_keyboard(bindings)
-                .map_err(|_| "this desktop offers no global shortcuts".into())
+            let mut hotkeys = Self::watch_keyboard(bindings)
+                .map_err(|_| "this desktop offers no global shortcuts".to_string())?;
+            hotkeys.sees_our_windows = false;
+            Ok(hotkeys)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -59,7 +65,7 @@ impl GlobalHotkeys {
     /// Connects to the X server, so background threads only.
     #[cfg(target_os = "linux")]
     fn watch_keyboard(bindings: Vec<Binding>) -> Result<Self, String> {
-        let (sender, events) = channel::<&'static str>();
+        let (sender, events) = channel::<Event>();
         let stop = Arc::new(AtomicBool::new(false));
         let mut keyboard = linux::Keyboard::connect()?;
         let stopped = stop.clone();
@@ -71,6 +77,10 @@ impl GlobalHotkeys {
                 while !stopped.load(Ordering::Acquire) {
                     std::thread::sleep(std::time::Duration::from_millis(30));
                     let Ok(keys) = keyboard.pressed() else {
+                        // Nothing may stay pressed for good.
+                        for action in held {
+                            let _ = sender.send((action, false));
+                        }
                         return;
                     };
                     for (action, combo) in &bindings {
@@ -78,11 +88,14 @@ impl GlobalHotkeys {
                         let was = held.contains(action);
                         if down && !was {
                             held.push(action);
-                            if sender.send(*action).is_err() {
+                            if sender.send((*action, true)).is_err() {
                                 return;
                             }
                         } else if !down && was {
                             held.retain(|held| held != action);
+                            if sender.send((*action, false)).is_err() {
+                                return;
+                            }
                         }
                     }
                 }
@@ -92,6 +105,7 @@ impl GlobalHotkeys {
             events,
             stop,
             takes_keys: false,
+            sees_our_windows: true,
         })
     }
 
@@ -100,7 +114,12 @@ impl GlobalHotkeys {
         self.takes_keys
     }
 
-    pub fn events(&self) -> Vec<&'static str> {
+    /// Whether keys pressed in our own windows are reported as well.
+    pub fn sees_our_windows(&self) -> bool {
+        self.sees_our_windows
+    }
+
+    pub fn events(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
 }
@@ -157,7 +176,12 @@ mod portal {
         let portal = GlobalShortcuts::new().await.map_err(text)?;
         let session = portal.create_session().await.map_err(text)?;
         // Before binding, so nothing pressed right after is missed.
-        let mut pressed = Box::pin(portal.receive_activated().await.map_err(text)?);
+        let pressed = portal.receive_activated().await.map_err(text)?;
+        let released = portal.receive_deactivated().await.map_err(text)?;
+        let mut events = Box::pin(smol::stream::or(
+            pressed.map(|event| (event.shortcut_id().to_owned(), true)),
+            released.map(|event| (event.shortcut_id().to_owned(), false)),
+        ));
         let bound = async {
             let request = portal.bind_shortcuts(&session, &shortcuts, None).await?;
             request.response()
@@ -166,7 +190,7 @@ mod portal {
             let _ = session.close().await;
             return Err(error.to_string());
         }
-        let (sender, events) = channel();
+        let (sender, receiver) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let actions: Vec<&'static str> = bindings.iter().map(|(action, _)| *action).collect();
@@ -175,19 +199,24 @@ mod portal {
             .spawn(move || {
                 smol::block_on(async move {
                     while !stopped.load(Ordering::Acquire) {
-                        let next = async { Some(pressed.next().await) };
+                        let next = async { Some(events.next().await) };
                         let pause = async {
                             smol::Timer::after(Duration::from_millis(100)).await;
                             None
                         };
-                        let event = match next.or(pause).await {
+                        let (id, down) = match next.or(pause).await {
                             None => continue,
-                            // The bus is gone.
-                            Some(None) => return,
+                            // The bus is gone; nothing may stay pressed for good.
+                            Some(None) => {
+                                for action in actions {
+                                    let _ = sender.send((action, false));
+                                }
+                                return;
+                            }
                             Some(Some(event)) => event,
                         };
-                        let action = actions.iter().find(|a| **a == event.shortcut_id());
-                        if action.is_some_and(|action| sender.send(*action).is_err()) {
+                        let action = actions.iter().find(|action| **action == id);
+                        if action.is_some_and(|action| sender.send((*action, down)).is_err()) {
                             break;
                         }
                     }
@@ -196,9 +225,10 @@ mod portal {
             })
             .map_err(|error| error.to_string())?;
         Ok(GlobalHotkeys {
-            events,
+            events: receiver,
             stop,
             takes_keys: true,
+            sees_our_windows: true,
         })
     }
 
@@ -264,7 +294,7 @@ mod portal {
             for _ in 0..100 {
                 let events = hotkeys.events();
                 if !events.is_empty() {
-                    assert_eq!(events, ["shortcut_save_replay"]);
+                    assert_eq!(events[0], ("shortcut_save_replay", true));
                     drop(hotkeys);
                     // Time to close the session.
                     std::thread::sleep(Duration::from_millis(500));

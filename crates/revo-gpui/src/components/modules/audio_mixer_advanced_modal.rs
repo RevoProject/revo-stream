@@ -1,3 +1,5 @@
+use revo_core::service::{AudioOptions, SYNC_RANGE_MS};
+
 use gpui::{div, prelude::*, px, Context, IntoElement, Render, SharedString, Window};
 
 use crate::{
@@ -67,6 +69,25 @@ pub struct AdvancedDraft {
     pub balance_left: i32,
     pub balance_right: i32,
     pub tracks: Vec<String>,
+    /// Delay of the sound; below zero it comes earlier.
+    pub sync_ms: i32,
+}
+
+impl From<&AudioOptions> for AdvancedDraft {
+    fn from(options: &AudioOptions) -> Self {
+        let mut draft = Self {
+            monitoring: match options.monitoring {
+                0 => Monitoring::Off,
+                1 => Monitoring::MonitorOnly,
+                _ => Monitoring::On,
+            },
+            tracks: options.tracks.iter().map(u8::to_string).collect(),
+            sync_ms: options.sync_ms,
+            ..Self::default()
+        };
+        draft.set_balance_pan(options.balance_pan);
+        draft
+    }
 }
 
 impl Default for AdvancedDraft {
@@ -76,6 +97,7 @@ impl Default for AdvancedDraft {
             balance_left: 100,
             balance_right: 100,
             tracks: vec!["1".into(), "2".into()],
+            sync_ms: 0,
         }
     }
 }
@@ -180,6 +202,13 @@ impl AudioMixerAdvancedModal {
     pub fn set_balance_pan(&mut self, pan: i32) {
         if let Some(draft) = self.draft.as_mut() {
             draft.set_balance_pan(pan);
+        }
+    }
+
+    pub fn shift_sync(&mut self, by: i32) {
+        if let Some(draft) = self.draft.as_mut() {
+            let (shortest, longest) = SYNC_RANGE_MS;
+            draft.sync_ms = (draft.sync_ms + by).clamp(shortest, longest);
         }
     }
 
@@ -305,6 +334,46 @@ impl Render for AudioMixerAdvancedModal {
                         })),
                 );
 
+        // The delay, in steps; a press on the number takes it away.
+        let step = |by: i32| {
+            div()
+                .id(("advanced-sync", (by + 1000) as usize))
+                .cursor_pointer()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme.surface_active)
+                .text_color(theme.text)
+                .child(SharedString::from(format!("{by:+}")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shift_sync(by);
+                    cx.notify();
+                }))
+        };
+        let sync_control = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .children([-100, -10, -1].map(step))
+            .child(
+                div()
+                    .id("advanced-sync-none")
+                    .cursor_pointer()
+                    .w(px(76.))
+                    .flex_none()
+                    .text_center()
+                    .text_color(theme.text)
+                    .child(SharedString::from(format!("{} ms", draft.sync_ms)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(draft) = this.draft.as_mut() {
+                            draft.sync_ms = 0;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .children([1, 10, 100].map(step));
+
         // Tracks: one compact horizontal chip row instead of six stacked
         // full-width buttons.
         let mut track_chips = div().flex().flex_row().flex_wrap().gap_1();
@@ -357,6 +426,7 @@ impl Render for AudioMixerAdvancedModal {
                 balance_control.into_any_element(),
                 theme,
             ))
+            .child(row("Sync offset", sync_control.into_any_element(), theme))
             .child(row("Tracks", track_chips.into_any_element(), theme));
 
         let footer = div()
@@ -435,6 +505,26 @@ mod tests {
         assert_eq!(draft.balance_pan(), 100);
         draft.set_balance_pan(-500);
         assert_eq!(draft.balance_pan(), -100);
+    }
+
+    #[test]
+    fn the_dialog_shows_what_the_engine_has() {
+        let options = AudioOptions {
+            monitoring: 2,
+            balance_pan: -30,
+            tracks: vec![1, 4],
+            sync_ms: 120,
+        };
+        let draft = AdvancedDraft::from(&options);
+        assert_eq!(draft.monitoring, Monitoring::On);
+        assert_eq!(draft.balance_pan(), -30);
+        assert_eq!(draft.tracks, ["1", "4"]);
+        assert_eq!(draft.sync_ms, 120);
+
+        let mut modal = AudioMixerAdvancedModal::new(RevoTheme::future());
+        modal.open("mic", "Mic", draft);
+        modal.shift_sync(-2000);
+        assert_eq!(modal.draft.as_ref().unwrap().sync_ms, -950);
     }
 
     #[test]
