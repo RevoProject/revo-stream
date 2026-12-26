@@ -540,3 +540,16 @@ fn only_valid_changes_are_saved(cx: &mut TestAppContext) {
     url(cx, "rtmp://host/app");
     assert!(matches!(events.try_recv(), Ok(SettingsEvent::Saved(_))));
 }
+
+#[test]
+fn the_service_is_told_by_its_address() {
+    for (name, url) in BROADCAST_SERVICES {
+        assert_eq!(service_of(url), name);
+    }
+    assert_eq!(
+        service_of("rtmp://waw02.contribute.live-video.net/app"),
+        "Custom"
+    );
+    assert_eq!(service_of("rtmps://a.rtmps.youtube.com/live2"), "YouTube");
+    assert_eq!(service_of("rtmp://nottwitch.tv/live"), "Custom");
+}

@@ -117,6 +117,24 @@ fn service_icon(service: &str) -> (&'static str, Option<u32>) {
     }
 }
 
+/// The service an address belongs to; an unknown one is "Custom".
+fn service_of(url: &str) -> &'static str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', ':']).next().unwrap_or_default().trim();
+    let below = |domain: &str| {
+        host.strip_suffix(domain)
+            .is_some_and(|left| left.is_empty() || left.ends_with('.'))
+    };
+    [
+        ("Twitch", "twitch.tv"),
+        ("YouTube", "youtube.com"),
+        ("Facebook", "facebook.com"),
+    ]
+    .into_iter()
+    .find(|(_, domain)| below(domain))
+    .map_or("Custom", |(name, _)| name)
+}
+
 /// Bitrate and name keys of the recorded audio channels.
 const AUDIO_CHANNEL_KEYS: [(&str, &str); 5] = [
     ("audio_channel_1_bitrate", "audio_channel_1_name"),
@@ -2073,6 +2091,7 @@ impl SettingsModal {
                 }
             },
             SettingsSection::Broadcast => {
+                let chosen = service_of(&self.draft.settings().stream_url);
                 body = body.child(self.group_label("Autocomplete services")).child(
                     self.extra(
                         "service twitch youtube facebook custom",
@@ -2090,7 +2109,10 @@ impl SettingsModal {
                                         .py_2()
                                         .rounded_md()
                                         .border_1()
-                                        .border_color(self.theme.border)
+                                        .border_color(match name == chosen {
+                                            true => self.theme.text_strong,
+                                            false => self.theme.border,
+                                        })
                                         .bg(self.theme.surface_active)
                                         .text_color(self.theme.text)
                                         .text_size(crate::theme::text_px(11.))
