@@ -442,6 +442,8 @@ pub fn start_with_platform(
         if cfg!(windows) && core_dir.join("lib").is_dir() {
             path_parts.push(obs_env_path(&core_dir.join("lib")));
         }
+        #[cfg(windows)]
+        add_library_directory(&core_dir.join("lib"));
         if core_ffmpeg_bin != ffmpeg_bin && core_ffmpeg_bin.exists() {
             path_parts.push(obs_env_path(&core_ffmpeg_bin));
         }
@@ -962,6 +964,31 @@ fn place_mux_helper(mux: &std::path::Path) {
     if let Err(error) = placed {
         eprintln!("[record] cannot place {}: {error}", beside.display());
     }
+}
+
+/// Lets libobs find its own libraries. Since OBS 33 it loads them without
+/// looking at `PATH`: beside the program, in the system, and in the directories
+/// named here.
+#[cfg(windows)]
+fn add_library_directory(dir: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn AddDllDirectory(directory: *const u16) -> *mut std::ffi::c_void;
+    }
+    static ADDED: std::sync::Once = std::sync::Once::new();
+    ADDED.call_once(|| {
+        let result = std::path::absolute(dir).and_then(|dir| {
+            let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: a string ending in zero that outlives the call.
+            match unsafe { AddDllDirectory(wide.as_ptr()) }.is_null() {
+                true => Err(std::io::Error::last_os_error()),
+                false => Ok(()),
+            }
+        });
+        if let Err(error) = result {
+            eprintln!("[init] {} not added for libraries: {error}", dir.display());
+        }
+    });
 }
 
 pub fn reset_video_audio(

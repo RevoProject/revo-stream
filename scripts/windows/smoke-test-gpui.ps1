@@ -138,6 +138,15 @@ try {
     if ($reply -notmatch '"SnapshotData"') { throw "snapshot reply is not a snapshot: $reply" }
     Write-Host "  snapshot round-trip ok"
 
+    # Loads the graphics library and the plugins, which the frames above do not.
+    $stream.ReadTimeout = 60000
+    Write-Frame $stream '{"Command":{"request_id":2,"command":"StartObs"}}'
+    do {
+        $reply = Read-Frame $stream
+    } while ($reply -notmatch '"request_id":2\b')
+    if ($reply -match '"Err"') { throw "OBS did not start: $reply`n$(Get-EngineOutput)" }
+    Write-Host "  OBS started"
+
     if ($process.HasExited) { throw "engine exited while the client was connected" }
 
     # The engine serves one client and exits once that client disconnects, so a
