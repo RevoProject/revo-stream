@@ -1070,6 +1070,11 @@ impl PlatformWindow for WaylandWindow {
 
     fn request_decorations(&self, decorations: WindowDecorations) {
         let mut state = self.borrow_mut();
+        // RevoStream: a compositor without the protocol, such as GNOME's, draws
+        // no frame, so asking for one must not count as having it.
+        if state.decoration.is_none() {
+            return;
+        }
         state.decorations = decorations;
         if let Some(decoration) = state.decoration.as_ref() {
             decoration.set_mode(decorations.to_xdg());

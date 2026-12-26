@@ -15,6 +15,9 @@ without its examples and tests, except for the changes below, marked
 4. **The Windows frame is left to Windows** (`src/platform/windows/events.rs`).
    GPUI kept clicks on the title bar buttons and edges to itself, which only
    windows that draw their own title bar need.
+5. **Wayland without server-side decorations**
+   (`src/platform/linux/wayland/window.rs`). `window_decorations` said the
+   desktop draws the frame although GNOME had not offered to.
 
 Two literals in `src/taffy.rs` are also typed, which newer compilers ask for.
 

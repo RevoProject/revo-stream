@@ -18,6 +18,7 @@ use serde_json::Value as JsonValue;
 use crate::components::text_field::append_pasted_text;
 use crate::services::AnyBackend;
 use crate::theme::RevoTheme;
+use crate::windows::frame::framed;
 
 /// Registry-pull cadence matching the Svelte `setInterval(refreshHistory, 1200)`.
 pub const DEBUG_CONSOLE_POLL_INTERVAL_MS: u64 = 1200;
@@ -624,7 +625,7 @@ impl Render for DebugConsoleWindow {
             }
         }
 
-        div()
+        let content = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -763,7 +764,15 @@ impl Render for DebugConsoleWindow {
             .child(
                 crate::components::scroll_area::ScrollArea::new("debug-console-rows", theme, list)
                     .track(&self.list_scroll),
-            )
+            );
+        framed(
+            "Debug Console - RevoStream",
+            theme,
+            content,
+            window,
+            cx,
+            |window, _| window.remove_window(),
+        )
     }
 }
 

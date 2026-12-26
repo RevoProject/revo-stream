@@ -52,7 +52,8 @@ use crate::{
     },
     theme::RevoTheme,
     windows::{
-        debug_console::DebugConsoleWindow, interact::InteractWindow, preview::PreviewWindow,
+        debug_console::DebugConsoleWindow, frame::framed, interact::InteractWindow,
+        preview::PreviewWindow,
     },
 };
 
@@ -2005,6 +2006,15 @@ impl Workspace {
             return;
         }
         self.route_event(event, cx);
+    }
+
+    /// Minimizes the window instead of closing it if there is a tray icon to
+    /// bring it back.
+    fn keep_open(&self, window: &Window) -> bool {
+        if self.tray.is_some() {
+            window.minimize_window();
+        }
+        self.tray.is_some()
     }
 
     /// Shows or removes the tray icon as the settings say.
@@ -6116,6 +6126,13 @@ const PREVIEW_COLUMN_LABEL_RESERVE_PX: f32 = 20.;
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let workspace = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            let keep = workspace.read_with(cx, |workspace, _| workspace.keep_open(window));
+            if !keep.unwrap_or(false) {
+                window.remove_window();
+            }
+        };
         let ui_scale = self.state.accessibility.ui_scale;
         let square = self.square_corners;
         if window.ui_scale() != ui_scale || window.square_corners() != square {
@@ -6155,7 +6172,7 @@ impl Render for Workspace {
             // the accent color, status line, animated spinner ring.
             let spin =
                 gpui::Transformation::rotate(gpui::radians(self.state.splash_spin.to_radians()));
-            return div()
+            let content = div()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -6198,6 +6215,7 @@ impl Render for Workspace {
                                 .with_transformation(spin),
                         ),
                 );
+            return framed("RevoStream", self.theme, content, window, cx, close);
         }
 
         let mut root = div()
@@ -6674,7 +6692,7 @@ impl Render for Workspace {
             root = root.child(overlay);
         }
 
-        root
+        framed("RevoStream", self.theme, root, window, cx, close)
     }
 }
 
@@ -6744,11 +6762,8 @@ pub fn run_native_app() {
                     .detach();
                     window.on_window_should_close(cx, move |window, cx| {
                         let keep = weak
-                            .read_with(cx, |workspace, _| workspace.tray.is_some())
+                            .read_with(cx, |workspace, _| workspace.keep_open(window))
                             .unwrap_or(false);
-                        if keep {
-                            window.minimize_window();
-                        }
                         !keep
                     });
                     workspace.update(cx, |workspace, cx| {

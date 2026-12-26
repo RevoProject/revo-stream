@@ -6,5 +6,6 @@
 //! or CDP session is required.
 
 pub mod debug_console;
+pub mod frame;
 pub mod interact;
 pub mod preview;

@@ -20,6 +20,7 @@ use crate::services::capture_preview_frame;
 use crate::services::preview_frame_image;
 use crate::services::{AnyBackend, BackendError};
 use crate::theme::RevoTheme;
+use crate::windows::frame::framed;
 
 /// Frame poll cadence matching the Svelte loop's `scheduleFrame(66)`.
 pub const PREVIEW_POLL_INTERVAL_MS: u64 = 66;
@@ -163,7 +164,7 @@ pub fn status_line(status: &str, frame_state: &PreviewFrameState) -> String {
 }
 
 impl Render for PreviewWindow {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.retirement.rendered(&self.frame_image, window);
         let viewport = window.viewport_size();
         self.frame_size = crate::services::preview_request_size(
@@ -199,13 +200,21 @@ impl Render for PreviewWindow {
             ),
         };
 
-        root.child(
+        let content = root.child(
             div()
                 .text_color(match &self.frame_state {
                     PreviewFrameState::Failed(_) => theme.danger,
                     _ => theme.text_muted,
                 })
                 .child(SharedString::from(status_text)),
+        );
+        framed(
+            "Preview - RevoStream",
+            theme,
+            content,
+            window,
+            cx,
+            |window, _| window.remove_window(),
         )
     }
 }

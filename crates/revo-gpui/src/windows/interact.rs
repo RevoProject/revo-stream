@@ -24,6 +24,7 @@ use crate::services::{
 };
 use crate::services::{AnyBackend, BackendError, InteractKeyPayload, InteractMousePayload};
 use crate::theme::RevoTheme;
+use crate::windows::frame::framed;
 
 /// Viewport used for coordinate scaling (the Svelte window hardcodes the
 /// same 1280x720 surface).
@@ -825,7 +826,7 @@ impl Render for InteractWindow {
         };
         surface = surface.child(frame_overlay);
 
-        div()
+        let content = div()
             .flex()
             .flex_col()
             .size_full()
@@ -866,7 +867,15 @@ impl Render for InteractWindow {
                             })),
                     ),
             )
-            .child(surface)
+            .child(surface);
+        framed(
+            "Browser Interaction - RevoStream",
+            theme,
+            content,
+            window,
+            cx,
+            |window, _| window.remove_window(),
+        )
     }
 }
 
