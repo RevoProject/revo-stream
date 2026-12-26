@@ -39,6 +39,10 @@ Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
   inne klawisze. Sprawdzone na atrapie portalu `[T]`; do sprawdzenia na prawdziwym KDE i GNOME.
 - **Dzielenie nagrania na pliki** co podany czas, po osiągnięciu rozmiaru albo skrótem. Nowy plik zaczyna
   się od klatki kluczowej, więc może być nieco dłuższy lub większy niż limit. `[T]`
+- **Klikanie i pisanie w stronach**: okno Interact używa przeglądarki z OBS, nie osobno zainstalowanej.
+  `[T]` Skróty z Ctrl, np. kopiowanie i wklejanie, jeszcze nie docierają do strony.
+- **Ramka okna na Waylandzie**, gdy pulpit jej nie rysuje: pasek z przyciskami, przesuwanie i zmiana
+  rozmiaru. `[T]` w Westonie; do sprawdzenia na prawdziwym GNOME.
 - **Kreator pierwszego uruchomienia**: pięć kroków (start lub import, motyw, obraz, dźwięk, pierwsza
   scena). Kto ma już profil, widzi zamiast tego raz „Co nowego". `[T]` Import przez okno wyboru
   pliku nie był klikany w teście.

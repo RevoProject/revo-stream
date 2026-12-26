@@ -117,8 +117,8 @@ in `crates/` need not be mirrored there (ADR-009). Do not remove frontend files,
 configuration, packaging code, or compatibility adapters merely because they
 are absent from the final architecture.
 
-- `crates/vendor/gpui` is GPUI 0.2.2 with three small changes (no extra presents
-  on software renderers, run-time UI scale, square corners); see its `REVOSTREAM.md` before touching
+- `crates/vendor/gpui` is GPUI 0.2.2 with a few small changes (among them no
+  extra presents on software renderers, run-time UI scale, square corners); see its `REVOSTREAM.md` before touching
   or updating it. Views scroll through `components::scroll_area::ScrollArea`, which
   draws the bar GPUI lacks.
 - `.revotheme`: `crates/revo-gpui/src/themes.rs` reads the old web theme's colors;
@@ -139,8 +139,11 @@ are absent from the final architecture.
   several places is one libobs source (`AddExistingSource`). Collections with
   `"format": 2` hold the typed JSON of libobs under `settings`; older ones hold
   flattened text and are only read.
+- `windows/frame.rs` draws the title bar and resize edges where the desktop does not
+  (GNOME on Wayland). Every window has to pass its content through `framed`.
 - Browser sources come from `obs-browser` when the runtime has it
-  (`sources/browser_native.rs`). `scripts/obs/patch-obs-browser.py` changes it:
+  (`sources/browser_native.rs`), and so does the interaction window (`Page` there).
+  `browser_interact.rs`, with an installed Chromium, is only used without it. `scripts/obs/patch-obs-browser.py` changes it:
   no Qt tooltips, which crash an engine without a Qt application, and the
   procedure `revo_open_dev_tools` behind F12.
 - The version the program shows comes from `crates/revo-core/build_version.rs`:
