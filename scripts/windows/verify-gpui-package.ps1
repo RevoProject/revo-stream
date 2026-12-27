@@ -46,6 +46,7 @@ foreach ($required in @("revo-gpui.exe", "revo-engine.exe", "launch.cmd",
     # Clean installations of Windows do not have these.
     "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
     "revo-root\core\share\obs\obs-plugins\win-dshow\virtualcam-install.bat",
+    "revo-root\core\lib\obs-frontend-api.dll",
     "revo-root\core\lib\obs-plugins\obs-browser.dll", "revo-root\core\lib\obs-plugins\libcef.dll",
     "revo-root\core\lib\obs-plugins\obs-browser-page.exe", "README.txt")) {
     if (-not (Test-Path (Join-Path $root $required))) { throw "portable tree is missing $required" }

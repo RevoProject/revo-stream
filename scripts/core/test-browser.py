@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Opens a web page and its developer tools in a packaged engine.
 
-  test-browser.py STAGE
+  test-browser.py [--only-load] STAGE
 
 STAGE is the portable tree, with the engine and revo-root. The engine must know
 the browser of OBS, run a script of the page, pass clicks and keys to it, apply
 CSS, block addresses, tell the shape of the pointer, go back and forward, open the developer
 tools, and quit by itself afterwards. Needs a desktop session, since the
-tools are a window.
+tools are a window. With --only-load it stops once the browser is loaded.
 """
 import ctypes
 import functools
@@ -238,12 +238,14 @@ setTimeout(() => fetch("http://localhost:{port}/done", {{mode: "no-cors"}}), 150
     print("  the page is shown without a list that cannot be loaded")
 
 
-def check(engine, log, workdir):
+def check(engine, log, workdir, only_load):
     engine.command("StartObs")
     kinds = {kind["id"]: kind.get("plugin") for kind in engine.snapshot()["available_source_types"]}
     if kinds.get("browser_source") != "obs-browser":
         raise SystemExit(f"browser sources come from {kinds.get('browser_source')}")
     print("  the browser of OBS is loaded")
+    if only_load:
+        return
 
     engine.command({"AddSource": {"name": "page", "source_type": "browser_source"}})
     source = next(item["id"] for item in engine.snapshot()["source_items"] if item["name"] == "page")
@@ -295,13 +297,14 @@ def check(engine, log, workdir):
 
 
 def main():
-    if len(sys.argv) != 2:
+    arguments = [argument for argument in sys.argv[1:] if argument != "--only-load"]
+    if len(arguments) != 1:
         raise SystemExit(__doc__)
     workdir = Path(tempfile.mkdtemp(prefix="revo-browser-"))
-    engine = PackagedEngine(Path(sys.argv[1]).resolve(), workdir)
+    engine = PackagedEngine(Path(arguments[0]).resolve(), workdir)
     log = functools.partial((workdir / "engine.log").read_text, encoding="utf-8", errors="replace")
     try:
-        check(engine, log, workdir)
+        check(engine, log, workdir, "--only-load" in sys.argv)
     except BaseException:
         lines = [line for line in log().splitlines() if not re.search("token", line, re.I)]
         print("\n".join(lines[-60:]), file=sys.stderr)

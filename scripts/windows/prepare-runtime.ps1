@@ -66,6 +66,7 @@ Copy-Item (Join-Path $obsLibobs "*") $dataLibobs -Recurse -Force
 
 $required = @(
     (Join-Path $Root "core\lib\obs.dll"),
+    (Join-Path $Root "core\lib\obs-frontend-api.dll"),
     (Join-Path $Root "core\bin\obs-ffmpeg-mux.exe"),
     (Join-Path $Root "core\lib\obs-plugins\obs-nvenc.dll"),
     (Join-Path $Root "core\lib\obs-plugins\obs-browser.dll"),
