@@ -121,6 +121,10 @@ are absent from the final architecture.
   extra presents on software renderers, subpixel text on X11, run-time UI scale, square corners); see its `REVOSTREAM.md` before touching
   or updating it. Views scroll through `components::scroll_area::ScrollArea`, which
   draws the bar GPUI lacks.
+- `crates/vendor/xattr` stands in for xattr 0.2.3, which GPUI's HTTP client asks for and
+  which does not compile on macOS with the libc that zbus needs.
+- On Linux `settings/secrets.rs` talks to Secret Service itself, elsewhere through `keyring`.
+  The entries keep the attributes of `keyring`, or saved stream keys would not be found.
 - `.revotheme`: `crates/revo-gpui/src/themes.rs` reads the old web theme's colors;
   text on a filled background is `RevoTheme::on_accent` or `text_on`, since themes
   can be light. `.revotemplate`: `src/templates.rs` packs and encrypts, the engine's

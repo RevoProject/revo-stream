@@ -331,8 +331,13 @@ version = "1"
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.ashpd]
-version = "0.11"
-features = ["async-std"]
+version = "0.14"
+features = [
+    "async-io",
+    "file_chooser",
+    "open_uri",
+    "settings",
+]
 optional = true
 default-features = false
 
@@ -381,7 +386,7 @@ optional = true
 package = "zed-font-kit"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.oo7]
-version = "0.5.0"
+version = "0.7"
 features = [
     "async-std",
     "native_crypto",

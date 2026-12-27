@@ -335,7 +335,7 @@ impl<P: LinuxClient + 'static> Platform for P {
                         response
                             .uris()
                             .iter()
-                            .filter_map(|uri| uri.to_file_path().ok())
+                            .filter_map(uri_to_path)
                             .collect::<Vec<_>>(),
                     )),
                     Err(ashpd::Error::Response(_)) => Ok(None),
@@ -397,7 +397,7 @@ impl<P: LinuxClient + 'static> Platform for P {
                         Ok(response) => Ok(response
                             .uris()
                             .first()
-                            .and_then(|uri| uri.to_file_path().ok())),
+                            .and_then(uri_to_path)),
                         Err(ashpd::Error::Response(_)) => Ok(None),
                         Err(e) => Err(e.into()),
                     };
@@ -598,7 +598,9 @@ pub(super) fn open_uri_internal(
     uri: &str,
     activation_token: Option<String>,
 ) {
-    if let Some(uri) = ashpd::url::Url::parse(uri).log_err() {
+    // RevoStream: the addresses of ashpd are plain text since 0.14.
+    let parsed = http_client::Url::parse(uri).log_err();
+    if let Some(uri) = parsed.and_then(|uri| ashpd::Uri::parse(uri.as_str()).log_err()) {
         executor
             .spawn(async move {
                 match ashpd::desktop::open_uri::OpenFileRequest::default()
@@ -655,6 +657,15 @@ pub(super) fn reveal_path_internal(
             }
         })
         .detach();
+}
+
+// RevoStream: see `open_uri_internal`.
+#[cfg(any(feature = "x11", feature = "wayland"))]
+fn uri_to_path(uri: &ashpd::Uri) -> Option<PathBuf> {
+    http_client::Url::parse(uri.as_str())
+        .ok()?
+        .to_file_path()
+        .ok()
 }
 
 #[allow(unused)]

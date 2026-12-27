@@ -31,7 +31,7 @@ struct SystemKeyring {
 impl SystemKeyring {
     fn run<T: Send + 'static>(
         &self,
-        operation: impl FnOnce() -> Result<T, keyring::Error> + Send + 'static,
+        operation: impl FnOnce() -> Result<T, system::Error> + Send + 'static,
     ) -> Result<T, String> {
         if self.unresponsive.load(Ordering::Acquire) {
             return Err("the system password store does not respond".into());
@@ -57,9 +57,8 @@ impl Keyring for SystemKeyring {
             // Versions until 0.6.1 stored it under their own name.
             move || {
                 for service in [SERVICE, OLD_SERVICE] {
-                    match keyring::Entry::new(service, &account)?.get_password() {
-                        Err(keyring::Error::NoEntry) => {}
-                        other => return other.map(Some),
+                    if let Some(value) = system::read(service, &account)? {
+                        return Ok(Some(value));
                     }
                 }
                 Ok(None)
@@ -71,17 +70,115 @@ impl Keyring for SystemKeyring {
         let (account, value) = (account.to_owned(), value.map(str::to_owned));
         self.run(move || {
             if let Some(value) = value {
-                return keyring::Entry::new(SERVICE, &account)?.set_password(&value);
+                return system::write(SERVICE, &account, &value);
             }
             // The old one too, or it would come back.
             for service in [SERVICE, OLD_SERVICE] {
-                match keyring::Entry::new(service, &account)?.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => {}
-                    Err(error) => return Err(error),
-                }
+                system::delete(service, &account)?;
             }
             Ok(())
         })
+    }
+}
+
+/// Keychain and Credential Manager.
+#[cfg(not(target_os = "linux"))]
+mod system {
+    pub use keyring::Error;
+    use keyring::{Entry, Result};
+
+    pub fn read(service: &str, account: &str) -> Result<Option<String>> {
+        match Entry::new(service, account)?.get_password() {
+            Err(Error::NoEntry) => Ok(None),
+            other => other.map(Some),
+        }
+    }
+
+    pub fn write(service: &str, account: &str, value: &str) -> Result<()> {
+        Entry::new(service, account)?.set_password(value)
+    }
+
+    pub fn delete(service: &str, account: &str) -> Result<()> {
+        match Entry::new(service, account)?.delete_credential() {
+            Err(Error::NoEntry) => Ok(()),
+            other => other,
+        }
+    }
+}
+
+/// Secret Service. Versions until 0.6.0 used the keyring crate here, so the
+/// entries keep its attributes, and either version finds those of the other.
+#[cfg(target_os = "linux")]
+mod system {
+    use secret_service::blocking::{Item, SecretService};
+    use secret_service::EncryptionType;
+    use std::collections::HashMap;
+
+    pub type Error = Box<dyn std::error::Error + Send + Sync>;
+    type Result<T> = std::result::Result<T, Error>;
+
+    fn attributes<'a>(service: &'a str, account: &'a str) -> HashMap<&'a str, &'a str> {
+        HashMap::from([
+            ("service", service),
+            ("username", account),
+            ("target", "default"),
+        ])
+    }
+
+    /// Runs `operation` on every entry, unlocked. There is one, unless another
+    /// program made copies.
+    fn each<T>(
+        store: &SecretService,
+        service: &str,
+        account: &str,
+        operation: impl Fn(&Item) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let found = store.search_items(attributes(service, account))?;
+        for item in &found.locked {
+            item.unlock()?;
+        }
+        let items = found.unlocked.iter().chain(&found.locked);
+        items.map(operation).collect()
+    }
+
+    pub fn read(service: &str, account: &str) -> Result<Option<String>> {
+        let store = SecretService::connect(EncryptionType::Dh)?;
+        let mut values = each(&store, service, account, |item| {
+            Ok(String::from_utf8(item.get_secret()?)?)
+        })?;
+        values.dedup();
+        match values.len() {
+            0 | 1 => Ok(values.pop()),
+            _ => Err("the password store has several entries for the same secret".into()),
+        }
+    }
+
+    pub fn write(service: &str, account: &str, value: &str) -> Result<()> {
+        let store = SecretService::connect(EncryptionType::Dh)?;
+        let changed = each(&store, service, account, |item| {
+            Ok(item.set_secret(value.as_bytes(), "text/plain")?)
+        })?;
+        if !changed.is_empty() {
+            return Ok(());
+        }
+        let collection = match store.get_default_collection() {
+            Err(secret_service::Error::NoResult) => store.create_collection("default", "default"),
+            other => other,
+        }?;
+        collection
+            .ensure_unlocked()
+            .or_else(|_| collection.unlock())?;
+        let mut attributes = attributes(service, account);
+        attributes.insert("application", "rust-keyring");
+        let label = format!("{account}@{service}");
+        collection.create_item(&label, attributes, value.as_bytes(), true, "text/plain")?;
+        Ok(())
+    }
+
+    pub fn delete(service: &str, account: &str) -> Result<()> {
+        let store = SecretService::connect(EncryptionType::Dh)?;
+        each(&store, service, account, |item| Ok(item.delete()?))?;
+        Ok(())
     }
 }
 
@@ -387,6 +484,23 @@ mod tests {
         open().set("test", "stream_key", None).unwrap();
         assert_eq!(open().get("test", "stream_key").unwrap(), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The value comes from another program, the keyring crate say, which stored
+    /// the secrets of 0.6.0.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "reads REVO_TEST_ACCOUNT of the system password store"]
+    fn the_system_password_store_keeps_older_entries() {
+        let account = std::env::var("REVO_TEST_ACCOUNT").unwrap();
+        for service in [OLD_SERVICE, SERVICE] {
+            let read = || system::read(service, &account).unwrap();
+            assert_eq!(read().as_deref(), Some("of 0.6.0"), "{service}");
+            system::write(service, &account, "of 0.6.3").unwrap();
+            assert_eq!(read().as_deref(), Some("of 0.6.3"));
+        }
+        system::delete(OLD_SERVICE, &account).unwrap();
+        assert_eq!(system::read(OLD_SERVICE, &account).unwrap(), None);
     }
 
     #[test]

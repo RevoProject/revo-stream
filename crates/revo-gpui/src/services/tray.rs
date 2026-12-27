@@ -96,7 +96,7 @@ mod linux {
             self.pixmap.clone()
         }
 
-        fn activate(&mut self, _x: i32, _y: i32) {
+        fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
             let _ = self.events.send(TrayEvent::Show);
         }
 
@@ -104,7 +104,7 @@ mod linux {
             let item = |label: &str, event| {
                 ksni::menu::StandardItem {
                     label: label.into(),
-                    activate: Box::new(move |icon: &mut Self| {
+                    activate: Box::new(move |icon: &mut Self, _token| {
                         let _ = icon.events.send(event);
                     }),
                     ..Default::default()

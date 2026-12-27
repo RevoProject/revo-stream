@@ -33,6 +33,8 @@ without its examples and tests, except for the changes below, marked
    shown, which window managers ignore, and they chose the monitor themselves.
 9. **`X11_WINDOW_ICON`** (`src/platform.rs`, `src/platform/linux/x11/window.rs`).
    Without a desktop entry, as in the portable package, the desktop knows no icon.
+10. **ashpd 0.14 and oo7 0.7** (`Cargo.toml`, `src/platform/linux/platform.rs`). The
+   versions GPUI asks for bring a zbus with RUSTSEC-2026-0724.
 
 Two literals in `src/taffy.rs` are also typed, which newer compilers ask for.
 

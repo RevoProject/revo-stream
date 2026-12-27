@@ -27,9 +27,8 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 
-# The local date. xattr 0.2.3, pulled by GPUI's HTTP client, does not compile
-# with libc 0.2.191.
-libc = "=0.2.186"
+# The local date.
+libc = "0.2"
 
 [features]
 # The obs feature selects the engine-backed `AnyBackend::Obs` handle and the
@@ -45,11 +44,11 @@ x11rb = { version = "0.13", default-features = false, features = ["randr"] }
 
 # Shortcuts outside the window on Wayland, through the desktop portal. Both are
 # what GPUI uses.
-ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "global_shortcuts"] }
 smol = "2"
 
 # Tray icon over the session bus, without GTK.
-ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "0.4", default-features = false, features = ["zruntime", "blocking"] }
 
 # What a monitor is plugged into. The version GPUI uses.
 [target.'cfg(windows)'.dependencies]
@@ -73,3 +72,5 @@ debug = false
 # See crates/vendor/gpui/REVOSTREAM.md.
 [patch.crates-io]
 gpui = { path = "../vendor/gpui" }
+# See its src/lib.rs.
+xattr = { path = "../vendor/xattr" }

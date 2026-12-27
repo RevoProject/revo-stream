@@ -18,9 +18,15 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Same URL parser that tauri re-exports; used for browser URL validation.
 url = "2"
 sha2 = "0.10"
-# System password store: Secret Service, Keychain, or Credential Manager.
+
+# System password store: Keychain or Credential Manager.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native"] }
+
+# And Secret Service. Not through keyring, whose zbus has RUSTSEC-2026-0724.
 # Pure-Rust D-Bus and crypto, so no new native build dependency.
-keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
 
 # CDP transport where `--remote-debugging-pipe` is not used; compiled into the
 # tests everywhere.

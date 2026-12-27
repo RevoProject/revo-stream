@@ -137,7 +137,7 @@ impl Drop for GlobalHotkeys {
 #[cfg(target_os = "linux")]
 mod portal {
     use super::{channel, Arc, AtomicBool, Binding, GlobalHotkeys, Ordering};
-    use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
+    use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
     use smol::{future::FutureExt, stream::StreamExt};
     use std::time::Duration;
 
@@ -177,7 +177,10 @@ mod portal {
             .collect();
         let text = |error: ashpd::Error| error.to_string();
         let portal = GlobalShortcuts::new().await.map_err(text)?;
-        let session = portal.create_session().await.map_err(text)?;
+        let session = portal
+            .create_session(Default::default())
+            .await
+            .map_err(text)?;
         // Before binding, so nothing pressed right after is missed.
         let pressed = portal.receive_activated().await.map_err(text)?;
         let released = portal.receive_deactivated().await.map_err(text)?;
@@ -186,7 +189,9 @@ mod portal {
             released.map(|event| (event.shortcut_id().to_owned(), false)),
         ));
         let bound = async {
-            let request = portal.bind_shortcuts(&session, &shortcuts, None).await?;
+            let request = portal
+                .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
+                .await?;
             request.response()
         };
         if let Err(error) = bound.await {
