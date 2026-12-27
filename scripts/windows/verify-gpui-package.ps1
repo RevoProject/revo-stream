@@ -42,7 +42,7 @@ Expand-Archive -Path (Join-Path $BundleDir "$Prefix.zip") -DestinationPath $extr
 $root = Join-Path $extract "revo-gpui-$Version-windows-x64"
 # launch.cmd is load-bearing: without it the engine's obs.dll import cannot be
 # resolved by the OS loader, so a missing launcher is a broken package.
-foreach ($required in @("revo-gpui.exe", "revo-engine.exe", "launch.cmd",
+foreach ($required in @("revo-gpui.exe", "revo-engine.exe", "launch.cmd", "obs-ffmpeg-mux.exe",
     # Clean installations of Windows do not have these.
     "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
     "revo-root\core\share\obs\obs-plugins\win-dshow\virtualcam-install.bat",

@@ -98,6 +98,12 @@ if [ -d "$OBS_INSTALL/bin" ]; then
     "$OBS_INSTALL/bin/" \
     "$ROOT/core/bin/"
 fi
+# Built, but installed only as a part of the OBS application.
+if [ ! -x "$ROOT/core/bin/obs-ffmpeg-mux" ]; then
+  MUX="$(find "$OBS_BUILD/plugins/obs-ffmpeg" -type f -name obs-ffmpeg-mux -perm -u+x -print -quit)"
+  test -n "$MUX" || { echo "ERROR: obs-ffmpeg-mux was not built"; exit 1; }
+  install -m755 "$MUX" "$ROOT/core/bin/obs-ffmpeg-mux"
+fi
 # --------------------------------------------------------
 # macOS framework-hosted data
 #

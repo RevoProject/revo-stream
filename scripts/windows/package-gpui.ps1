@@ -55,6 +55,9 @@ Write-Host "=== Staging application tree ($Version) ==="
 Copy-Item $UiBin (Join-Path $Stage "revo-gpui.exe")
 Copy-Item $EngineBin (Join-Path $Stage "revo-engine.exe")
 Copy-Item $RuntimeRoot (Join-Path $Stage "revo-root") -Recurse
+# OBS starts it from the directory of the engine, for replays and some
+# recordings. The engine cannot put it there itself below Program Files.
+Copy-Item "$RuntimeRoot\core\bin\obs-ffmpeg-mux.exe" $Stage
 # The C++ runtime both programs and OBS need. Windows does not come with it, and
 # libobs-d3d11.dll then fails to load like a file that is missing.
 $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

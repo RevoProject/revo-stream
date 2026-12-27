@@ -48,6 +48,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/resources"
 echo "=== Staging binaries ==="
 install -m755 "$UI_BIN" "$APP/Contents/MacOS/revo-gpui"
 install -m755 "$ENGINE_BIN" "$APP/Contents/MacOS/revo-engine"
+# OBS starts it from the directory of the engine, for replays and some recordings.
+install -m755 "$ROOT/core/bin/obs-ffmpeg-mux" "$APP/Contents/MacOS/obs-ffmpeg-mux"
 
 echo "=== Staging icons ==="
 if [ -f "crates/revo-gpui/assets/app-icon/icon.icns" ]; then

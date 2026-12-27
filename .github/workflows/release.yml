@@ -213,6 +213,10 @@ jobs:
         run: ./scripts/windows/verify-gpui-package.ps1
       - name: Smoke test the packaged engine
         run: ./scripts/windows/smoke-test-gpui.ps1
+      - name: Save a replay with the packaged engine
+        timeout-minutes: 3
+        shell: bash
+        run: python -X utf8 scripts/core/test-replay.py crates/revo-gpui/target/release/bundle/revo-gpui-*-windows-x64
       - name: Check that the browser of OBS loads
         timeout-minutes: 3
         shell: bash

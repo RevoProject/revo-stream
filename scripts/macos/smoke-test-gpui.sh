@@ -15,6 +15,10 @@ ROOT="$APP/Contents/Resources/resources/revo-root"
 
 test -x "$UI" || { echo "ERROR: UI binary is missing: $UI"; exit 1; }
 test -x "$ENGINE" || { echo "ERROR: engine binary is missing: $ENGINE"; exit 1; }
+# Without arguments it only complains, with 255; a missing library would kill it.
+status=0
+"$APP/Contents/MacOS/obs-ffmpeg-mux" </dev/null >/dev/null 2>&1 || status=$?
+[ "$status" -lt 126 ] || [ "$status" -eq 255 ] || { echo "ERROR: obs-ffmpeg-mux does not start ($status)"; exit 1; }
 test -d "$ROOT/core/lib" || { echo "ERROR: bundled runtime is missing: $ROOT"; exit 1; }
 
 echo "=== Checking the bundle metadata ==="
