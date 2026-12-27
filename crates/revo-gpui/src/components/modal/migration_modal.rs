@@ -77,7 +77,7 @@ impl Render for MigrationModal {
         let theme = self.theme;
         let text = match self.first_start {
             true => {
-                "Since version 0.6.2, RevoStream keeps its data in a different folder. \
+                "Since version 0.6, RevoStream keeps its data in a different folder. \
                  Choose what to do with your settings and scenes."
             }
             false => {
