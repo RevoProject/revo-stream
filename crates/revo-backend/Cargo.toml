@@ -31,7 +31,7 @@ secret-service = { version = "6", default-features = false, features = ["rt-defa
 # CDP transport where `--remote-debugging-pipe` is not used; compiled into the
 # tests everywhere.
 [target.'cfg(not(unix))'.dependencies]
-tungstenite = "0.24"
+tungstenite = "0.30"
 
 [target.'cfg(unix)'.dev-dependencies]
-tungstenite = "0.24"
+tungstenite = "0.30"
