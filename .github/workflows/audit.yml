@@ -29,7 +29,11 @@ jobs:
           status=0
           for lock in crates/*/Cargo.lock src-tauri/Cargo.lock; do
             echo "::group::$lock"
-            cargo audit --file "$lock" || status=1
+            ignored=()
+            # zbus of the old Tauri application, which is neither compiled nor released
+            # (ADR-009).
+            [ "$lock" != src-tauri/Cargo.lock ] || ignored=(--ignore RUSTSEC-2026-0724)
+            cargo audit --file "$lock" "${ignored[@]}" || status=1
             echo "::endgroup::"
           done
           exit "$status"
