@@ -2,7 +2,7 @@
 
 ## Current State
 
-- Application version: `0.6.2` (`package.json`, `src-tauri/tauri.conf.json`,
+- Application version: `0.6.0` (`package.json`, `src-tauri/tauri.conf.json`,
   and the four Rust manifests are in sync).
 - Migration branch: `feature/gpui-rewrite`.
 - `revo-lib` is pinned to the revision
@@ -171,7 +171,7 @@ are absent from the final architecture.
   `runtime/init.rs` names `core\lib` to the system; without it no graphics library is found.
   `smoke-test-gpui.ps1` starts OBS to catch that.
   The packages bring the C++ runtime along, which a clean Windows does not have.
-- The application id is `com.revoproject.stream` since 0.6.2 (`STANDALONE_APP_ID`), before it
+- The application id is `com.revoproject.stream` since 0.6.0 (`STANDALONE_APP_ID`), before it
   `com.klubuntuprojects.revo` (`OLD_APP_ID`). It names the data directory, the entries in the
   password store, and the desktop entry. `settings/migration.rs` takes old data over: the answer
   is written to `migration.json`, `EngineClient` replaces the engine, and the new process copies

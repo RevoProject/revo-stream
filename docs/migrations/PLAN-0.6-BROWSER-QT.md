@@ -26,7 +26,8 @@ uruchamia się na 13 lub 14. Każda binarka w obu DMG z `build-20261223-0139` de
 lub starsze `[T]`; samo uruchomienie na 13/14 trzeba sprawdzić na komputerze.
 
 ### 0.6.1: nagrywanie, skróty, przeglądarka i OBS 33
-Pierwsze wydanie z serii 0.6; numeru 0.6.0 nie będzie.
+Zakresy 0.6.1 i 0.6.2 wychodzą razem jako główne wydanie 0.6.0. Kolejna poprawka to 0.6.3, bo paczki
+testowe miały już numery 0.6.1 i 0.6.2.
 Gałąź `feature/0.6-recording`; na `main` trafia po wydaniu 0.5.0. Gotowe:
 - **Replay Buffer**: zapis ostatnich sekund przyciskiem, skrótem albo automatycznie przy transmisji.
   Używa enkoderów nagrania, jeśli ono trwa, więc obraz koduje się raz. `[T]`
