@@ -103,6 +103,9 @@ Gałąź `feature/0.6.2`. Gotowe:
 - **Przeglądarka OBS na Windows**: w paczkach brakowało `obs-frontend-api.dll`, więc źródła
   przeglądarki nie działały. Dodana, a CI przerywa wydanie, gdy przeglądarka się nie ładuje. Do
   potwierdzenia w kolejnym biegu. `[K]`
+- **Replay Buffer na Windows i macOS**: `obs-ffmpeg-mux` nie leżał obok silnika, gdzie szuka go OBS, więc
+  zapis kończył się błędem „Failed to create process pipe”. Paczki już go tam mają, a CI zapisuje
+  powtórkę z paczki Windows. `[T]` na Linuksie, na Windows do potwierdzenia w kolejnym biegu.
 - **Gry Vulkan na Windows**: OBS szuka plików swojej warstwy Vulkan poza naszą paczką i jej nie
   rejestruje, więc przechwytywanie takich gier może nie działać. Do sprawdzenia. `[K]`
 - **Nowy identyfikator `com.revoproject.stream`** i przeniesienie danych: pytanie przy pierwszym starcie
@@ -127,6 +130,10 @@ Jeszcze nie zaczęte. Uzgodniony zakres:
 - **Zasobnik jak w OBS**: nowa opcja w ustawieniach, żeby minimalizować okno zawsze do zasobnika.
 - **Odłączane moduły** (np. Scenes, Sources, Plugins): prawy przycisk na nagłówku modułu i „Detach”
   otwiera go w osobnym oknie, a przeciągnięcie wstawia go z powrotem.
+- **Wygodniejszy projektor** sceny i źródła:
+  - kursor pokazuje się po ruchu nad projektorem i znika po 3 s bez ruchu
+  - menu pod prawym przyciskiem: zamknięcie albo przejście z pełnego ekranu do okna
+  - podgląd w oknie ma takie samo menu, z przejściem na pełny ekran
 - **Zapamiętany układ okien**: odłączone moduły, doki i projektory wracają po restarcie na swoje
   monitory. Na Waylandzie położenie okna wybiera pulpit.
 - **Kolory scen i źródeł**: własny akcent albo domyślny; kolor sceny widać na liście, w siatce

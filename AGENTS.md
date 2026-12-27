@@ -201,8 +201,9 @@ are absent from the final architecture.
   the tag of a clean commit (`v0.5.0`, `build-...`), else `dev-YYYYMMDD-HHMM`
   (UTC). The release workflow sets `REVO_BUILD_VERSION`. A release tag must match
   the Cargo version, which package file names and metadata keep using.
-- libobs starts `obs-ffmpeg-mux` from the directory of `revo-engine`. The engine
-  links it there when it is missing, and the Linux packages ship the link.
+- libobs starts `obs-ffmpeg-mux` from the directory of `revo-engine`. Every package has
+  it there, since the engine can add it only where it may write.
+  `scripts/core/test-replay.py` saves a replay with a packaged engine.
 
 ## Migration Requirements
 
